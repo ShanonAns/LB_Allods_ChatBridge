@@ -1,22 +1,109 @@
 # LB_Allods_ChatBridge
 
-Source repository for the Windows companion app and the in-game Allods chat translation add-on.
+**巫师之怒玩家聊天翻译助手 · 1.0.0**
 
-## Build
+将玩家的外文聊天翻译成中文，也可以在游戏插件中输入中文，翻译成俄语或英语后填入游戏聊天栏。Windows 助手与游戏插件配合使用，插件资源已内置在单个 EXE 中。
 
-On Windows, install Python 3 and .NET Framework 4.x developer tools. Keep the supplied wizard_ru2.png at the repository root; the release builder embeds it in the executable icon and preview artwork.
+> **翻译和交流期间，请保持 EXE 运行。** 可以最小化到系统托盘继续使用；真正退出或暂停助手后，新的翻译与发言处理会停止。
 
-    python native/ChatBridgeReturn/build_package.py
+## 下载与安装
 
-Release outputs are written under the ignored root build/ directory. They are generated locally and are not committed.
+前往 [1.0.0 版本下载页](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/tag/v1.0.0)，在附件中选择：
 
-## Offline tests
+- **`LB_Allods_ChatBridge.exe`**：直接下载运行。
+- **`LB_Allods_ChatBridge-v1.0.0.zip`**：解压后运行其中的 EXE，适合保存或分享。
 
-Install LuaJIT and expose it as luajit on PATH, or set LUAJIT to its executable. The tests use local mock widgets and synthetic text; they do not connect to translation services or require a running game.
+运行环境：Windows，需安装 .NET Framework 4.5 或更高版本。详细的图形化使用帮助已放在 EXE 内，无需另外下载使用说明 TXT。
 
-    python native/ChatBridgeReturn/test_display.py
-    python native/ChatBridgeReturn/test_capture.py
-    python native/ChatBridgeReturn/test_return.py
-    python native/ChatBridgeReturn/test_package.py
+1. 双击 EXE，确认自动找到的游戏位置；没有找到时，点击“选择游戏”。
+2. 选择翻译服务。新用户默认使用 MyMemory；使用 DeepSeek 时填写自己的 API 密钥。
+3. 点击“安装并开始翻译”。
+4. 在游戏插件管理中启用 **LB_Allods_ChatBridge**，并开启用户插件日志。首次安装后若插件没有出现，请重启游戏再启用。
+5. 保持助手运行，等待连接状态就绪，之后即可在游戏内阅读译文。
 
-Lua fixtures validate add-on behavior, not final rendering or input hit-testing in a live game client.
+## 主要功能
+
+| 功能 | 使用方式 |
+| --- | --- |
+| 外文聊天转中文 | 翻译玩家聊天，中文消息自动跳过；已收录的完整术语可在本地匹配。 |
+| 中文转俄语／英语 | 在游戏插件点击“中文发言”，翻译后填入原生聊天输入栏。 |
+| 阅读外观自定义 | 可选原生、暖金、冰蓝主题，调整字号、宽度、紧凑程度与原文显示。 |
+| 物品与成就区分 | 将识别到的对象标为“【物品：名称】”或“【成就：名称】”。 |
+| 后台继续工作 | 最小化到系统托盘，双击托盘图标恢复；关闭窗口前可选择后台运行、退出或取消。 |
+| 单文件安装与更新 | 通过 EXE 安装插件，升级保留已有设置与译文，并保留备份。 |
+
+游戏内“清屏”“设置”等操作带有背景；短消息紧凑排列，长消息完整分页。可以显示“译文＋原文”或只看译文，也可隐藏昵称。NPC 对话与剧情不在本插件的翻译范围内。
+
+## 在游戏里用中文交流
+
+1. 点击插件标题栏的“中文发言”，输入中文，选择俄语或英语。
+2. 点击“翻译并填入”。译文就绪后，按自己设置的聊天快捷键打开游戏原生聊天输入栏，等待自动填入。
+3. **检查译文、频道和收件人，再由自己发送。** 填入会替换聊天栏当前的文字，请先保留已有草稿。
+
+助手不会自动发送聊天。填入遇到问题时，可在 EXE 的“交流状态”页复制译文，手动粘贴；该页也可以查看处理进度、取消等待和再次填入。
+
+## 翻译服务
+
+| 服务 | 是否需要密钥 | 说明 |
+| --- | --- | --- |
+| MyMemory | 否 | 新用户默认选项，适合一般聊天；免费额度有限。 |
+| Google 免费网页接口 | 否 | 实验选项，可能受网络、地区和接口变动影响。 |
+| Pollinations 免费 AI | 否 | 保留免费 AI 选项，请求间隔较长，适合偶尔使用。 |
+| DeepSeek | 是 | 使用玩家自己的账户与 API 密钥，按账户用量计费；EXE 内提供密钥管理页面的跳转入口。 |
+
+免费接口的可用性和额度可能变化。各服务独立限速，程序不会自动切换到付费服务；实际延迟包含请求排队、服务响应和游戏刷新时间。
+
+## 后台运行与常见问题
+
+- **关闭窗口后还想继续翻译**：选择“后台运行”，或使用“最小化到后台”按钮。双击托盘图标即可恢复窗口，再次打开 EXE 也会恢复已有窗口。
+- **译文没有更新**：确认助手已开始翻译、游戏位置正确、游戏插件与用户插件日志均已启用，再查看连接状态和当前服务的提示。
+- **译文没有进入聊天栏**：先正常打开原生聊天输入栏并保持可见，查看插件或“交流状态”的等待提示。
+- **升级后仍看到旧版界面**：重启游戏并确认启用的是 LB_Allods_ChatBridge；若保留了更早的 ChatBridge，请在游戏中停用旧插件。
+- **只看得到最近的聊天**：插件保留最近八条发布记录，长文会继续分页；它不提供无限聊天历史。
+
+## 数据与密钥
+
+在线翻译会将待译文本发送到你选择的服务。DeepSeek 密钥可以按当前 Windows 用户加密保存在本机，不会写入游戏插件、仓库或分发包。
+
+游戏日志、译文文件和升级备份可能包含聊天内容。分享程序时，请使用发布页的干净 EXE 或 ZIP，不要直接打包自己的游戏插件目录。
+
+## 1.0.0 更新
+
+- 重新整理 EXE 界面、字号层级与窄窗口布局，集中展示游戏连接、服务设置和运行状态。
+- 游戏插件作为中文发言入口；EXE 的“交流状态”页保留进度、译文、复制和再次填入。
+- 增加系统托盘、后台运行、窗口恢复与关闭提醒，并持续提示保持助手运行。
+- 统一 EXE、插件名称和版本，图形化使用说明内置于程序。
+
+## 从源码构建
+
+开发环境需要 Python 3 和 .NET Framework C# 编译器。请保留仓库根目录的 `wizard_ru2.png`，构建时会将它用作程序图标与界面图片。
+
+在仓库根目录运行：
+
+```powershell
+python native/ChatBridgeReturn/build_package.py
+```
+
+生成文件：
+
+- `build/LB_Allods_ChatBridge-v1.0.0/LB_Allods_ChatBridge.exe`
+- `build/LB_Allods_ChatBridge-v1.0.0.zip`
+
+构建产物不提交到源码分支，玩家安装包从版本发布页下载。
+
+## 离线验证
+
+安装 LuaJIT，并将其加入 PATH，或将 `LUAJIT` 环境变量设为可执行文件路径。在仓库根目录运行：
+
+```powershell
+python native/ChatBridgeReturn/test_draft.py
+python native/ChatBridgeReturn/test_compose.py
+python native/ChatBridgeReturn/test_display.py
+python native/ChatBridgeReturn/test_capture.py
+python native/ChatBridgeReturn/test_return.py
+python native/ChatBridgeReturn/test_package.py
+```
+
+这些测试使用本地模拟控件与合成文本，不连接翻译服务，也不需要启动游戏；通过离线测试不代表已验证所有客户端的实际渲染与输入行为。
+
+更多功能边界与实现说明见 [中文技术说明](native/ChatBridgeReturn/README.md)。
