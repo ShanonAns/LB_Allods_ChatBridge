@@ -1,0 +1,22 @@
+# This workspace contains build products, reverse-engineering notes, and live
+# game state. Keep the repository intentionally allowlisted.
+*
+!.gitignore
+!README.md
+!wizard_ru2.png
+!native/
+!native/ChatBridgeReturn/
+native/ChatBridgeReturn/*
+!native/ChatBridgeReturn/*.cs
+!native/ChatBridgeReturn/*.lua
+!native/ChatBridgeReturn/*.py
+!native/ChatBridgeReturn/*.md
+!native/ChatBridgeReturn/GameArt/
+native/ChatBridgeReturn/GameArt/*
+!native/ChatBridgeReturn/GameArt/*.bin
+!native/ChatBridgeReturn/GameArt/*.xdb
+!native/ChatBridgeReturn/GameArt/README.md
+
+# Never publish live player data or one-time historical migrations.
+**/Initial.lua
+native/ChatBridgeReturn/upgrade_source.py

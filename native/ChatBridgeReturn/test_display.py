@@ -1,0 +1,452 @@
+"""Exercise the real display Lua and generated resources without touching a game."""
+from pathlib import Path
+import subprocess
+import tempfile
+import xml.etree.ElementTree as ET
+import build_package
+
+HERE = Path(__file__).resolve().parent
+import test_support as fixture
+
+HARNESS = r'''
+local logs,reactions,events={}, {}, {}
+-- Deliberately nonstandard values: channels must resolve from live symbols,
+-- never from guessed numeric constants in a former client version.
+CHAT_TYPE_PARTY=3021;CHAT_TYPE_RAID=3027;CHAT_TYPE_ZONE=3043
+CHAT_TYPE_WHISPER=3059;CHAT_TYPE_GUILD=3071
+CHAT_TYPE_SAY=3081;CHAT_TYPE_PSIONIC=3083;CHAT_TYPE_YELL_ZONE=3085
+CHAT_TYPE_WORLD=3087;CHAT_TYPE_CROSS_WORLD=3089;CHAT_TYPE_GUILD_OFFICER=3091
+CHAT_TYPE_EMOTE=3093;CHAT_TYPE_NOTICE=3095
+CHAT_TYPE_CUSTOM_UNKNOWN=3099
+KBF_ALT=2
+local saved,saveFails=nil,false
+local reloads=0
+local converter={fullVirtualSizeX=1920,fullVirtualSizeY=1080,realSizeX=3840,realSizeY=2160}
+local function copy(value) local result={} for k,v in pairs(value) do result[k]=v end return result end
+local function widget(name,children)
+  local w={name=name,children={},values={},visible=true,placement={posX=0,posY=0,sizeX=100,sizeY=30}}
+  for _,child in ipairs(children or {}) do w.children[child.name]=child end
+  function w:GetName() return self.name end
+  function w:GetChildUnchecked(name) return self.children[name] end
+  function w:SetPlacementPlain(value) self.placement=copy(value) end
+  function w:GetPlacementPlain() return copy(self.placement) end
+  function w:SetFormat(value) self.format=value;self.classValues={} end
+  function w:SetClassVal(name,value) self.classValues[name]=value end
+  function w:SetVal(name,value) self.values[name]=value end
+  function w:SetMultiline(value) self.multiline=value end
+  function w:SetWrapText(value) self.wrap=value end
+  function w:SetEllipsis(value) self.ellipsis=value end
+  function w:Show(value) self.visible=value end
+  function w:DNDRegisterGeneric(dragOnly) assert(dragOnly);return 77 end
+  function w:DNDConfirmPickAttempt() self.picked=true end
+  function w:DNDConfirmDropAttempt() self.dropped=true end
+  function w:DNDCancelDrag() events.EVENT_DND_DRAG_CANCELLED() end
+  return w
+end
+common={
+  LogInfo=function(_,value) logs[#logs+1]=value end,
+  RegisterReactionHandler=function(fn,name) reactions[name]=fn end,
+  RegisterEventHandler=function(fn,name) events[name]=fn end,
+  GetPosConverterParams=function() return converter end,
+  GetAddonSysName=function() return 'UserAddon/LB_Allods_ChatBridge' end,
+  GetAddonInfo=function() return {managed=true} end,
+  StateReloadManagedAddon=function() reloads=reloads+1 end,
+}
+advEvent={RegisterEventHandler=function(_,fn,name) events[name]=fn end}
+userMods={
+  ToWString=function(value) return value end,
+  FromWString=function(value) return value end,
+  GetGlobalConfigSection=function(name)
+    assert(name=='LB_Allods_ChatBridgeDisplay' or name=='ChatBridgeReturnDisplay' or name=='LB_Allods_ChatBridgeDraft')
+    return name=='LB_Allods_ChatBridgeDisplay' and saved or nil
+  end,
+  SetGlobalConfigSection=function(name,value)
+    assert(name=='LB_Allods_ChatBridgeDisplay' or name=='LB_Allods_ChatBridgeDraft')
+    if saveFails then error('fixture save failure') end
+    saved=copy(value)
+  end,
+}
+mainForm=__FORM__
+CBReturnData={revision='fixture',rows={{channel=77,who='506C61796572',orig=__ORIGINAL_HEX__,zh=__CHINESE_HEX__}}}
+assert(loadfile(__BRIDGE__))()
+local function click(name) reactions.button_click{widget=mainForm.children[name]} end
+local w=mainForm.children
+assert(w.Title.values.value=='LB_Allods_ChatBridge','public brand differs')
+assert(w.Line1.format:find("fontsize='22'",1,true),'default readable font missing')
+assert(w.Line1.multiline and w.Line1.wrap,'multiline/wrap disabled')
+assert(logs[1]=='CBRETURN|CHANNEL_COLORS|13','runtime color availability diagnostic missing or incorrect')
+assert(mainForm.placement.sizeX==700 and mainForm.placement.sizeY<360,'default window not compact')
+for _,name in ipairs({'FontNormal','FontLarge','FontHuge','Original','Nickname','ThemeNative','ThemeWarm','ThemeIce','DensitySpacious','DensityCompact','Width','Restore','Refresh'}) do
+  assert(not w[name].visible,'setting button leaked onto reading surface: '..name)
+end
+local function displayed(line)
+  return (line.values.value or '')..(line.format:find("name='original'",1,true) and (line.values.original or '') or '')
+end
+local function collect()
+  for iteration=1,200 do
+    local before=w.Page.values.value
+    click('Previous')
+    if before==w.Page.values.value then break end
+  end
+  local result={}
+  for iteration=1,200 do
+    for i=1,12 do local line=w['Line'..i];if line.visible then result[#result+1]=displayed(line) end end
+    local before=w.Page.values.value
+    click('Next')
+    if before==w.Page.values.value then return table.concat(result):gsub('\n','') end
+  end
+  error('pagination did not terminate')
+end
+assert(collect()=='Player: '..__CHINESE__..' ('..__ORIGINAL__..')','inline translation/original lost, duplicated or split at a CP936 byte')
+assert(w.Line1.format:find("<span color=",1,true) and w.Line1.format:find("parsing='no'",1,true),'safe inline valued-text formatting missing')
+assert(w.Clear.visible and w.Clear.placement.posX>=w.DragHandle.placement.posX+w.DragHandle.placement.sizeX,'clear missing or drag area overlaps reading controls')
+assert(not w.SettingsPanel.visible and not w.FontLabel.visible,'settings card or labels leaked into reading mode')
+local collapsed=copy(mainForm.placement)
+local collapsedLine=copy(w.Line1.placement)
+click('Settings');assert(w.FontNormal.visible and w.SettingsTitle.visible and w.SettingsPanel.visible,'settings did not expand')
+assert(w.SettingsFooter.values.value==__SAVED_LABEL__,'save hint garbled')
+local card=w.SettingsPanel.placement
+local cardNames={'SettingsTitle','SettingsHint','FontLabel','DisplayLabel','ThemeLabel','DensityLabel','SettingsFooter','FontNormal','FontLarge','FontHuge','Original','Nickname','ThemeNative','ThemeWarm','ThemeIce','DensitySpacious','DensityCompact','Width','Restore','Refresh'}
+for _,name in ipairs(cardNames) do
+  local p=w[name].placement
+  assert(p.posX>=card.posX and p.posY>=card.posY and p.posX+p.sizeX<=card.posX+card.sizeX and p.posY+p.sizeY<=card.posY+card.sizeY,'setting escapes its card: '..name)
+end
+assert(card.posY>w.DragHandle.placement.posY+w.DragHandle.placement.sizeY,'settings backdrop covers drag handle')
+assert(w.Line1.placement.posY>=card.posY+card.sizeY,'reading overlaps settings backdrop')
+assert(card.sizeY==260 and w.Original.placement.posY==128 and w.Nickname.placement.posY==128 and w.ThemeIce.placement.posY==165 and w.DensityCompact.placement.posY==202,'player settings card is not grouped into clear rows')
+assert(not w.ChannelAll and not w.ChannelPlayers and not w.ChannelNpc and not w.ChannelLabel,'obsolete dialog range controls remain')
+click('Settings');assert(not w.SettingsPanel.visible and mainForm.placement.sizeY==collapsed.sizeY and w.Line1.placement.posY==collapsedLine.posY,'closing settings failed to restore reading layout')
+click('Settings')
+click('FontHuge');assert(saved.fontSize==30 and w.FontHuge.values.button_label:find(__SELECTED__,1,true),'large font preset/selected state failed')
+assert(w.Line1.format:find("fontsize='30'",1,true))
+click('Original');assert(saved.showOriginal==false,'translation-only toggle failed')
+assert(collect()=='Player: '..__CHINESE__,'translation-only pagination damaged text')
+click('Original');assert(saved.showOriginal==true,'inline original toggle failed')
+assert(collect()=='Player: '..__CHINESE__..' ('..__ORIGINAL__..')','full inline original/translation pagination damaged text')
+click('Nickname');assert(saved.showNickname==false and collect()==__CHINESE__..' ('..__ORIGINAL__..')','nickname visibility choice failed')
+click('Nickname');assert(saved.showNickname==true and collect()=='Player: '..__CHINESE__..' ('..__ORIGINAL__..')','nickname visibility did not restore')
+click('FontLarge');assert(saved.fontSize==26)
+click('FontNormal');assert(saved.fontSize==22)
+CBReturnData.rows[1].channel=CHAT_TYPE_PARTY
+click('ThemeWarm');assert(saved.theme=='warm' and w.Line1.format:find("header color='0xFFB79A70'",1,true) and w.Title.format:find("color='0xFFFFC766'",1,true) and w.Line1.format:find("color='0xFFC7A579'",1,true) and not w.Line1.classValues.channel_style,'warm palette and UI accent not applied')
+click('ThemeIce');assert(saved.theme=='ice' and w.Line1.format:find("header color='0xFF7DBDFF'",1,true) and w.Title.format:find("color='0xFF7DBDFF'",1,true) and w.Line1.format:find("color='0xFF9BB3D0'",1,true),'ice palette and UI accent not applied')
+click('ThemeNative');assert(saved.theme=='native' and w.Line1.classValues.channel_style=='LogColorBlue' and w.Title.format:find("color='0xFFE6D3A0'",1,true) and w.Line1.format:find("color='0xFFAAA79F'",1,true),'native channel colors were not restored')
+click('DensityCompact');assert(saved.density=='compact','compact density not applied')
+click('DensitySpacious');assert(saved.density=='spacious','spacious density not restored')
+assert(loadfile(__BRIDGE__))();assert(saved.theme=='native' and saved.showNickname and saved.density=='spacious','player appearance choices did not persist on reload');click('Settings')
+click('Width');assert(saved.wide==true and mainForm.placement.sizeX==900)
+for key in pairs(saved) do
+  assert(key=='fontSize' or key=='showOriginal' or key=='showNickname' or key=='theme' or key=='density' or key=='densityVersion' or key=='wide' or key=='channel' or key=='partX' or key=='partY' or key=='remoteRevision' or key=='inlineVersion' or key=='clearedIds','unexpected private setting')
+end
+CBReturnData.rows={{channel=999,who='',orig='',zh='414141'},{channel=-10003,who='',orig='',zh='424242'},{channel=-10004,who='',orig='',zh='434343'}}
+click('Original');assert(saved.showOriginal==false)
+assert(saved.channel=='players','player chat is not the fixed default')
+assert(w.Line1.values.value=='AAA' and not w.Line2.visible,'player filter did not retain unknown channels or hid historical NPC rows incorrectly')
+assert(#CBReturnData.rows==3 and CBReturnData.rows[2].zh=='424242' and CBReturnData.rows[3].zh=='434343','display filter modified private history')
+click('Settings');assert(not w.FontHuge.visible and not w.SettingsTitle.visible,'settings did not collapse')
+assert(not w.Previous.visible and not w.Next.visible,'single-page navigation clutter remains')
+assert(not w.Line1.values.value:find('[999]',1,true),'numeric channel clutter remains')
+-- Old NPC-only appearance preferences migrate without losing the reading style
+-- or position. Existing history is filtered on display, never rewritten.
+saved.channel='npc';saved.fontSize=22;saved.density='spacious';saved.densityVersion=nil;saved.partX=0.08;saved.partY=0.16
+assert(loadfile(__BRIDGE__))()
+assert(saved.channel=='players' and saved.fontSize==22 and saved.wide and saved.partX==0.08 and saved.partY==0.16 and saved.theme=='native' and saved.showNickname and saved.density=='compact' and saved.densityVersion==2,'legacy density migration failed')
+assert(w.Line1.values.value=='AAA' and not w.Line2.visible and #CBReturnData.rows==3,'legacy NPC range still masks player chat or changes history')
+assert(w.Line1.format:find("fontsize='22'",1,true),'migrated font not applied')
+-- Both old saves and new payloads display chronological entries, with the
+-- latest page selected automatically. Message values never become markup.
+saved.showOriginal=true
+CBReturnData.rowOrder='oldest-first';CBReturnData.rows={
+ {id='old',channel=77,who='',zh='6F6C64',orig='6F726967696E616C'},
+ {id='new',channel=77,who='',zh='6E6577',orig='3C72733E7261773C2F72733E'}}
+assert(loadfile(__BRIDGE__))()
+assert(w.Line1.values.value=='old' and w.Line2.values.value=='new','new payload did not display oldest above newest')
+assert(w.Line2.placement.posY-w.Line1.placement.posY==saved.fontSize+1,'short chat lines reserve a compact line gap')
+assert(w.Line2.values.original==' (<rs>raw</rs>)','original was not appended in parentheses')
+assert(not w.Line2.format:find('<rs>raw</rs>',1,true),'original text was inserted into format')
+assert(w.Line2.format:find("color='0xFFAAA79F'",1,true),'original lacks distinct color')
+-- On the reported 1200x450 reading surface, twelve short entries should fit
+-- before the player needs to turn a page.
+local previousConverter=copy(converter)
+local previousRows,previousOrder=CBReturnData.rows,CBReturnData.rowOrder
+converter={fullVirtualSizeX=1200,fullVirtualSizeY=450,realSizeX=1200,realSizeY=450}
+CBReturnData.rowOrder='oldest-first';CBReturnData.rows={}
+for index=1,13 do
+  local text='message-'..index
+  local encoded=text:gsub('.',function(char) return string.format('%02X',string.byte(char)) end)
+  CBReturnData.rows[index]={id='density-'..index,channel=77,who='',zh=encoded,orig=''}
+end
+local densityChunk,densityError=loadfile(__BRIDGE__);assert(densityChunk,densityError);densityChunk()
+local visibleCount=0
+for index=1,12 do if w['Line'..index].visible then visibleCount=visibleCount+1 end end
+assert(visibleCount==1 and w.Line1.values.value=='message-13' and w.Page.values.value:find('2 / 2',1,true),'latest message page selection failed at 450px height')
+click('Previous');visibleCount=0
+for index=1,12 do if w['Line'..index].visible then visibleCount=visibleCount+1 end end
+assert(visibleCount==12 and w.Page.values.value:find('1 / 2',1,true),'twelve short messages did not fit on one reading page')
+click('Next');assert(w.Line1.values.value=='message-13','newer-page navigation lost the latest message')
+converter=previousConverter;CBReturnData.rowOrder=previousOrder;CBReturnData.rows=previousRows
+assert(loadfile(__BRIDGE__))()
+CBReturnData.rowOrder=nil;CBReturnData.rows={CBReturnData.rows[2],CBReturnData.rows[1]}
+assert(loadfile(__BRIDGE__))()
+assert(w.Line1.values.value=='old' and w.Line2.values.value=='new','legacy newest-first data was not migrated on display')
+-- Native ChatLog filters resolve using actual runtime constants. CSS applies
+-- only to translated text; originals stay separately muted and literal.
+local chronologyRows=CBReturnData.rows
+for _,sample in ipairs({
+ {CHAT_TYPE_PARTY,'0xFF327DE1','LogColorBlue'}, {CHAT_TYPE_RAID,'0xFFE17D32','LogColorOrange'},
+ {CHAT_TYPE_ZONE,'0xFFAA7D55','LogColorBrown'}, {CHAT_TYPE_WHISPER,'0xFFE155E1','LogColorMagenta'},
+ {CHAT_TYPE_GUILD,'0xFF55E155','LogColorLightGreen'}, {CHAT_TYPE_GUILD_OFFICER,'0xFF32AA32','LogColorGreen'},
+ {CHAT_TYPE_SAY,'0xFFFFFFFF','LogColorWhite'}, {CHAT_TYPE_PSIONIC,'0xFFE1E17D','LogColorGold'},
+ {CHAT_TYPE_WORLD,'0xFFE1E17D','LogColorGold'}, {CHAT_TYPE_CROSS_WORLD,'0xFFE1E17D','LogColorGold'},
+ {CHAT_TYPE_YELL_ZONE,'0xFF55E1E1','LogColorCian'}, {CHAT_TYPE_EMOTE,'0xFFE17D32','LogColorOrange'},
+ {CHAT_TYPE_NOTICE,'0xFFFFFF00','LogColorYellow'}, {-10001,'0xFFE17D32','LogColorOrange'},
+ {-10002,'0xFFFFFF00','LogColorYellow'}, {CHAT_TYPE_CUSTOM_UNKNOWN,'0xFFF5F1E7'},
+ {123456,'0xFFF5F1E7'}, {2,'0xFFF5F1E7'},
+}) do
+CBReturnData.rowOrder='oldest-first'
+  CBReturnData.rows={{id='color',channel=sample[1],who='',zh='74657874',orig='6F726967696E616C'}}
+  assert(loadfile(__BRIDGE__))()
+  assert(w.Line1.values.value:sub(-4)=='text' and w.Line1.values.original==' (original)','channel colors changed or hid player text')
+  assert(w.Line1.format:find("<header color='"..sample[2].."'",1,true),'native channel ARGB fallback differs: '..sample[1])
+  if sample[3] then
+    assert(w.Line1.classValues.channel_style==sample[3] and w.Line1.format:find("<rs class='channel_style'>",1,true),'native CSS class was not applied: '..sample[1])
+  else
+    assert(not w.Line1.classValues.channel_style and w.Line1.format:find("<span color='"..sample[2].."'>",1,true),'unknown channel inherited a stale CSS class')
+  end
+  assert(w.Line1.format:find("<span color='0xFFAAA79F'>",1,true),'original lost its separate muted color')
+end
+local exportedGlobals=_G
+_G=nil
+CBReturnData.rows[1].channel=CHAT_TYPE_PARTY
+assert(loadfile(__BRIDGE__))()
+_G=exportedGlobals
+assert(w.Line1.values.value=='text' and w.Line1.format:find("<span color='0xFFF5F1E7'>",1,true),'missing global environment did not safely fall back')
+local partyValue=CHAT_TYPE_PARTY
+CHAT_TYPE_PARTY=nil
+assert(loadfile(__BRIDGE__))()
+assert(w.Line1.format:find("<span color='0xFFF5F1E7'>",1,true),'absent runtime constant retained guessed channel color')
+local oldGlobalMeta=getmetatable(exportedGlobals)
+setmetatable(exportedGlobals,{__index=function(_,name)
+  if name=='CHAT_TYPE_PARTY' then return partyValue end
+  error('fixture unavailable lazy global')
+end})
+assert(loadfile(__BRIDGE__))()
+setmetatable(exportedGlobals,oldGlobalMeta)
+CHAT_TYPE_PARTY=partyValue
+assert(w.Line1.classValues.channel_style=='LogColorBlue','lazy runtime constant did not resolve')
+-- Custom colors are a strictly read-only optional native section. Reject
+-- malformed/unknown CSS names, and degrade gracefully when access is denied.
+local reads=0
+mission={GetAvatarRemoteConfigSection=function(section)
+  assert(section=='ChatFilterCSS');reads=reads+1
+  return {players_party='LogColorPink',players_zone="<rs class='INJECTED'>",unrelated='LogColorRed'}
+end,SetAvatarRemoteConfigSection=function() error('color configuration must never be written') end}
+assert(loadfile(__BRIDGE__))()
+assert(reads==1 and w.Line1.classValues.channel_style=='LogColorPink','valid custom channel color was ignored')
+assert(w.Line1.format:find("color='0xFFFB5EAD'",1,true),'custom native color fallback differs')
+CBReturnData.rows[1].channel=CHAT_TYPE_ZONE
+assert(loadfile(__BRIDGE__))()
+assert(w.Line1.classValues.channel_style=='LogColorBrown' and not w.Line1.format:find('INJECTED',1,true),'untrusted custom style reached markup')
+for _,getter in ipairs({function() error('fixture denied') end,function() return false end,function() return {players_party=99} end}) do
+  mission.GetAvatarRemoteConfigSection=getter;CBReturnData.rows[1].channel=CHAT_TYPE_PARTY
+  assert(loadfile(__BRIDGE__))()
+  assert(w.Line1.classValues.channel_style=='LogColorBlue','unavailable custom color did not fall back to native default')
+end
+mission=nil
+local classSetter=w.Line1.SetClassVal
+w.Line1.SetClassVal=function() error('fixture unavailable CSS binding') end
+assert(loadfile(__BRIDGE__))()
+w.Line1.SetClassVal=classSetter
+assert(w.Line1.values.value=='text' and w.Line1.format:find("<span color='0xFF327DE1'>",1,true),'CSS binding failure hid text or lost native fallback color')
+CBReturnData.rowOrder=nil;CBReturnData.rows=chronologyRows
+assert(loadfile(__BRIDGE__))()
+-- Clear only the current screen, keep collection running, and persist IDs
+-- rather than private chat. Repeated text with a new ID is a new message.
+click('Clear')
+assert(w.Line1.values.value==__WAITING__ and not w.Line2.visible,'clear did not hide current rows immediately')
+assert(#saved.clearedIds==2 and #CBReturnData.rows==2,'clear changed source history or did not save row IDs')
+assert(saved.clearedIds[1]=='new' and saved.clearedIds[2]=='old','clear stored something other than stable IDs')
+assert(loadfile(__BRIDGE__))()
+assert(w.Line1.values.value==__WAITING__ and not w.Line2.visible,'cleared rows returned after self reload')
+CBReturnData.rowOrder='oldest-first';CBReturnData.rows[#CBReturnData.rows+1]={id='next',channel=77,who='',zh='6E6577',orig=''}
+assert(loadfile(__BRIDGE__))()
+assert(w.Line1.values.value=='new' and not w.Line2.visible,'new same-text row was hidden after clearing')
+click('Settings');click('Restore')
+assert(#saved.clearedIds==2 and w.Line1.values.value=='new' and saved.theme=='native' and saved.showNickname and saved.density=='compact','restore defaults undid clear or did not reset appearance')
+click('Settings')
+-- The one-time inline migration enables originals while preserving later
+-- explicit player choices and legacy fallback IDs across a republish.
+saved.inlineVersion=nil;saved.showOriginal=false
+assert(loadfile(__BRIDGE__))();assert(saved.inlineVersion==1 and saved.showOriginal,'old display preference did not migrate to inline originals')
+click('Settings');click('Original');assert(not saved.showOriginal)
+assert(loadfile(__BRIDGE__))();assert(not saved.showOriginal,'explicit translation-only choice was not preserved')
+CBReturnData.revision='legacy';CBReturnData.rowOrder=nil;CBReturnData.rows={{channel=77,who='',zh='6C6567616379',orig=''}}
+assert(loadfile(__BRIDGE__))();click('Clear');assert(w.Line1.values.value==__WAITING__)
+CBReturnData.revision='republished';CBReturnData.rowOrder='oldest-first';CBReturnData.rows[1].id='legacy-legacy-1'
+assert(loadfile(__BRIDGE__))();assert(w.Line1.values.value==__WAITING__,'legacy cleared row returned when EXE assigned the matching ID')
+local longRevision=string.rep('r',80)
+CBReturnData.revision=longRevision;CBReturnData.rowOrder=nil;CBReturnData.rows={{channel=77,who='',zh='6C6F6E67',orig=''}}
+assert(loadfile(__BRIDGE__))();click('Clear')
+CBReturnData.revision='republished';CBReturnData.rowOrder='oldest-first';CBReturnData.rows[1].id='legacy-'..longRevision..'-1'
+assert(loadfile(__BRIDGE__))();assert(w.Line1.values.value==__WAITING__,'maximum-length legacy revision lost clear state during republish')
+CBReturnData.revision='bad revision';CBReturnData.rowOrder=nil;CBReturnData.rows={{channel=77,who='',zh='626164',orig=''}}
+assert(loadfile(__BRIDGE__))();click('Clear')
+CBReturnData.revision='republished';CBReturnData.rowOrder='oldest-first';CBReturnData.rows[1].id='legacy-empty-1'
+assert(loadfile(__BRIDGE__))();assert(w.Line1.values.value==__WAITING__,'invalid legacy revision differs from EXE empty fallback')
+for index=1,70 do
+  CBReturnData.rows={{id='bounded-'..index,channel=77,who='',orig='',zh='626F6479'}}
+  assert(loadfile(__BRIDGE__))();click('Clear')
+end
+assert(#saved.clearedIds==64 and saved.clearedIds[1]=='bounded-7' and saved.clearedIds[64]=='bounded-70','clear tombstones are unbounded or evict wrong IDs')
+for _,id in ipairs(saved.clearedIds) do assert(not id:find('body',1,true),'clear persisted private text') end
+CBReturnData.revision='fixture';CBReturnData.rows={{id='resume',channel=999,who='',orig='',zh='414141'}}
+assert(loadfile(__BRIDGE__))()
+-- Official drag event flow: only the title handle reacts, real pixels convert
+-- to virtual UI units, cancellation reverts, drop persists relative position.
+local before=copy(mainForm.placement)
+events.EVENT_DND_PICK_ATTEMPT{srcId=123,posX=100,posY=100}
+events.EVENT_DND_DRAG_TO{srcId=123,posX=500,posY=500}
+assert(mainForm.placement.posX==before.posX,'unrelated drag moved the window')
+events.EVENT_DND_PICK_ATTEMPT{srcId=77,kbFlags=0,posX=100,posY=100}
+events.EVENT_DND_DRAG_TO{srcId=77,posX=300,posY=200}
+assert(not w.DragHandle.picked and mainForm.placement.posX==before.posX,'drag accepted without Alt')
+events.EVENT_DND_PICK_ATTEMPT{srcId=77,kbFlags=KBF_ALT,posX=100,posY=100}
+events.EVENT_DND_DRAG_TO{srcId=77,kbFlags=KBF_ALT,posX=300,posY=200}
+assert(w.DragHandle.picked and mainForm.placement.posX==before.posX+100 and mainForm.placement.posY==before.posY+50,'drag coordinates did not scale')
+events.EVENT_DND_DROP_ATTEMPT{srcId=77}
+assert(w.DragHandle.dropped and saved.partX>0.02 and saved.partY>0.12,'drag position not saved')
+local dropped=copy(mainForm.placement)
+events.EVENT_DND_PICK_ATTEMPT{srcId=77,kbFlags=KBF_ALT,posX=0,posY=0}
+events.EVENT_DND_DRAG_TO{srcId=77,kbFlags=KBF_ALT,posX=-99999,posY=-99999}
+assert(mainForm.placement.posX==0 and mainForm.placement.posY==0,'drag was not clamped to screen')
+events.EVENT_DND_DRAG_CANCELLED()
+assert(mainForm.placement.posX==dropped.posX and mainForm.placement.posY==dropped.posY,'cancel did not revert')
+assert(loadfile(__BRIDGE__))()
+assert(math.abs(mainForm.placement.posX-dropped.posX)<=1 and math.abs(mainForm.placement.posY-dropped.posY)<=1,'position not restored on reload')
+converter.fullVirtualSizeX=1600;converter.fullVirtualSizeY=900
+events.EVENT_POS_CONVERTER_CHANGED()
+assert(mainForm.placement.posX+mainForm.placement.sizeX<=1600 and mainForm.placement.posY+mainForm.placement.sizeY<=900,'UI scale changed position off-screen')
+saveFails=true;click('Width')
+assert(w.Status.format:find('0xFFFFB45C',1,true),'save failure not visible')
+local failure=false
+for _,entry in ipairs(logs) do if entry:find('DISPLAY_SAVE_FAILED',1,true) then failure=true end end
+assert(failure,'save failure not logged')
+saveFails=false;click('Restore')
+assert(saved.fontSize==22 and saved.showOriginal and not saved.wide and saved.channel=='players','one-click defaults failed')
+for i=1,5 do events.EVENT_SECOND_TIMER() end
+local heartbeat=false
+for _,entry in ipairs(logs) do if entry=='CBRETURN|HEARTBEAT|fixture|0' then heartbeat=true end end
+assert(heartbeat,'privacy-safe liveness heartbeat missing')
+click('Refresh');assert(reloads==1,'official self refresh no longer works')
+-- Remote preview applies once. Local game choices survive same-revision reloads.
+CBReturnData.settings={fontSize=22};CBReturnData.settingsRevision=100
+assert(loadfile(__BRIDGE__))()
+assert(saved.fontSize==22 and saved.remoteRevision==100,'new EXE reading choice not applied')
+click('Settings');click('FontHuge');assert(saved.fontSize==30)
+assert(loadfile(__BRIDGE__))()
+assert(saved.fontSize==30,'same remote revision overwrote local reading choice')
+CBReturnData.settings={fontSize=18};CBReturnData.settingsRevision=101
+assert(loadfile(__BRIDGE__))();assert(saved.fontSize==22 and saved.remoteRevision==101,'new remote revision ignored')
+-- Configurable automatic reload never interrupts settings, dragging, or history.
+CBReturnData.auto=true;CBReturnData.refreshSeconds=7;assert(loadfile(__BRIDGE__))();click('Settings')
+for i=1,10 do events.EVENT_SECOND_TIMER() end
+assert(reloads==1,'automatic reload interrupted settings')
+click('Settings');events.EVENT_DND_PICK_ATTEMPT{srcId=77,kbFlags=KBF_ALT,posX=0,posY=0}
+for i=1,10 do events.EVENT_SECOND_TIMER() end
+assert(reloads==1,'automatic reload interrupted dragging')
+events.EVENT_DND_DRAG_CANCELLED();events.EVENT_SECOND_TIMER()
+assert(reloads==2,'automatic refresh did not resume after dragging')
+assert(loadfile(__BRIDGE__))()
+for i=1,6 do events.EVENT_SECOND_TIMER() end
+assert(reloads==2,'configured seven-second refresh happened too early')
+events.EVENT_SECOND_TIMER();assert(reloads==3,'configured seven-second refresh missing')
+CBReturnData.rows={{channel=77,who='',zh=__CHINESE_HEX__,orig=''}}
+assert(loadfile(__BRIDGE__))();click('Previous')
+for i=1,10 do events.EVENT_SECOND_TIMER() end
+assert(reloads==3,'automatic reload interrupted history reading')
+click('Next')
+for i=1,7 do events.EVENT_SECOND_TIMER() end
+assert(reloads==4,'automatic refresh did not resume on latest page')
+CBReturnData.refreshSeconds=-99;assert(loadfile(__BRIDGE__))()
+events.EVENT_SECOND_TIMER();assert(reloads==4,'minimum interval was not clamped')
+events.EVENT_SECOND_TIMER();assert(reloads==5,'minimum two-second interval missing')
+CBReturnData.refreshSeconds=9999;assert(loadfile(__BRIDGE__))()
+for i=1,59 do events.EVENT_SECOND_TIMER() end
+assert(reloads==5,'maximum interval was not clamped')
+events.EVENT_SECOND_TIMER();assert(reloads==6,'maximum sixty-second interval missing')
+-- A low virtual screen keeps the settings controls in view; reading resumes
+-- after closing the card without losing the current source rows.
+converter.fullVirtualSizeX=600;converter.fullVirtualSizeY=320
+assert(loadfile(__BRIDGE__))();click('Settings')
+assert(w.SettingsPanel.visible and mainForm.placement.sizeY<=320 and mainForm.placement.posY+mainForm.placement.sizeY<=320,'low-screen settings escaped screen')
+local widthChoice=w.Width.placement;local restoreChoice=w.Restore.placement;local refreshChoice=w.Refresh.placement
+assert(widthChoice.posX+widthChoice.sizeX<=restoreChoice.posX,'narrow settings width control overlaps restore')
+assert(restoreChoice.posX+restoreChoice.sizeX<=refreshChoice.posX,'narrow settings restore control overlaps refresh')
+for i=1,12 do assert(not w['Line'..i].visible,'low-screen card overlaps reading rows') end
+assert(not w.Page.visible and not w.Previous.visible and not w.Next.visible,'low-screen pagination overlaps settings card')
+click('Settings')
+assert(not w.SettingsPanel.visible and w.Line1.visible and w.Line1.placement.posY==60 and mainForm.placement.sizeY<=320,'low-screen reading did not resume')
+print('PASS: chronological chat and legacy order, persistent clear with new same-text records, safe bracketed inline originals, native ChatLog CSS/default/custom colors with lazy constants and denied-access fallbacks, player-configurable font/nickname/palette/density, persistent settings and migration, fixed player chat with unknown channels, compact transparent reading, low-screen layout, transparent compact UI, Alt-only official scaled drag/drop/cancel/persistence, remote font revision, historical NPC display filtering, lossless CP936 pagination, configurable 2..60s safe auto-refresh')
+'''
+
+
+def main():
+    source = HERE / 'Bridge.lua'
+    source.read_text(encoding='ascii')
+    chinese = '中文测试' * 170 + 'TRANSLATION_TAIL'
+    original = 'Исходное сообщение ' * 30 + 'ORIGINAL_TAIL'
+    with tempfile.TemporaryDirectory(prefix='cb-display-') as directory:
+        directory = Path(directory)
+        addon = build_package.generate_addon(directory / 'Addon')
+        text = HARNESS.replace('__FORM__', fixture.widget_expression(addon / 'MainForm.(WidgetForm).xdb'))
+        values = {'__BRIDGE__': fixture.literal((addon / 'Bridge.lua').as_posix()),
+                  '__CHINESE__': fixture.lua_bytes(chinese.encode('gbk')),
+                  '__ORIGINAL__': fixture.lua_bytes(original.encode('gbk')),
+                  '__CHINESE_HEX__': fixture.literal(chinese.encode('gbk').hex().upper()),
+                  '__ORIGINAL_HEX__': fixture.literal(original.encode('gbk').hex().upper()),
+                  '__WAITING__': fixture.lua_bytes('等待新译文'.encode('gbk')),
+                  '__SELECTED__': fixture.lua_bytes('● '.encode('gbk')),
+                  '__SAVED_LABEL__': fixture.lua_bytes('点选即保存'.encode('gbk'))}
+        for key, value in values.items():
+            text = text.replace(key, value)
+        test = directory / 'display.lua'
+        test.write_text(text, encoding='ascii')
+        subprocess.run([str(fixture.COMPILER), str(test)], check=True)
+        main_form = ET.parse(addon / 'MainForm.(WidgetForm).xdb').getroot()
+        assert main_form.findtext('Name') == 'LB_Allods_ChatBridge'
+        child_refs = {item.get('href') for item in main_form.findall('Children/Item')}
+        assert 'ReaderPanel.(WidgetPanel).xdb' in child_refs, 'reader backdrop widget is missing'
+        reader = ET.parse(addon / 'ReaderPanel.(WidgetPanel).xdb').getroot()
+        assert reader.findtext('Priority') == '10' and reader.findtext('TransparentInput') == 'true'
+        assert reader.find('BackLayer').get('href') == 'SettingsBackground.(WidgetLayerTiledTexture).xdb'
+        assert not (addon / 'Background.(WidgetLayerTiledTexture).xdb').exists()
+        for obsolete in ('ChannelAll', 'ChannelPlayers', 'ChannelNpc', 'ChannelLabel'):
+            assert not list(addon.glob(obsolete + '.*')), 'obsolete channel range widget generated'
+        panel = ET.parse(addon / 'SettingsPanel.(WidgetPanel).xdb').getroot()
+        assert panel.findtext('Visible') == 'false'
+        assert panel.findtext('TransparentInput') == 'false'
+        assert panel.find('BackLayer').get('href') == 'SettingsBackground.(WidgetLayerTiledTexture).xdb'
+        backdrop = ET.parse(addon / panel.find('BackLayer').get('href')).getroot()
+        assert backdrop.find('Layout/LeftX').text == '20', 'window backdrop is not the official nine-slice frame'
+        for name in build_package.BUTTONS:
+            button = ET.parse(addon / (name + '.(WidgetButton).xdb')).getroot()
+            assert int(button.findtext('Priority')) > int(panel.findtext('Priority')), 'background intercepts settings button'
+            assert button.find('Header/Prototype') is None, 'external button dependency returned'
+            if name in ('Previous', 'Next'):
+                assert button.find('.//LayerMain') is None and button.find('.//LayerHighlight') is None, 'reading controls gained opaque textures'
+            else:
+                assert button.find('Variants/Item/StateNormal/LayerMain').get('href') == 'SettingsButtonNormal.(WidgetLayerTiledTexture).xdb'
+                assert button.find('Variants/Item/StatePushed/LayerMain') is not None
+                assert button.find('Variants/Item/LayerHighlight') is not None
+            assert button.findtext('TextTag') == 'button_label'
+            assert button.find('Variants/Item/StateNormal/FormatFileRef').get('href') == 'ButtonFormat.txt'
+        for path in addon.glob('*.xdb'):
+            for ref in ET.parse(path).iter():
+                assert not ref.get('href', '').startswith('/'), 'settings assets depend on optional installed samples'
+                assert ref.tag not in ('sourceFile', 'sourceFileCRC'), 'editor-only texture reference bundled'
+        assert 'shadow' in (addon / 'ButtonFormat.txt').read_text(encoding='utf-16')
+    print('PASS: framed reader and settings backdrops, locally embedded native buttons, explicit stacking, generated XDB references and ASCII-only Lua. Lua fixture only; live-game visuals remain to confirm.')
+
+
+if __name__ == '__main__':
+    main()

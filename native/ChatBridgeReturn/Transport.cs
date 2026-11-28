@@ -1,0 +1,321 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace ChatBridgeReturn {
+public sealed class CaptureEvent {
+    public int Channel; public string Id; public Row Row;
+}
+public sealed class ComposeStatus {
+    public string Id,State,Language,Message,Input,DraftRevision;
+}
+public sealed class ComposeRequest {
+    static readonly Regex Wire=new Regex(@"CBRETURN\|COMPOSE\|(?<id>[a-f0-9]{32})\|(?<language>ru|en)\|(?<revision>[A-Za-z0-9]{1,80})\|(?<text>[A-Fa-f0-9]{2,6000})[ \t\r]*$",RegexOptions.Compiled);
+    public string Id,Language,Revision,Input,Root;public int Epoch;public DateTime ReceivedUtc;
+    public static string ValidateInput(string value) {
+        if(String.IsNullOrWhiteSpace(value)||value.Length>1500||value.TrimStart().StartsWith("/",StringComparison.Ordinal))throw new IOException("请输入 1 至 1500 字的单行聊天正文，频道请在游戏内选择。");
+        for(int i=0;i<value.Length;i++) {
+            var category=System.Globalization.CharUnicodeInfo.GetUnicodeCategory(value,i);
+            if(Char.IsControl(value[i])||Char.IsSurrogate(value[i])||category==System.Globalization.UnicodeCategory.Format||category==System.Globalization.UnicodeCategory.LineSeparator||category==System.Globalization.UnicodeCategory.ParagraphSeparator)throw new IOException("聊天正文不能含换行或不可见控制字符。");
+        }
+        try {
+            byte[] encoded=Bridge.GameDraftEncoding.GetBytes(value);if(encoded.Length>3000)throw new IOException("聊天正文太长，请缩短后重试。");
+            for(int i=0;i<encoded.Length;i++)if(encoded[i]>=128) {
+                if(encoded[i]<129||encoded[i]>254||i+1>=encoded.Length||encoded[i+1]<64||encoded[i+1]>254||encoded[i+1]==127)throw new IOException("游戏编码不支持这段文字，请移除特殊符号后重试。");i++;
+            }
+        }
+        catch(EncoderFallbackException) {throw new IOException("游戏编码不支持这段文字，请移除表情或特殊符号后重试。");}
+        return value.Trim();
+    }
+    public static bool TryRead(string line,out ComposeRequest result) {
+        result=null;if(line==null||line.Length>6400)return false;var match=Wire.Match(line);if(!match.Success)return false;
+        try {
+            string hex=match.Groups["text"].Value;if(hex.Length%2!=0)return false;byte[] bytes=new byte[hex.Length/2];
+            for(int i=0;i<bytes.Length;i++)bytes[i]=Convert.ToByte(hex.Substring(i*2,2),16);
+            string decoded=Bridge.GameDraftEncoding.GetString(bytes);
+            if(!String.Equals(Bridge.HexDraft(decoded),hex,StringComparison.OrdinalIgnoreCase))return false;
+            result=new ComposeRequest {Id=match.Groups["id"].Value,Language=match.Groups["language"].Value,Revision=match.Groups["revision"].Value,Input=ValidateInput(decoded),ReceivedUtc=DateTime.UtcNow};return true;
+        }catch(IOException) {return false;}catch(ArgumentException) {return false;}catch(FormatException) {return false;}
+    }
+}
+public static class CaptureProtocol {
+    static readonly Regex Current = new Regex(@"CBRETURN\|(?<kind>CHAT2|SEEN2)\|(?<session>[A-Za-z0-9_-]{1,80})\|(?<seq>\d{1,12})\|(?<channel>-?\d{1,9})(?:\|(?<who>[A-Fa-f0-9]{0,480})\|(?<text>[A-Fa-f0-9]{2,16000}))?\s*$", RegexOptions.Compiled);
+    static readonly Regex Legacy = new Regex(@"CBRETURN\|CHAT\|(-?\d{1,9})\|([A-Fa-f0-9]{0,480})\|([A-Fa-f0-9]{2,16000})\s*$", RegexOptions.Compiled);
+    public static bool TryRead(string line, out CaptureEvent result) {
+        result=null; var m=Current.Match(line); int channel;
+        if(m.Success && Int32.TryParse(m.Groups["channel"].Value,out channel)) {
+            bool payload=m.Groups["kind"].Value=="CHAT2";
+            if(payload && !m.Groups["text"].Success) return false;
+            if(!payload && m.Groups["text"].Success) return false;
+            try { result=new CaptureEvent {Channel=channel,Id=m.Groups["session"].Value+":"+m.Groups["seq"].Value,
+                Row=payload ? new Row {channel=channel,who=Bridge.Unhex(m.Groups["who"].Value),original=Bridge.Unhex(m.Groups["text"].Value),automatic=true} : null};
+                return true; } catch(FormatException) {return false;}
+        }
+        m=Legacy.Match(line);
+        if(!m.Success || !Int32.TryParse(m.Groups[1].Value,out channel)) return false;
+        try { result=new CaptureEvent {Channel=channel,Row=new Row {channel=channel,who=Bridge.Unhex(m.Groups[2].Value),original=Bridge.Unhex(m.Groups[3].Value),automatic=true}}; return true; }
+        catch(FormatException) {return false;}
+    }
+    public static string ChannelName(int channel) {
+        if(channel==-10001) return "玩家动作";
+        if(channel==-10002) return "游戏公告";
+        if(channel==-10003) return "NPC 说话";
+        if(channel==-10004) return "NPC 剧情对话";
+        return "其他聊天（编号 "+channel+"）";
+    }
+    public static bool IsNpcChannel(int channel) {return channel==-10003||channel==-10004;}
+}
+public static class TranslationLanguage {
+    static readonly Regex Markup=new Regex(@"<[^>]*>|https?://\S+|www\.\S+",RegexOptions.Compiled|RegexOptions.IgnoreCase);
+    static readonly Regex Objects=new Regex(@"\[[^\]\r\n]*\]|【[^】\r\n]*】|《[^》\r\n]*》",RegexOptions.Compiled);
+    static readonly Regex LatinWords=new Regex(@"[A-Za-z]+(?:'[A-Za-z]+)?",RegexOptions.Compiled);
+    static readonly HashSet<string> EnglishSignals=new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+        "i","you","we","they","he","she","it","is","are","am","was","were","have","has","do","does","did","can","could","will","would","should","please","where","when","what","why","how","need","want","help","looking","join","thanks","thank","hello","sorry","wait","come","follow","don't","cannot"
+    };
+    // An acronym in Chinese prose is not foreign speech by itself. Intent and
+    // an ordinary game word together distinguish "LFM astral" from "LFG 组队".
+    static readonly HashSet<string> GameIntents=new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+        "lfg","lfm","wts","wtb","wtt","pls","plz"
+    };
+    static readonly HashSet<string> GameSpeechWords=new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+        "astral","mount","tank","heal","healer","raid","party","group","guild","invite","support","dungeon","heroic","quest","gear","gold","trade","sell","buy","selling","buying","price"
+    };
+    static readonly HashSet<string> GameAcronyms=new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+        "hp","mp","dps","hps","npc","pvp","pve","aoe","dot","hot","cc","dd","gs","ilvl","lvl","lfg","lfm","wts","wtb","wtt","pls","plz","pst","afk","brb","gg","wp","xp","exp","cd","gcd","tp","fps","ping","ms"
+    };
+    static bool Han(int value) {return value>=0x3400&&value<=0x9FFF||value>=0xF900&&value<=0xFAFF||value>=0x20000&&value<=0x323AF;}
+    static int Scalar(string value,int index) {return Char.IsSurrogatePair(value,index)?Char.ConvertToUtf32(value,index):value[index];}
+    // A conservative heuristic, not a language detector: Chinese names do not suppress foreign speech.
+    public static bool ShouldSkipChinese(string value) {
+        if(String.IsNullOrWhiteSpace(value))return false;
+        string visible=Markup.Replace(value," " );bool containsHan=false;
+        for(int i=0;i<visible.Length;i++) {int scalar=Scalar(visible,i);if(Han(scalar))containsHan=true;if(Char.IsSurrogatePair(visible,i))i++;}
+        if(!containsHan)return false;
+        string prose=Objects.Replace(visible," " );int han=0;
+        for(int i=0;i<prose.Length;i++) {
+            int scalar=Scalar(prose,i);
+            if(Han(scalar))han++;
+            else if(Char.IsLetter(prose,i)&&!(scalar>='A'&&scalar<='Z'||scalar>='a'&&scalar<='z'))return false;
+            if(Char.IsSurrogatePair(prose,i))i++;
+        }
+        var words=LatinWords.Matches(prose);bool signal=false,gameIntent=false,gameWord=false;int letters=0,proseWords=0,proseLetters=0;
+        foreach(Match word in words) {
+            letters+=word.Length;if(EnglishSignals.Contains(word.Value))signal=true;
+            if(GameIntents.Contains(word.Value))gameIntent=true;
+            if(GameSpeechWords.Contains(word.Value))gameWord=true;
+            if(!GameAcronyms.Contains(word.Value)) {proseWords++;proseLetters+=word.Length;}
+        }
+        if(signal&&(words.Count>=2||letters>=5))return false;
+        if(gameIntent&&gameWord)return false;
+        if(proseWords>=4&&proseLetters>han)return false;
+        return true;
+    }
+}
+public sealed class ChatBuffer {
+    readonly LinkedList<Row> pending=new LinkedList<Row>();
+    readonly HashSet<string> recent=new HashSet<string>(); readonly Queue<string> order=new Queue<string>();
+    public readonly SortedDictionary<int,long> Channels=new SortedDictionary<int,long>();
+    public readonly HashSet<int> Hidden=new HashSet<int>();
+    public int Capacity=200;public long OrderSequence;
+    public bool AcceptsChannel(int channel) {return !Hidden.Contains(channel)&&!CaptureProtocol.IsNpcChannel(channel);}
+    public long Received, Payloads, Filtered, ChineseSkipped, ContentFiltered, Dropped, Paused, Translated, Failed, Retries;
+    public int Count {get {return pending.Count;}}
+    public bool Observe(CaptureEvent item,bool enabled) {
+        if(item.Id!=null) {
+            if(!recent.Add(item.Id)) return false;
+            order.Enqueue(item.Id);if(order.Count>2048) recent.Remove(order.Dequeue());
+        }
+        Received++; if(!Channels.ContainsKey(item.Channel)) Channels[item.Channel]=0; Channels[item.Channel]++;
+        if(item.Row==null || !enabled) {Paused++;return true;}
+        Payloads++;
+        string original=item.Row.original;
+        if(String.IsNullOrWhiteSpace(original)) {Filtered++;return true;}
+        if(TranslationLanguage.ShouldSkipChinese(original)) {ChineseSkipped++;Filtered++;return true;}
+        if(!AcceptsChannel(item.Channel)) {ContentFiltered++;Filtered++;return true;}
+        // Split long input without splitting UTF-16 surrogate pairs; never silently truncate.
+        for(int start=0;start<original.Length;) {
+            int length=Math.Min(1500,original.Length-start);
+            if(start+length<original.Length && Char.IsHighSurrogate(original[start+length-1])) length--;
+            var row=new Row {who=item.Row.who,original=original.Substring(start,length),channel=item.Channel,automatic=true,order=++OrderSequence};
+            if(pending.Count>=Capacity) Dropped++; else pending.AddLast(row);
+            start+=length;
+        }
+        return true;
+    }
+    public Row Take() {
+        while(pending.Count>0) {var row=pending.First.Value;pending.RemoveFirst();if(!AcceptsChannel(row.channel)) {ContentFiltered++;Filtered++;continue;}return row;}
+        return null;
+    }
+    public Row TakeMatching(Predicate<Row> predicate) {
+        var node=pending.First;while(node!=null) {var following=node.Next;Row row=node.Value;
+            if(!AcceptsChannel(row.channel)) {pending.Remove(node);ContentFiltered++;Filtered++;}
+            else if(predicate(row)) {pending.Remove(node);return row;}node=following;
+        }return null;
+    }
+    public void Retry(Row row) {
+        if(row.attempts>=2) {Failed++;return;}
+        if(pending.Count>=Capacity) {Failed++;Dropped++;return;}
+        row.attempts++;Retries++;pending.AddFirst(row);
+    }
+    public void ClearQueue() {Paused+=pending.Count;pending.Clear();}
+    public void Trim() {while(pending.Count>Capacity) {pending.RemoveLast();Dropped++;}}
+}
+public sealed class LogTail {
+    string path; long offset; string checkpoint; string pending=""; DateTime created;
+    static string Anchor(FileStream stream,long at) {
+        int count=(int)Math.Min(64,at);byte[] bytes=new byte[count];stream.Seek(at-count,SeekOrigin.Begin);
+        int read=0,n;while(read<count&&(n=stream.Read(bytes,read,count-read))>0)read+=n;
+        return Convert.ToBase64String(bytes,0,read);
+    }
+    public void Attach(string file) {
+        path=file;offset=0;checkpoint=null;pending="";created=DateTime.MinValue;
+        if(File.Exists(file))using(var stream=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)) {
+            offset=stream.Length;checkpoint=Anchor(stream,offset);created=File.GetCreationTimeUtc(file);
+        }
+    }
+    public List<string> Read() {
+        var lines=new List<string>();if(path==null||!File.Exists(path))return lines;
+        using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)) {
+            DateTime creation=File.GetCreationTimeUtc(path);
+            if(stream.Length<offset || (checkpoint!=null && Anchor(stream,offset)!=checkpoint) || (created!=DateTime.MinValue&&created!=creation)) {offset=0;pending="";}
+            created=creation;stream.Seek(offset,SeekOrigin.Begin);
+            byte[] bytes=new byte[65536];int n=stream.Read(bytes,0,bytes.Length);offset+=n;pending+=Encoding.ASCII.GetString(bytes,0,n);
+            checkpoint=Anchor(stream,offset);
+            int end;while((end=pending.IndexOf('\n'))>=0) {lines.Add(pending.Substring(0,end).TrimEnd('\r'));pending=pending.Substring(end+1);}
+            if(pending.Length>131072) throw new IOException("日志存在超长未结束行；已暂停读取，请检查日志。");
+        }return lines;
+    }
+}
+}
+
+// Deterministic fixture checks. No game files, network, credentials, or chat logs.
+namespace ChatBridgeReturn {
+public static class TransportTests {
+    static void Check(bool condition,string message) {if(!condition)throw new InvalidOperationException("Transport fixture: "+message);}
+    static void ComposeProtocol() {
+        string id=new string('a',32),prefix="Info: CBRETURN|COMPOSE|"+id+"|en|fixture1|";ComposeRequest item;
+        Check(ComposeRequest.TryRead(prefix+Bridge.HexDraft("你好，队伍还有位置吗？"),out item)&&item.Id==id&&item.Language=="en"&&item.Revision=="fixture1"&&item.Input=="你好，队伍还有位置吗？","game-origin Chinese input lost data");
+        Check(ComposeRequest.TryRead(prefix.Replace("|en|","|ru|")+Bridge.HexDraft("寻找 DPS 123"),out item)&&item.Language=="ru","Russian target input lost");
+        foreach(string bad in new[]{"","0","GG","81","FF","00","0A","0D","09","20","2F71756974","202F71756974",Bridge.HexDraft("你好")+"0A",Bridge.HexDraft(new string('中',1501))})
+            Check(!ComposeRequest.TryRead(prefix+bad,out item),"bad compose bytes accepted: "+bad.Substring(0,Math.Min(30,bad.Length)));
+        foreach(string bad in new[]{prefix.Replace(id,new string('a',31)),prefix.Replace("|en|","|de|"),prefix.Replace("|en|","|EN|"),prefix.Replace("fixture1",""),prefix.Replace("fixture1","a|b")})
+            Check(!ComposeRequest.TryRead(bad+"313233",out item),"malformed compose envelope accepted");
+        Check(!ComposeRequest.TryRead(prefix+"313233|junk",out item),"compose trailing fields accepted");
+        Check(ComposeRequest.TryRead(prefix+"313233\r",out item)&&item.Input=="123","CRLF numeric input failed");
+        foreach(string bad in new[]{"你好\n","\u200b你好","你好😀"," /quit",new string('中',1501)}) {bool rejected=false;try {ComposeRequest.ValidateInput(bad);}catch(IOException) {rejected=true;}Check(rejected,"invalid authored input accepted");}
+    }
+    static CaptureEvent Payload(string id,int channel,string text) {
+        return new CaptureEvent{Id=id,Channel=channel,Row=new Row{channel=channel,who="Fixture",original=text,automatic=true}};
+    }
+    static void Protocol() {
+        CaptureEvent item;
+        Check(CaptureProtocol.TryRead("Info: CBRETURN|CHAT2|session_1|17|-2|506C61796572|68656C6C6F",out item),"CHAT2 rejected");
+        Check(item.Id=="session_1:17"&&item.Channel==-2&&item.Row.channel==-2&&item.Row.who=="Player"&&item.Row.original=="hello"&&item.Row.automatic,"CHAT2 field loss");
+        Check(CaptureProtocol.TryRead("CBRETURN|SEEN2|session-2|18|987654321",out item)&&item.Row==null&&item.Channel==987654321,"unknown SEEN2 channel rejected");
+        Check(CaptureProtocol.TryRead("CBRETURN|CHAT|77||6869",out item)&&item.Id==null&&item.Row.who==""&&item.Row.original=="hi","legacy CHAT broken");
+        Check(CaptureProtocol.TryRead("CBRETURN|CHAT2|r|2|-10001||4142\r",out item)&&item.Channel==-10001,"synthetic event category rejected");
+        foreach(string invalid in new[]{
+            "CBRETURN|CHAT2|s|1|2", "CBRETURN|SEEN2|s|1|2||4142", "CBRETURN|CHAT2|s|1|2|4|4142",
+            "CBRETURN|CHAT2|s|1|2||414", "CBRETURN|CHAT2|s|1|2||GG", "CBRETURN|CHAT|2||4G",
+            "CBRETURN|CHAT2|s|-1|2||4142", "CBRETURN|CHAT|9999999999||4142", "CBRETURN|SEEN2||1|2",
+            "CBRETURN|CHAT2|s|1|2||4142|unexpected"
+        }) Check(!CaptureProtocol.TryRead(invalid,out item),"malformed transport accepted: "+invalid);
+        Check(CaptureProtocol.ChannelName(8765).Contains("8765")&&CaptureProtocol.ChannelName(-2).Contains("-2"),"dynamic channel labels missing");
+    }
+    static void Buffer() {
+        var buffer=new ChatBuffer{Capacity=5000};
+        Check(buffer.Observe(Payload("s:1",-2,"hello"),true),"first event rejected");
+        Check(!buffer.Observe(Payload("s:1",-2,"hello"),true),"event-id replay accepted");
+        Check(buffer.Observe(Payload("s:2",-2,"hello"),true),"normal repeated text rejected");
+        Check(buffer.Observe(Payload("s:3",77,"hello"),true),"cross-channel repeated text rejected");
+        Check(buffer.Received==3&&buffer.Payloads==3&&buffer.Count==3&&buffer.Channels[-2]==2&&buffer.Channels[77]==1,"capture statistics incorrect");
+        var ordered=new ChatBuffer {OrderSequence=8};ordered.Observe(Payload("ordered:1",77,"A remote sentence"),true);ordered.Observe(Payload("ordered:2",77,"DPS"),true);
+        Row localFirst=ordered.TakeMatching(delegate(Row candidate) {return candidate.original=="DPS";});Row remoteLater=ordered.Take();
+        Check(localFirst.order==10&&remoteLater.order==9,"Local glossary bypass lost original capture order");ordered.Retry(remoteLater);Check(ordered.Take().order==9,"Retry changed original capture order");
+        var repeated=new ChatBuffer();
+        Check(repeated.Observe(Payload(null,5,"repeat"),true)&&repeated.Observe(Payload(null,5,"repeat"),true)&&repeated.Count==2,"legacy same-text repetition lost");
+        var many=new ChatBuffer{Capacity=4000};
+        for(int i=0;i<3000;i++)Check(many.Observe(Payload("long:"+i,i%3-2,"same body"),true),"capture stopped before 3000");
+        Check(many.Received==3000&&many.Count==3000&&many.Dropped==0,"2000-message ceiling returned");
+        Check(!many.Observe(Payload("long:2999",0,"same body"),true),"recent id dedupe expired early");
+        Check(many.Observe(Payload("long:0",-2,"same body"),true)&&many.Received==3001,"bounded event-id cache never evicts");
+        var overflow=new ChatBuffer{Capacity=2};
+        for(int i=0;i<4;i++)overflow.Observe(Payload("q:"+i,6,"hello"),true);
+        Check(overflow.Count==2&&overflow.Received==4&&overflow.Dropped==2,"overflow is invisible or unbounded");
+        overflow.Capacity=1;overflow.Trim();Check(overflow.Count==1&&overflow.Dropped==3,"capacity reduction not counted");
+        overflow.ClearQueue();Check(overflow.Count==0&&overflow.Paused==1,"clear/pause discarded rows silently");
+        var filtered=new ChatBuffer();filtered.Hidden.Add(-2);
+        filtered.Observe(Payload("f:1",-2,"private"),true);
+        filtered.Observe(Payload("f:2",77,"visible"),true);
+        Check(filtered.Received==2&&filtered.Filtered==1&&filtered.Count==1&&filtered.Channels[-2]==1,"channel filtering damaged reception totals");
+        filtered.Hidden.Add(77);Check(filtered.Take()==null&&filtered.Filtered==2,"new filter failed to suppress queued message");
+        filtered.Observe(Payload("f:3",88,"  "),true);Check(filtered.Filtered==3,"blank input entered queue");
+        var paused=new ChatBuffer();paused.Observe(Payload("p:1",5,"off"),false);
+        paused.Observe(new CaptureEvent{Id="p:2",Channel=-2,Row=null},true);
+        Check(paused.Received==2&&paused.Paused==2&&paused.Count==0&&paused.Payloads==0&&paused.Channels[-2]==1,"paused/SEEN2 statistics wrong");
+    }
+    static void SegmentsAndRetries() {
+        string input=new String('A',1499)+Char.ConvertFromUtf32(0x1F642)+new String('B',2000);
+        var buffer=new ChatBuffer();buffer.Observe(Payload("split:1",77,input),true);
+        var joined=new StringBuilder();int parts=0;Row row;
+        while((row=buffer.Take())!=null) {
+            Check(row.original.Length>0&&row.original.Length<=1500,"segment size out of bounds");
+            Check(!Char.IsLowSurrogate(row.original[0])&&!Char.IsHighSurrogate(row.original[row.original.Length-1]),"UTF16 surrogate pair split");
+            Check(row.channel==77&&row.who=="Fixture"&&row.automatic,"segmentation lost metadata");joined.Append(row.original);parts++;
+        }
+        Check(joined.ToString()==input&&parts==3,"long text truncated, duplicated or reordered");
+        buffer.Observe(Payload("retry:1",2,"retry me"),true);row=buffer.Take();
+        buffer.Retry(row);Check(buffer.Count==1&&buffer.Retries==1&&row.attempts==1,"first retry lost");
+        row=buffer.Take();buffer.Retry(row);Check(buffer.Count==1&&buffer.Retries==2&&row.attempts==2,"second retry lost");
+        row=buffer.Take();buffer.Retry(row);Check(buffer.Count==0&&buffer.Failed==1&&buffer.Retries==2,"retry cap not enforced");
+        var full=new ChatBuffer{Capacity=1};full.Observe(Payload("full:1",2,"queued"),true);full.Retry(new Row{original="retry"});
+        Check(full.Count==1&&full.Dropped==1&&full.Failed==1,"retry overflow invisible");
+    }
+    static void Languages() {
+        foreach(string chinese in new[]{"你好，勇士。请前往城堡。","繁體中文也不用翻譯。","你好 John Smith，背包有 [Sword of Light] x3。","HP 100，DPS 200，NPC 等级 20。","欢迎来到 Allods Online。","打开 https://example.com/path 查看帮助","获得【Sword of Light】。","<header name='foreign attribute'>中文正文</header>","我在 LFG 频道等队伍，DPS 已经够了。","队伍还缺一个 DPS，LFM 只是缩写。","说明里的 HP DPS NPC LFG WTS 都不用翻译。","中文说明：lfg lfm wts wtb wtt。","你好 John Smith，获得【Astral Mount】。","<header name='LFM astral'>中文正文</header>"})
+            Check(TranslationLanguage.ShouldSkipChinese(chinese),"Chinese text/name/item unnecessarily translated: "+chinese);
+        foreach(string foreign in new[]{"Привет, герой!","Hello, where is the castle?","李明: Привет, where is the group?","你好，please help me find the portal.","李明 hello friend","Привет [中文物品]","勇士 こんにちは","勇士 안녕하세요","你好，Where is it?","李明 LFM astral","李明 WTS mount","张三 tank heal pls","张三 TANK HEAL PLS","队员 WTB gear","李明 lfg heroic","李明 pls invite"})
+            Check(!TranslationLanguage.ShouldSkipChinese(foreign),"foreign/mixed speech was suppressed: "+foreign);
+        var buffer=new ChatBuffer();buffer.Observe(Payload("lang:1",77,"玩家已经在说中文。"),true);buffer.Observe(Payload("lang:2",-10003,"Привет, герой!"),true);buffer.Observe(Payload("lang:3",-10004,"Story dialogue"),true);
+        Check(buffer.Received==3&&buffer.ChineseSkipped==1&&buffer.Filtered==3&&buffer.ContentFiltered==2&&buffer.Count==0,"Chinese player chat or legacy NPC was not filtered");
+        Check(CaptureProtocol.ChannelName(-10003)=="NPC 说话"&&CaptureProtocol.ChannelName(-10004)=="NPC 剧情对话","Legacy NPC categories no longer recognizable");
+        buffer.Observe(Payload("player:1",77,"Hello player"),true);buffer.Observe(Payload("player:2",-98765,"Unknown negative player channel"),true);
+        Check(buffer.Count==2&&buffer.Take().channel==77&&buffer.Take().channel==-98765,"Player scope guessed a channel whitelist");
+        buffer.Observe(Payload("player:mixed",-2,"李明 LFM astral"),true);
+        Check(buffer.Count==1&&buffer.Take().original=="李明 LFM astral","Mixed-language player slang was dropped or changed in the queue");
+        buffer.Observe(Payload("player:chinese-acronyms",98765,"说明里的 HP DPS NPC LFG WTS 都不用翻译。"),true);
+        Check(buffer.Count==0&&buffer.ChineseSkipped==2,"Chinese acronym explanation entered the online queue");
+        buffer.Retry(new Row {channel=-10003,original="Legacy NPC retry"});Check(buffer.Take()==null,"Legacy NPC retry bypassed scope");
+        buffer.Retry(new Row {channel=-10004,original="DPS"});Check(buffer.TakeMatching(delegate(Row row) {return true;})==null,"Local glossary selection bypassed NPC scope");
+    }
+    static void Tail() {
+        string directory=Path.Combine(Path.GetTempPath(),"cb-transport-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(directory);
+        try {
+            string file=Path.Combine(directory,"mods.txt");File.WriteAllText(file,new String('x',80)+"\n",Encoding.ASCII);
+            var tail=new LogTail();tail.Attach(file);Check(tail.Read().Count==0,"historical chat read on attach");
+            File.AppendAllText(file,"part",Encoding.ASCII);Check(tail.Read().Count==0,"half-line emitted");
+            File.AppendAllText(file,"ial\r\nnext\n",Encoding.ASCII);var lines=tail.Read();
+            Check(lines.Count==2&&lines[0]=="partial"&&lines[1]=="next","partial/CRLF lines damaged");
+            Check(tail.Read().Count==0,"lines read twice");
+            File.AppendAllText(file,"stale-half",Encoding.ASCII);Check(tail.Read().Count==0,"pending fragment emitted");
+            File.WriteAllText(file,"new\n",Encoding.ASCII);lines=tail.Read();Check(lines.Count==1&&lines[0]=="new","truncation lost message or kept stale half-line");
+            string replacement=Path.Combine(directory,"replacement.txt");File.WriteAllText(replacement,"two\n",Encoding.ASCII);File.Delete(file);File.Move(replacement,file);
+            lines=tail.Read();Check(lines.Count==1&&lines[0]=="two","same-name same-length short-log replacement missed");
+            File.WriteAllText(file,new String('a',80)+"\n",Encoding.ASCII);tail.Attach(file);tail.Read();
+            File.WriteAllText(replacement,new String('b',80)+"\nnew-entry\n",Encoding.ASCII);File.Delete(file);File.Move(replacement,file);
+            lines=tail.Read();Check(lines.Count==2&&lines[0]==new String('b',80)&&lines[1]=="new-entry","same-name larger replacement missed");
+            File.WriteAllText(file,new String('c',80)+"\nold-entry\n",Encoding.ASCII);tail.Attach(file);tail.Read();
+            File.WriteAllText(replacement,new String('c',80)+"\nnew-entry\n",Encoding.ASCII);File.Delete(file);File.Move(replacement,file);
+            lines=tail.Read();Check(lines.Count==2&&lines[1]=="new-entry","same-prefix same-length replacement missed");
+            string missing=Path.Combine(directory,"missing.txt");var created=new LogTail();created.Attach(missing);Check(created.Read().Count==0,"missing log failed");
+            File.WriteAllText(missing,"created\n",Encoding.ASCII);lines=created.Read();Check(lines.Count==1&&lines[0]=="created","newly created log missed");
+        } finally {Directory.Delete(directory,true);}
+    }
+    public static void Run() {
+        Protocol();ComposeProtocol();Buffer();SegmentsAndRetries();Languages();Tail();
+        Console.WriteLine("PASS: protocol current/legacy, negative/unknown channels, malformed hex, event id dedupe, repeated text, 3000-message continuity, Chinese auto-skip/mixed-language, player chat scope and legacy NPC exclusion, overflow/filter/pause counters, lossless UTF16 segmentation, retry limit, partial/truncated/replaced log files");
+    }
+}
+}

@@ -1,0 +1,362 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Globalization;
+using System.IO;
+using System.Net;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+namespace ChatBridgeReturn {
+public sealed class Row { public string id, who, original, chinese; public long order; public int channel=-1,attempts; public bool automatic; }
+public sealed class GameDraft {
+    public readonly string Id,Text,Gbk,Language;
+    public readonly DateTime CreatedUtc;
+    public GameDraft(string text):this(text,"ru") {}
+    public GameDraft(string text,string language) {
+        Language=TranslationServices.NormalizeGameLanguage(language);
+        Text=TranslationServices.ValidateGameDraft(text,Language);Gbk=Bridge.HexDraft(Text);
+        Id=Guid.NewGuid().ToString("N");CreatedUtc=DateTime.UtcNow;
+    }
+}
+public static class Bridge {
+    public const string Folder = "LB_Allods_ChatBridge";
+    public const string LegacyFolder = "ChatBridgeReturn";
+    public const int MaximumHistoryRows=8;
+    const int MaximumInitialBytes=200000;
+    const string Descriptor="AddonDesc.(UIAddon).xdb",ArchivedDescriptor="AddonDesc.(UIAddon).xdb.LB-disabled";
+    public sealed class InstallRecord { public string backup,legacy; }
+    public static readonly Encoding GameEncoding = Encoding.GetEncoding(936);
+    // Match the established CP936 Lua string/ToWString bridge. GBK contains
+    // Cyrillic too; reject unrepresentable characters instead of guessing.
+    public static readonly Encoding GameDraftEncoding = Encoding.GetEncoding(936,EncoderFallback.ExceptionFallback,DecoderFallback.ExceptionFallback);
+    public static string Template { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Addon"); } }
+    public static string Addon(string root) { return Path.Combine(root, "data", "Mods", "Addons", Folder); }
+    public static void Plain(string path) {
+        for (var d = new DirectoryInfo(path); d != null; d = d.Parent)
+            if (d.Exists && (d.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("不处理链接目录，请选择真实游戏目录。");
+    }
+    public static string Root(string path) {
+        path=Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar); Plain(path);
+        if (!File.Exists(Path.Combine(path, "bin", "AOgame.exe")) ||
+            !Directory.Exists(Path.Combine(path, "data")))
+            throw new IOException("请选择同时含 bin 和 data 的游戏根目录。");
+        return path;
+    }
+    public static void Atomic(string path, string content) {
+        Plain(Path.GetDirectoryName(path));
+        if (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException("数据文件不能是链接。");
+        string temp=path+"."+Guid.NewGuid().ToString("N")+".new";
+        File.WriteAllText(temp,content,new UTF8Encoding(false));
+        if(File.Exists(path)) File.Replace(temp,path,path+".previous");
+        else File.Move(temp,path);
+    }
+    public static void AtomicBytes(string path,byte[] content) {
+        Plain(Path.GetDirectoryName(path));
+        if(File.Exists(path)&&(File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)throw new IOException("插件文件不能是链接。");
+        string temp=path+"."+Guid.NewGuid().ToString("N")+".new";File.WriteAllBytes(temp,content);
+        if(File.Exists(path))File.Replace(temp,path,path+".previous");else File.Move(temp,path);
+    }
+    static bool OwnedMarker(string directory) {
+        string marker=Path.Combine(directory,"cbreturn-owned.txt");Plain(directory);
+        if(!File.Exists(marker)||(File.GetAttributes(marker)&FileAttributes.ReparsePoint)!=0||new FileInfo(marker).Length>1024)return false;
+        string value=File.ReadAllText(marker);return value.StartsWith(Folder+" ",StringComparison.Ordinal)||value.StartsWith(LegacyFolder+" ",StringComparison.Ordinal);
+    }
+    static InstallRecord ReadInstallRecord(string file) {
+        if((File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0||new FileInfo(file).Length>8192)throw new IOException("安装记录异常，未更改插件。");
+        try {return new JavaScriptSerializer().Deserialize<InstallRecord>(File.ReadAllText(file))??new InstallRecord();}
+        catch {throw new IOException("安装记录无法读取，未更改插件。");}
+    }
+    static void ValidateSnapshot(string parent,string value,string kind) {
+        if(value==null)return;
+        if(!Regex.IsMatch(value,"^\\."+Folder+"-"+kind+"-[a-f0-9]{32}$")||!Directory.Exists(Path.Combine(parent,value)))throw new IOException("备份记录异常，未更改插件。");
+        Plain(Path.Combine(parent,value));
+    }
+    static void CopyDirectory(string source,string destination) {
+        Plain(source);Directory.CreateDirectory(destination);
+        foreach(string file in Directory.GetFiles(source)) {if((File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0)throw new IOException("插件包含链接，停止升级。");File.Copy(file,Path.Combine(destination,Path.GetFileName(file)));}
+        foreach(string directory in Directory.GetDirectories(source)) {Plain(directory);CopyDirectory(directory,Path.Combine(destination,Path.GetFileName(directory)));}
+    }
+    static void ArchiveDescriptor(string directory) {
+        string active=Path.Combine(directory,Descriptor),archived=Path.Combine(directory,ArchivedDescriptor);
+        if(File.Exists(active)) {if(File.Exists(archived))throw new IOException("备份中存在冲突的插件描述文件，停止操作。");File.Move(active,archived);}
+    }
+    static void EnsureArchiveable(string directory) {if(File.Exists(Path.Combine(directory,ArchivedDescriptor)))throw new IOException("插件目录内存在保留的备份描述文件，未更改任何文件。");}
+    static void RestoreDescriptor(string directory) {
+        string active=Path.Combine(directory,Descriptor),archived=Path.Combine(directory,ArchivedDescriptor);
+        if(File.Exists(archived)) {if(File.Exists(active))throw new IOException("恢复位置中存在冲突的插件描述文件。");File.Move(archived,active);}
+    }
+    public static void Install(string root) {
+        Root(root);string target=Addon(root),parent=Path.GetDirectoryName(target);Plain(target);var files=Distribution.ReadAddonFiles();Directory.CreateDirectory(parent);
+        string record=Path.Combine(parent,Folder+".install.json"),legacyTarget=Path.Combine(parent,LegacyFolder),legacyRecord=Path.Combine(parent,LegacyFolder+".install.json");
+        bool existed=Directory.Exists(target),owned=existed&&File.Exists(record)&&OwnedMarker(target);
+        if(File.Exists(record)&&!owned)throw new IOException("发现不匹配的安装记录，请先恢复原插件目录，未覆盖任何文件。");
+        InstallRecord state=owned?ReadInstallRecord(record):new InstallRecord();ValidateSnapshot(parent,state.backup,"backup");ValidateSnapshot(parent,state.legacy,"legacy");
+        bool migrate=Directory.Exists(legacyTarget)&&File.Exists(legacyRecord)&&OwnedMarker(legacyTarget);
+        if(migrate) {ReadInstallRecord(legacyRecord);if(state.legacy!=null)throw new IOException("已保留旧版迁移副本；请先在游戏中停用重复安装的 ChatBridgeReturn。");}
+        if(existed)EnsureArchiveable(target);if(migrate)EnsureArchiveable(legacyTarget);
+        bool changed=!owned;foreach(var source in files) {if(source.Key=="Initial.lua")continue;string existing=Path.Combine(target,source.Key);if(!File.Exists(existing)||Convert.ToBase64String(source.Value)!=Convert.ToBase64String(File.ReadAllBytes(existing))) {changed=true;break;}}
+        if(!changed&&!migrate)return;
+        string stage=Path.Combine(parent,"."+Folder+"-staging-"+Guid.NewGuid().ToString("N")),snapshot=null,legacySnapshot=null;bool activated=false,legacyMoved=false,legacyRecordMoved=false;byte[] priorRecord=File.Exists(record)?File.ReadAllBytes(record):null;
+        try {
+            if(owned)CopyDirectory(target,stage);else Directory.CreateDirectory(stage);
+            foreach(var source in files) {string destination=Path.Combine(stage,source.Key);if(source.Key=="Initial.lua"&&File.Exists(destination))continue;File.WriteAllBytes(destination,source.Value);}
+            if(!owned&&migrate) {string data=Path.Combine(legacyTarget,"Initial.lua");if(File.Exists(data)) {if((File.GetAttributes(data)&FileAttributes.ReparsePoint)!=0||new FileInfo(data).Length>200000)throw new IOException("旧版译文数据异常，停止迁移。");File.Copy(data,Path.Combine(stage,"Initial.lua"),true);}}
+            if(existed) {string name="."+Folder+(owned?"-update-":"-backup-")+Guid.NewGuid().ToString("N");snapshot=Path.Combine(parent,name);Directory.Move(target,snapshot);ArchiveDescriptor(snapshot);if(!owned)state.backup=name;}
+            Directory.Move(stage,target);activated=true;
+            if(migrate) {state.legacy="."+Folder+"-legacy-"+Guid.NewGuid().ToString("N");legacySnapshot=Path.Combine(parent,state.legacy);Directory.Move(legacyTarget,legacySnapshot);legacyMoved=true;ArchiveDescriptor(legacySnapshot);File.Move(legacyRecord,Path.Combine(legacySnapshot,"installation-record.json"));legacyRecordMoved=true;}
+            Atomic(record,new JavaScriptSerializer().Serialize(state));
+        } catch {
+            if(legacyRecordMoved)File.Move(Path.Combine(legacySnapshot,"installation-record.json"),legacyRecord);
+            if(legacyMoved) {RestoreDescriptor(legacySnapshot);Directory.Move(legacySnapshot,legacyTarget);}
+            string failed=Path.Combine(parent,"."+Folder+"-failed-"+Guid.NewGuid().ToString("N"));
+            if(activated) {Directory.Move(target,failed);ArchiveDescriptor(failed);}else if(Directory.Exists(stage)) {Directory.Move(stage,failed);ArchiveDescriptor(failed);}
+            if(snapshot!=null&&Directory.Exists(snapshot)) {RestoreDescriptor(snapshot);Directory.Move(snapshot,target);}
+            if(priorRecord!=null)AtomicBytes(record,priorRecord);else if(File.Exists(record)) {Directory.CreateDirectory(failed);File.Move(record,Path.Combine(failed,"installation-record.json"));}
+            throw;
+        }
+    }
+    public static void Remove(string root) {
+        Root(root);string target=Addon(root),parent=Path.GetDirectoryName(target);Plain(target);string record=Path.Combine(parent,Folder+".install.json");
+        if(!File.Exists(record)||!OwnedMarker(target))throw new IOException("没有找到 LB_Allods_ChatBridge 安装记录，未更改文件。");
+        EnsureArchiveable(target);
+        InstallRecord state=ReadInstallRecord(record);ValidateSnapshot(parent,state.backup,"backup");ValidateSnapshot(parent,state.legacy,"legacy");
+        string legacyTarget=Path.Combine(parent,LegacyFolder),legacyRecord=Path.Combine(parent,LegacyFolder+".install.json"),legacySnapshot=state.legacy==null?null:Path.Combine(parent,state.legacy);
+        if(legacySnapshot!=null&&(Directory.Exists(legacyTarget)||File.Exists(legacyRecord)||!File.Exists(Path.Combine(legacySnapshot,"installation-record.json"))))throw new IOException("旧版恢复位置被占用，未卸载；请先处理重复旧版。");
+        // Keep complete recoverable directories. Never recursively delete user data.
+        string removed=Path.Combine(parent,"."+Folder+"-removed-"+Guid.NewGuid().ToString("N"));bool backupRestored=false,legacyRestored=false,legacyRecordRestored=false;
+        Directory.Move(target,removed);
+        try {
+            ArchiveDescriptor(removed);
+            if(state.backup!=null) {Directory.Move(Path.Combine(parent,state.backup),target);backupRestored=true;RestoreDescriptor(target);}
+            if(legacySnapshot!=null) {File.Move(Path.Combine(legacySnapshot,"installation-record.json"),legacyRecord);legacyRecordRestored=true;Directory.Move(legacySnapshot,legacyTarget);legacyRestored=true;RestoreDescriptor(legacyTarget);}
+            File.Move(record,Path.Combine(removed,"installation-record.json"));
+        } catch {
+            if(legacyRestored) {ArchiveDescriptor(legacyTarget);Directory.Move(legacyTarget,legacySnapshot);}if(legacyRecordRestored)File.Move(legacyRecord,Path.Combine(legacySnapshot,"installation-record.json"));
+            if(backupRestored) {ArchiveDescriptor(target);Directory.Move(target,Path.Combine(parent,state.backup));}RestoreDescriptor(removed);Directory.Move(removed,target);throw;
+        }
+    }
+    public static string Hex(string s) {
+        var b=GameEncoding.GetBytes(s ?? "");var t=new StringBuilder(b.Length*2);
+        foreach(byte v in b) t.Append(v.ToString("X2"));return t.ToString();
+    }
+    public static string HexDraft(string s) {
+        try {var b=GameDraftEncoding.GetBytes(s??"");var t=new StringBuilder(b.Length*2);foreach(byte v in b)t.Append(v.ToString("X2"));return t.ToString();}
+        catch(EncoderFallbackException) {throw new IOException("俄文草稿含游戏不支持的字符，未填入。请去掉表情或特殊符号后重试。");}
+    }
+    public static string Unhex(string s) {
+        if(s.Length>16000 || s.Length%2!=0 || !Regex.IsMatch(s,@"\A[0-9A-Fa-f]*\z")) throw new FormatException();
+        var b=new byte[s.Length/2];for(int i=0;i<b.Length;i++) b[i]=byte.Parse(s.Substring(i*2,2),NumberStyles.HexNumber);
+        return GameEncoding.GetString(b);
+    }
+    static bool ValidRowId(string value) {return value!=null&&Regex.IsMatch(value,@"\A[A-Za-z0-9_-]{1,96}\z");}
+    const long MaximumRowOrder=9000000000000000L;
+    public static List<Row> ReadRows(string root) {
+        string file=Path.Combine(Addon(root),"Initial.lua");Plain(Path.GetDirectoryName(file));
+        var rows=new List<Row>();if(!File.Exists(file))return rows;
+        if(new FileInfo(file).Length>MaximumInitialBytes)throw new IOException("译文数据文件过长。");
+        string data=File.ReadAllText(file);
+        var revision=Regex.Match(data,@"\brevision=""([A-Za-z0-9_-]{1,80})""");string oldRevision=revision.Success?revision.Groups[1].Value:"empty";
+        bool oldestFirst=Regex.IsMatch(data,@"\browOrder=""oldest-first""");int index=0;
+        foreach(Match m in Regex.Matches(data,@"\{who=""(?<who>[0-9A-F]*)"",orig=""(?<orig>[0-9A-F]*)"",zh=""(?<zh>[0-9A-F]*)""(?:,channel=(?<channel>-?\d+))?(?:,id=""(?<id>[^""\r\n]*)"")?(?:,order=(?<order>-?\d+))?\}")) {
+            index++;int channel=-1;if(m.Groups["channel"].Success)Int32.TryParse(m.Groups["channel"].Value,out channel);
+            string id=m.Groups["id"].Success?m.Groups["id"].Value:null;if(!ValidRowId(id))id="legacy-"+oldRevision+"-"+index.ToString(CultureInfo.InvariantCulture);
+            long order=0;if(m.Groups["order"].Success)Int64.TryParse(m.Groups["order"].Value,out order);if(order<0||order>MaximumRowOrder)order=0;
+            rows.Add(new Row{id=id,order=order,channel=channel,who=Unhex(m.Groups["who"].Value),original=Unhex(m.Groups["orig"].Value),chinese=Unhex(m.Groups["zh"].Value)});
+        }
+        if(!oldestFirst) {if(rows.Count>MaximumHistoryRows)rows.RemoveRange(MaximumHistoryRows,rows.Count-MaximumHistoryRows);rows.Reverse();}
+        else if(rows.Count>MaximumHistoryRows)rows.RemoveRange(0,rows.Count-MaximumHistoryRows);
+        for(int i=0;i<rows.Count;i++)if(rows[i].order==0)rows[i].order=i+1;
+        return rows;
+    }
+    public static string Publish(string root, IList<Row> rows, bool capture, bool auto, int refreshSeconds=3, int gameFontSize=22, long settingsRevision=0, GameDraft draft=null,ComposeStatus compose=null) {
+        string target=Addon(root);Plain(target);
+        if(!OwnedMarker(target)) throw new IOException("请先安装 LB_Allods_ChatBridge。");
+        string revision=DateTime.UtcNow.ToString("yyyyMMddHHmmssfff")+Guid.NewGuid().ToString("N").Substring(0,4);
+        refreshSeconds=Math.Max(2,Math.Min(60,refreshSeconds));gameFontSize=gameFontSize>=28?30:gameFontSize>=24?26:22;settingsRevision=Math.Max(0,settingsRevision);
+        var lua=new StringBuilder("-- Generated data only; never contains API credentials.\nGlobal(\"CBReturnData\",{revision=\""+revision+"\",capture="+(capture?"true":"false")+",auto="+(auto?"true":"false")+",refreshSeconds="+refreshSeconds+",settingsRevision="+settingsRevision.ToString(CultureInfo.InvariantCulture));
+        if(draft!=null) {
+            if(!Regex.IsMatch(draft.Id,@"\A[a-f0-9]{32}\z")||draft.Gbk.Length>16000)throw new IOException("聊天草稿无法编码，未填入游戏。");
+            lua.Append(",gameEncoding=936,draftRevision=\"").Append(draft.Id).Append("\",draftGbk=\"").Append(draft.Gbk).Append("\"");
+        }
+        if(compose!=null) {
+            if(!Regex.IsMatch(compose.Id,@"\A[a-f0-9]{32}\z")||!Regex.IsMatch(compose.State,@"\A(queued|processing|ready|complete|failed|cancelled)\z"))throw new IOException("中文发言状态无效。");
+            lua.Append(",composeRequestId=\"").Append(compose.Id).Append("\",composeState=\"").Append(compose.State)
+               .Append("\",composeLanguage=\"").Append(TranslationServices.NormalizeGameLanguage(compose.Language))
+               .Append("\",composeMessageGbk=\"").Append(Hex(compose.Message)).Append("\",composeInputGbk=\"").Append(String.IsNullOrEmpty(compose.Input)?"":HexDraft(ComposeRequest.ValidateInput(compose.Input))).Append("\"");
+            if(draft!=null&&draft.Id==compose.DraftRevision)lua.Append(",composeDraftRevision=\"").Append(draft.Id).Append("\"");
+        }
+        lua.Append(",settings={fontSize=").Append(gameFontSize).Append("},rowOrder=\"oldest-first\",rows={\n");
+        var ids=new HashSet<string>(StringComparer.Ordinal);
+        for(int i=Math.Max(0,rows.Count-MaximumHistoryRows);i<rows.Count;i++) {
+            Row r=rows[i];if(!ValidRowId(r.id)||!ids.Add(r.id)) {r.id=Guid.NewGuid().ToString("N");ids.Add(r.id);}
+            if(r.order<=0||r.order>MaximumRowOrder)r.order=i+1;
+            string who=Hex(r.who),original=Hex(r.original),chinese=Hex(r.chinese);
+            if(who.Length>16000||original.Length>16000||chinese.Length>16000)throw new IOException("译文字段超过安全大小上限，未更新游戏文件。");
+            lua.Append("{who=\""+who+"\",orig=\""+original+"\",zh=\""+chinese+"\",channel="+r.channel+",id=\""+r.id+"\",order="+r.order.ToString(CultureInfo.InvariantCulture)+"},\n");
+        }
+        lua.Append("}})\n");string payload=lua.ToString();
+        if(Encoding.UTF8.GetByteCount(payload)>MaximumInitialBytes)throw new IOException("译文数据超过安全大小上限，未更新游戏文件。");
+        Atomic(Path.Combine(target,"Initial.lua"),payload);return revision;
+    }
+    public static async Task<string> Translate(string input, string endpoint, string model, string key, System.Threading.CancellationToken cancellation=default(System.Threading.CancellationToken)) {
+        cancellation.ThrowIfCancellationRequested();
+        if(String.IsNullOrWhiteSpace(input) || input.Length>1500) throw new ArgumentException("请填写 1 至 1500 个字符。");
+        if(TranslationLanguage.ShouldSkipChinese(input))return input;
+        string exact;if(GameGlossary.TryTranslateExact(input,out exact))return exact;
+        if(!DeepSeekSettings.ValidKey(key))throw new ArgumentException("请先在首页粘贴 DeepSeek 密钥；接口和模型已经配好。");
+        Uri uri;
+        if(!Uri.TryCreate(endpoint,UriKind.Absolute,out uri) || uri.Scheme!="https" || !String.IsNullOrEmpty(uri.UserInfo))
+            throw new ArgumentException("AI 接口必须是有效的 HTTPS 地址。");
+        var json=new JavaScriptSerializer();
+        if(uri.AbsoluteUri!=DeepSeekSettings.Endpoint||model!=DeepSeekSettings.Model)throw new ArgumentException("请使用程序预设的 DeepSeek 服务。");
+        byte[] payload=Encoding.UTF8.GetBytes(DeepSeekSettings.RequestBody(input));
+        var req=(HttpWebRequest)WebRequest.Create(uri);req.Method="POST";req.ContentType="application/json";
+        req.UserAgent="LB_Allods_ChatBridge/"+Distribution.Version;req.AllowAutoRedirect=false;req.Timeout=45000;req.ReadWriteTimeout=45000;
+        if(!String.IsNullOrEmpty(key)) req.Headers["Authorization"]="Bearer "+key;
+        using(var registration=cancellation.Register(delegate {req.Abort();}))
+        using(var timer=new System.Threading.Timer(delegate {req.Abort();},null,45000,System.Threading.Timeout.Infinite)) {
+            try {
+                using(var stream=await req.GetRequestStreamAsync()) await stream.WriteAsync(payload,0,payload.Length);
+                using(var response=(HttpWebResponse)await req.GetResponseAsync()) {
+                    if(response.StatusCode!=HttpStatusCode.OK) throw new IOException("AI HTTP "+(int)response.StatusCode);
+                    string raw;using(var stream=response.GetResponseStream())using(var memory=new MemoryStream()) {
+                        byte[] chunk=new byte[4096];int count;
+                        while((count=await stream.ReadAsync(chunk,0,chunk.Length))>0) {cancellation.ThrowIfCancellationRequested();memory.Write(chunk,0,count);if(memory.Length>131072) throw new IOException("AI 响应过长。");}
+                        cancellation.ThrowIfCancellationRequested();
+                        raw=Encoding.UTF8.GetString(memory.ToArray());
+                    }
+                    var obj=json.Deserialize<Dictionary<string,object>>(raw);
+                    var choices=(System.Collections.IList)obj["choices"];
+                    var choice=(Dictionary<string,object>)choices[0];var message=(Dictionary<string,object>)choice["message"];
+                    string result=(message["content"] as string ?? "").Trim();
+                    if(result.Length==0 || result.Length>2500 || !Regex.IsMatch(result,@"[\u3400-\u9fff]"))
+                        throw new IOException("AI 没有返回可用的中文，未发布本次结果。");
+                    return result.Replace("\r"," ").Replace("\n"," ");
+                }
+            } catch(WebException ex) {
+                cancellation.ThrowIfCancellationRequested();var response=ex.Response as HttpWebResponse;int status=response==null?0:(int)response.StatusCode;
+                if(response!=null)response.Dispose();
+                throw new DeepSeekException(status,status==401?"已暂停：DeepSeek 密钥无效，请在首页重新粘贴后再开始。":status==402?"已暂停：DeepSeek 余额不足，请充值后再开始。":status==429?"DeepSeek 暂时繁忙，程序会稍后重试。":"DeepSeek 暂未连接"+(status>0?"（HTTP "+status+"）":"（连接或超时）")+"，请检查网络后再试。");
+            }catch {cancellation.ThrowIfCancellationRequested();throw;}
+        }
+    }
+    public static Task<string> TranslateToGame(string input,string endpoint,string model,string key,System.Threading.CancellationToken cancellation) {return TranslateToGame(input,endpoint,model,key,"ru",cancellation);}
+    public static async Task<string> TranslateToGame(string input,string endpoint,string model,string key,string targetLanguage,System.Threading.CancellationToken cancellation) {
+        cancellation.ThrowIfCancellationRequested();targetLanguage=TranslationServices.NormalizeGameLanguage(targetLanguage);
+        if(String.IsNullOrWhiteSpace(input)||input.Length>1500)throw new ArgumentException("请输入 1 至 1500 个字符。");
+        if(!DeepSeekSettings.ValidKey(key))throw new ArgumentException("请先在首页粘贴 DeepSeek 密钥；接口和模型已经配好。");
+        Uri uri;if(!Uri.TryCreate(endpoint,UriKind.Absolute,out uri)||uri.Scheme!="https"||!String.IsNullOrEmpty(uri.UserInfo)||uri.AbsoluteUri!=DeepSeekSettings.Endpoint||model!=DeepSeekSettings.Model)throw new ArgumentException("请使用程序预设的 DeepSeek 服务。");
+        cancellation.ThrowIfCancellationRequested();
+        byte[] payload=Encoding.UTF8.GetBytes(DeepSeekSettings.GameRequestBody(input,targetLanguage));
+        var req=(HttpWebRequest)WebRequest.Create(uri);req.Method="POST";req.ContentType="application/json";req.UserAgent="LB_Allods_ChatBridge/"+Distribution.Version;req.AllowAutoRedirect=false;req.Timeout=45000;req.ReadWriteTimeout=45000;req.Headers["Authorization"]="Bearer "+key;
+        using(var cancellationRegistration=cancellation.Register(delegate {req.Abort();}))
+        using(var timer=new System.Threading.Timer(delegate {req.Abort();},null,45000,System.Threading.Timeout.Infinite)) {
+            try {
+                using(var stream=await req.GetRequestStreamAsync())await stream.WriteAsync(payload,0,payload.Length);
+                using(var response=(HttpWebResponse)await req.GetResponseAsync()) {
+                    if(response.StatusCode!=HttpStatusCode.OK)throw new IOException("DeepSeek 没有返回可用的"+TranslationServices.GameLanguageName(targetLanguage)+"草稿。");
+                    using(var stream=response.GetResponseStream())using(var memory=new MemoryStream()) {
+                        byte[] chunk=new byte[4096];int count;
+                        while((count=await stream.ReadAsync(chunk,0,chunk.Length))>0) {cancellation.ThrowIfCancellationRequested();memory.Write(chunk,0,count);if(memory.Length>131072)throw new IOException("AI 响应过长。");}
+                        cancellation.ThrowIfCancellationRequested();string content;
+                        try {var obj=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(Encoding.UTF8.GetString(memory.ToArray()));var choices=(System.Collections.IList)obj["choices"];var choice=(Dictionary<string,object>)choices[0];var message=(Dictionary<string,object>)choice["message"];content=message["content"] as string;}
+                        catch(Exception ex) {if(ex is OutOfMemoryException||ex is StackOverflowException)throw;throw new IOException("DeepSeek 返回格式异常，未填入游戏。");}
+                        return TranslationServices.ValidateGameDraft(content,targetLanguage);
+                    }
+                }
+            } catch(WebException ex) {cancellation.ThrowIfCancellationRequested();var response=ex.Response as HttpWebResponse;int status=response==null?0:(int)response.StatusCode;if(response!=null)response.Dispose();throw new DeepSeekException(status,status==401?"DeepSeek 密钥无效，请在首页重新粘贴后再开始。":status==402?"DeepSeek 余额不足，请充值后再开始。":status==429?"DeepSeek 暂时繁忙，请稍后重试。":"DeepSeek 暂未连接，请稍后重试。");}
+            catch {cancellation.ThrowIfCancellationRequested();throw;}
+        }
+    }
+}
+public static class Program {
+    [STAThread] public static int Main(string[] args) {
+        ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
+        try {
+            if(args.Length==2&&args[0]=="--install-only") {Bridge.Install(Bridge.Root(args[1]));Console.WriteLine("LB_Allods_ChatBridge installed/upgraded; existing data preserved; no game process started.");return 0;}
+            if(args.Length==1&&args[0]=="--history-tests") {HistoryTests.Run();return 0;}
+            if(args.Length==1&&args[0]=="--transport-tests") {TransportTests.Run();return 0;}
+            if(args.Length==1&&args[0]=="--package-tests") {Distribution.RunPackageTests();return 0;}
+            if(args.Length==1&&args[0]=="--discovery-tests") {DiscoveryTests.Run();return 0;}
+            if(args.Length==1&&args[0]=="--provider-tests") {TranslationServices.RunTests();return 0;}
+            if(args.Length==1&&args[0]=="--lifetime-tests") {Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);AppLifetime.RunTests();return 0;}
+            if(args.Length==2&&args[0]=="--ui-fixture") {Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);using(var app=new App(null,false,true))app.CaptureFixture(args[1]);return 0;}
+            if(args.Length>=1&&args[0]=="--probe") {
+                string provider=args.Length>=2?TranslationServices.NormalizeProvider(args[1]):TranslationServices.DefaultProvider;
+                string result=TranslationServices.Translate("Hello, friend. Where is the group meeting?",provider,TranslationServices.RequiresKey(provider)?Environment.GetEnvironmentVariable("DEEPSEEK_API_KEY")??"":"").GetAwaiter().GetResult();
+                Console.WriteLine(new JavaScriptSerializer().Serialize(new{ok=true,chinese=result,key_saved=false,synthetic_only=true}));return 0;
+            }
+            if(args.Length==3&&args[0]=="--prepare") {
+                string root=Bridge.Root(args[1]);Bridge.Install(root);
+                string result=Bridge.Translate(args[2],DeepSeekSettings.Endpoint,DeepSeekSettings.Model,Environment.GetEnvironmentVariable("DEEPSEEK_API_KEY")??"").GetAwaiter().GetResult();
+                string revision=Bridge.Publish(root,new[]{new Row{who="AI TEST",original=args[2],chinese=result}},false,false);
+                Console.WriteLine(new JavaScriptSerializer().Serialize(new{ok=true,revision=revision,chinese=result,key_saved=false,game_rendered=false}));return 0;
+            }
+            if(args.Length==2&&args[0]=="--fixture") {
+                string root=Bridge.Root(args[1]);Bridge.Install(root);
+                string revision=Bridge.Publish(root,new[]{new Row{who="Player",original="\"}); error('INJECTED'); --",chinese="你好，朋友。"}},false,false);
+                Bridge.Publish(root,new[]{new Row{who="Player",original="\"}); error('INJECTED'); --",chinese="你好，朋友。"}},false,false);
+                var loaded=Bridge.ReadRows(root);if(loaded.Count!=1||loaded[0].chinese!="你好，朋友。")throw new Exception("History roundtrip failed");
+                Console.WriteLine(new JavaScriptSerializer().Serialize(new{ok=true,revision=revision,roundtrip=Bridge.Unhex(Bridge.Hex("你好，朋友。"))}));return 0;
+            }
+            if(args.Length==2&&args[0]=="--remove-fixture") {
+                Bridge.Remove(args[1]);Console.WriteLine("removed");return 0;
+            }
+            bool opened=args.Length>=2&&args[0]=="--open";
+            using(var instance=GuiInstance.Enter()) {if(!instance.IsOwner)return 0;Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);using(var app=new App(opened?args[1]:null,opened&&args.Length==3&&args[2]=="--capture")) {instance.Bind(app);Application.Run(app);}}return 0;
+        }catch(Exception ex){Console.Error.WriteLine(ex.Message);return 1;}
+    }
+}
+}
+
+namespace ChatBridgeReturn {
+public static class HistoryTests {
+    static void Check(bool condition,string message) {if(!condition)throw new InvalidOperationException("History fixture: "+message);}
+    static string Line(string name,int channel=-1,string extra="") {return "{who=\""+Bridge.Hex(name)+"\",orig=\""+Bridge.Hex("same original")+"\",zh=\""+Bridge.Hex("相同译文")+"\",channel="+channel+extra+"},\n";}
+    public static void Run() {
+        string root=Path.Combine(Path.GetTempPath(),"lb-history-"+Guid.NewGuid().ToString("N"));
+        try {
+            Directory.CreateDirectory(Bridge.Addon(root));File.WriteAllText(Path.Combine(Bridge.Addon(root),"cbreturn-owned.txt"),Bridge.Folder+" history fixture");
+            string file=Path.Combine(Bridge.Addon(root),"Initial.lua");
+            var legacy=new StringBuilder("Global(\"CBReturnData\",{revision=\"legacy094\",rows={\n");
+            for(int i=10;i>=1;i--)legacy.Append(Line("player"+i,100+i));legacy.Append("}})\n");File.WriteAllText(file,legacy.ToString());
+            var rows=Bridge.ReadRows(root);Check(rows.Count==Bridge.MaximumHistoryRows&&rows[0].who=="player3"&&rows[7].who=="player10","legacy newest-first history was not normalized to the latest eight in chat order");
+            Check(rows[0].id=="legacy-legacy094-8"&&rows[7].id=="legacy-legacy094-1"&&rows[0].order==1&&rows[7].order==8,"legacy ids or normalized orders do not match Lua migration");
+            string firstId=rows[0].id;rows[0].order=1234567890123L;rows[7].order=9000000000000000L;
+            Bridge.Publish(root,rows,true,true);string published=File.ReadAllText(file);Check(published.Contains("rowOrder=\"oldest-first\"")&&published.Contains("id=\""+firstId+"\""),"publication has no explicit chat order or stable id");
+            var restored=Bridge.ReadRows(root);Check(restored.Count==Bridge.MaximumHistoryRows,"roundtrip lost history");
+            for(int i=0;i<rows.Count;i++)Check(restored[i].id==rows[i].id&&restored[i].order==rows[i].order&&restored[i].who==rows[i].who&&restored[i].channel==rows[i].channel&&restored[i].original==rows[i].original&&restored[i].chinese==rows[i].chinese,"roundtrip changed a history field");
+            Bridge.Publish(root,restored,false,true);var republished=Bridge.ReadRows(root);Check(republished[0].id==firstId&&republished[0].order==1234567890123L,"republish/restart changed a stable message id or order");
+            var repeated=new List<Row>();for(int i=0;i<10;i++)repeated.Add(new Row{who="same",original="repeat",chinese="重复",channel=-22,order=200+i});
+            repeated[6].id="bad\"}); error('INJECTED'); --";repeated[6].order=-9;repeated[7].order=9000000000000001L;
+            Bridge.Publish(root,repeated,true,true);var recent=Bridge.ReadRows(root);Check(recent.Count==Bridge.MaximumHistoryRows&&recent[0].order==202&&recent[7].order==209,"publisher failed to retain newest eight in ascending input order");
+            var ids=new HashSet<string>();foreach(var row in recent)Check(ids.Add(row.id)&&Regex.IsMatch(row.id,@"\A[A-Za-z0-9_-]{1,96}\z")&&row.channel==-22&&row.order>0&&row.order<=9000000000000000L,"same-text messages share an id, unsafe id escaped, or order/channel invalid");
+            Check(!File.ReadAllText(file).Contains("INJECTED"),"unsafe id became generated Lua");
+            var maximumRows=new List<Row>();for(int i=0;i<Bridge.MaximumHistoryRows;i++)maximumRows.Add(new Row{who=new String('中',120),original=new String('中',1500),chinese=new String('中',2500),channel=77,order=300+i});
+            Bridge.Publish(root,maximumRows,true,true);string maximumPayload=File.ReadAllText(file);
+            Check(new FileInfo(file).Length<200000&&maximumRows.Count==Bridge.MaximumHistoryRows&&Bridge.ReadRows(root).Count==Bridge.MaximumHistoryRows,"worst-case eight-row payload exceeded the 200 KB bound or could not roundtrip");
+            Check(Bridge.ReadRows(root)[0].original==maximumRows[0].original&&Bridge.ReadRows(root)[7].chinese==maximumRows[7].chinese,"long eight-row payload was truncated during roundtrip");
+            string preservedPayload=maximumPayload;var oversizedRows=new List<Row>();for(int i=0;i<Bridge.MaximumHistoryRows;i++)oversizedRows.Add(new Row{who="same",original="repeat",chinese=new String('中',25000),channel=77,order=400+i});
+            bool oversizedRejected=false;try {Bridge.Publish(root,oversizedRows,true,true);}catch(IOException) {oversizedRejected=true;}
+            Check(oversizedRejected&&File.ReadAllText(file)==preservedPayload,"oversized output was not rejected before replacing valid player history");
+            var aggregateRows=new List<Row>();for(int i=0;i<Bridge.MaximumHistoryRows;i++)aggregateRows.Add(new Row{who=new String('中',4000),original=new String('中',4000),chinese=new String('中',4000),channel=77,order=500+i});
+            bool aggregateRejected=false;try {Bridge.Publish(root,aggregateRows,true,true);}catch(IOException) {aggregateRejected=true;}
+            Check(aggregateRejected&&File.ReadAllText(file)==preservedPayload,"aggregate output over 200 KB or its failure was not rejected safely");
+            var oversizedField=new List<Row>{new Row{who="ok",original="small",chinese=new String('中',8001),channel=77,order=600}};
+            bool fieldRejected=false;try {Bridge.Publish(root,oversizedField,true,true);}catch(IOException) {fieldRejected=true;}
+            Check(fieldRejected&&File.ReadAllText(file)==preservedPayload,"an individually oversized hex field passed the Unhex boundary or replaced valid history");
+            File.WriteAllText(file,"Global(\"CBReturnData\",{rows={"+Line("older")+"}})");var missing=Bridge.ReadRows(root);Check(missing.Count==1&&missing[0].id=="legacy-empty-1"&&missing[0].order==1,"missing legacy revision/order fallback differs");
+            File.WriteAllText(file,"Global(\"CBReturnData\",{revision=\"order094\",rowOrder=\"oldest-first\",rows={"+Line("older",1,",id=\"safe_id\",order=7")+Line("newer",2)+"}})");var mixed=Bridge.ReadRows(root);Check(mixed.Count==2&&mixed[0].who=="older"&&mixed[0].id=="safe_id"&&mixed[0].order==7&&mixed[1].who=="newer"&&mixed[1].order==2,"optional id/order or explicit oldest-first parsing failed");
+            Console.WriteLine("PASS: old newest-first migration, oldest-first latest-eight retention, stable unique row ids, unsafe id rejection, 0..9e15 order metadata, bounded 8-row long-message payload and safe overflow rejection, complete history roundtrip and republish; isolated fixture only");
+        } finally {
+            string full=Path.GetFullPath(root),temp=Path.GetFullPath(Path.GetTempPath());if(full.StartsWith(temp,StringComparison.OrdinalIgnoreCase)&&Path.GetFileName(full).StartsWith("lb-history-",StringComparison.Ordinal)&&Directory.Exists(full))Directory.Delete(full,true);
+        }
+    }
+}
+}

@@ -1,0 +1,227 @@
+"""Offline checks for CP936 draft fill-once and safe object label coloring."""
+from pathlib import Path
+import subprocess
+import tempfile
+import build_package
+import test_display
+import test_support as fixture
+
+HERE = Path(__file__).resolve().parent
+
+HARNESS = r'''
+local draftSaved=nil
+local fillCount,sendCount,draftConversions=0,0,0
+local failRead,failSave,ignoreSave,failFill,returnFalse=false,false,false,false,false
+local expectedDraft=__RUSSIAN__
+local nativeOpen,nativeProtected=true,false
+local nativeModel,nativeText='',''
+local silentFill,staleWidget,deferredWidget=false,false,false
+local nativeEdit={IsVisibleEx=function() return nativeOpen end,GetText=function() return nativeText end}
+function nativeEdit:SetText(value)
+  assert(nativeOpen and not nativeProtected,'native control written while hidden/protected')
+  if not staleWidget and not deferredWidget then nativeText=value end
+end
+local nativeField={GetChildUnchecked=function(_,name) assert(name=='Input');return nativeEdit end}
+local nativePanel={GetChildUnchecked=function(_,name) assert(name=='Field');return nativeField end}
+local nativeForm={GetChildUnchecked=function(_,name) assert(name=='ChatInput');return nativePanel end}
+common.GetAddonMainForm=function(name) assert(name=='ChatInput');return not nativeProtected and nativeForm end
+userMods.ToWString=function(value)
+  if value==expectedDraft then draftConversions=draftConversions+1 end
+  return value
+end
+userMods.GetGlobalConfigSection=function(name)
+  if name=='LB_Allods_ChatBridgeDraft' then
+    if failRead then error('denied draft config read') end
+    return draftSaved and copy(draftSaved)
+  end
+  return name=='LB_Allods_ChatBridgeDisplay' and saved or nil
+end
+userMods.SetGlobalConfigSection=function(name,value)
+  if name=='LB_Allods_ChatBridgeDraft' then
+    assert(type(value.revision)=='string' and #value.revision==32)
+    for key in pairs(value) do assert(key=='revision','draft text persisted in config') end
+    if failSave then error('denied draft config write') end
+    if not ignoreSave then draftSaved=copy(value) end
+  else saved=copy(value) end
+end
+mission={
+  GetChatInput=function() return {text=nativeModel} end,
+  SetChatInputText=function(value,cursor)
+    assert(draftSaved and draftSaved.revision==CBReturnData.draftRevision,'fill preceded durable reservation')
+    fillCount=fillCount+1
+    assert(draftConversions==fillCount,"native input bypassed ToWString conversion")
+    if returnFalse then return false end
+    if failFill then error('simulated unavailable native input') end
+    assert(value==expectedDraft,'CP936 Russian bytes changed or were guessed as CP1251/UTF-8')
+    assert(cursor==0,'cursor contract changed')
+    assert(nativeOpen and not nativeProtected,'native input was written while hidden/protected')
+    if not silentFill then nativeModel=value end
+    -- Native model changes have no guaranteed text-change/UpdateStyle event.
+    -- The active visible edit must be synchronized explicitly by the addon.
+  end,
+  SendChatMessage=function() sendCount=sendCount+1;error('must not send player messages') end,
+}
+CBReturnData={revision='fixture',rows={},auto=false,
+  gameEncoding=936,draftRevision=string.rep('a',32),draftGbk=__RUSSIAN_HEX__}
+local function reload() assert(loadfile(__BRIDGE__))() end
+local function ticks() for i=1,10 do events.EVENT_SECOND_TIMER() end end
+local function lastDraftLog()
+  for i=#logs,1,-1 do if logs[i]:find('CBRETURN|DRAFT_',1,true) then return logs[i] end end
+end
+-- A closed native input must not consume or write a draft. Opening it through
+-- the player's normal shortcut allows the SAME revision to fill and verify.
+nativeOpen=false
+reload();ticks();reload();ticks()
+assert(fillCount==0 and draftSaved==nil and lastDraftLog()=='CBRETURN|DRAFT_WAITING|'..CBReturnData.draftRevision,'closed input was consumed, filled or falsely confirmed')
+nativeOpen=true;events.EVENT_SECOND_TIMER()
+assert(fillCount==1 and lastDraftLog()=='CBRETURN|DRAFT_APPLIED|'..CBReturnData.draftRevision,'draft acknowledgement missing')
+ticks();reload();ticks()
+assert(fillCount==1,'draft overwrote player edits on timer/reload')
+CBReturnData.draftRevision=string.rep('b',32);failFill=true;reload();ticks();reload()
+assert(fillCount==2 and lastDraftLog()=='CBRETURN|DRAFT_FAILED|'..CBReturnData.draftRevision,'failed native input repeated or falsely acknowledged')
+failFill=false;failSave=true;CBReturnData.draftRevision=string.rep('c',32);reload();ticks();reload()
+assert(fillCount==2 and lastDraftLog()=='CBRETURN|DRAFT_FAILED|'..CBReturnData.draftRevision,'failed reservation filled native input')
+failSave=false;ignoreSave=true;CBReturnData.draftRevision=string.rep('d',32);reload();ticks()
+assert(fillCount==2 and lastDraftLog()=='CBRETURN|DRAFT_FAILED|'..CBReturnData.draftRevision,'unpersisted reservation filled native input')
+ignoreSave=false;failRead=true;CBReturnData.draftRevision=string.rep('e',32);reload();ticks()
+assert(fillCount==2 and lastDraftLog()=='CBRETURN|DRAFT_FAILED|'..CBReturnData.draftRevision,'unreadable reservation filled native input')
+failRead=false
+local invalid={'','0','GG','A8','A87F','0080','0A','2F71756974','20202F71756974'}
+for index,value in ipairs(invalid) do
+  CBReturnData.draftRevision=string.format('%032x',index)
+  CBReturnData.draftGbk=value;reload();ticks()
+  assert(fillCount==2 and lastDraftLog()=='CBRETURN|DRAFT_FAILED|'..CBReturnData.draftRevision,'invalid draft accepted')
+end
+CBReturnData.draftRevision='9007199254740993';CBReturnData.draftGbk=__RUSSIAN_HEX__;reload()
+assert(fillCount==2,'legacy imprecise numeric draft ID accepted')
+CBReturnData.draftRevision=string.rep('f',32);CBReturnData.draftGbk=__RUSSIAN_HEX__;reload()
+assert(fillCount==3 and sendCount==0,'new valid draft did not fill exactly once without sending')
+-- Explicit native failure return and WString conversion failure never produce
+-- a success acknowledgement, and both consumed IDs survive a reload.
+CBReturnData.draftRevision=string.rep('1',32);returnFalse=true;reload();ticks();reload()
+assert(fillCount==4 and lastDraftLog()=='CBRETURN|DRAFT_FAILED|'..CBReturnData.draftRevision,'explicit native failure return acknowledged as success or retried')
+returnFalse=false
+local nativeFill=mission.SetChatInputText
+mission.SetChatInputText=nil;CBReturnData.draftRevision=string.rep('2',32);reload();ticks()
+assert(fillCount==4 and lastDraftLog()=='CBRETURN|DRAFT_FAILED|'..CBReturnData.draftRevision,'missing native input API acknowledged as success')
+mission.SetChatInputText=nativeFill
+for index,encoding in ipairs({65001,1251,'936',false}) do
+  CBReturnData.draftRevision=string.rep(tostring(index+2),32)
+  CBReturnData.gameEncoding=encoding;reload();ticks()
+  assert(fillCount==4 and lastDraftLog()=='CBRETURN|DRAFT_FAILED|'..CBReturnData.draftRevision,'wrong game encoding filled native input')
+end
+CBReturnData.draftRevision=string.rep('7',32);CBReturnData.gameEncoding=nil;reload()
+assert(fillCount==4 and lastDraftLog()=='CBRETURN|DRAFT_FAILED|'..CBReturnData.draftRevision,'missing game encoding filled native input')
+CBReturnData.gameEncoding=936
+local convert=userMods.ToWString
+userMods.ToWString=function(value) if value==expectedDraft then error('WString conversion failed') end;return value end
+CBReturnData.draftRevision=string.rep('8',32);reload();ticks();reload()
+assert(fillCount==4 and lastDraftLog()=='CBRETURN|DRAFT_FAILED|'..CBReturnData.draftRevision,'conversion failure acknowledged as success')
+userMods.ToWString=convert
+-- Returning nil from the setter is normal, including a silent no-op. Both
+-- the native model and VISIBLE edit control must contain the expected text.
+nativeModel='old';nativeText='old';silentFill=true
+CBReturnData.draftRevision=string.rep('9',32);reload();ticks();reload();ticks()
+assert(fillCount==5 and lastDraftLog()=='CBRETURN|DRAFT_FAILED|'..CBReturnData.draftRevision,'silent no-op acknowledged or retried')
+silentFill=false;staleWidget=true;nativeModel='old';nativeText='old'
+CBReturnData.draftRevision=string.rep('0',32);reload();ticks();reload()
+assert(fillCount==6 and lastDraftLog()=='CBRETURN|DRAFT_FAILED|'..CBReturnData.draftRevision,'model-only write acknowledged as visible fill')
+staleWidget=false;deferredWidget=true;nativeModel='old';nativeText='old'
+CBReturnData.draftRevision=string.rep('ab',16);reload()
+assert(fillCount==7 and lastDraftLog()~='CBRETURN|DRAFT_APPLIED|'..CBReturnData.draftRevision,'asynchronous native sync confirmed before visible text')
+nativeText=expectedDraft;events.EVENT_SECOND_TIMER();ticks();reload()
+assert(fillCount==7 and lastDraftLog()=='CBRETURN|DRAFT_APPLIED|'..CBReturnData.draftRevision,'native frame synchronization was lost or setter repeated')
+deferredWidget=false;nativeProtected=true
+CBReturnData.draftRevision=string.rep('cd',16);reload();ticks()
+assert(fillCount==7 and lastDraftLog()=='CBRETURN|DRAFT_WAITING|'..CBReturnData.draftRevision,'protected form filled or falsely confirmed')
+nativeProtected=false;events.EVENT_SECOND_TIMER();ticks();reload()
+assert(fillCount==8 and sendCount==0 and lastDraftLog()=='CBRETURN|DRAFT_APPLIED|'..CBReturnData.draftRevision,'unprotected native input could not finish pending draft')
+
+-- Object text remains data even when its name resembles markup. Long labels
+-- retain their distinct colors across the two-line pagination boundary.
+CBReturnData.draftRevision=nil;CBReturnData.draftGbk=nil
+CBReturnData.rowOrder='oldest-first'
+CBReturnData.rows={{id='linked',channel=77,who='',orig='',zh=__LINKED_HEX__}}
+reload()
+local colored,seenItem,seenMedal={},false,false
+local function collectPage()
+  for i=1,12 do
+    local line=mainForm.children['Line'..i]
+    if line.visible then
+      assert(not line.format:find('<rs>danger</rs>',1,true),'object label inserted as markup')
+      for color,index in line.format:gmatch("<span color='([^']+)'><r name='part(%d+)' parsing='no'/></span>") do
+        local value=line.values['part'..index]
+        assert(value,'valued object fragment missing')
+        if color=='0xFFD6A6FF' or color=='0xFFFFD778' then colored[#colored+1]=value end
+        seenItem=seenItem or color=='0xFFD6A6FF';seenMedal=seenMedal or color=='0xFFFFD778'
+      end
+    end
+  end
+end
+for attempt=1,100 do
+  local before=mainForm.children.Page.values.value
+  reactions.button_click{widget=mainForm.children.Previous}
+  if before==mainForm.children.Page.values.value then break end
+end
+for attempt=1,100 do
+  collectPage()
+  local before=mainForm.children.Page.values.value
+  reactions.button_click{widget=mainForm.children.Next}
+  if before==mainForm.children.Page.values.value then break end
+end
+assert(seenItem and seenMedal,'items/achievements did not receive independent colors')
+assert(table.concat(colored):gsub('\n','')==__LINKED__,'long safe object labels lost text or color at pagination boundary')
+assert(sendCount==0,'draft test sent player chat')
+-- Newly generated theme panels are optional for old installs, but when present
+-- the selected reader/card change together and all other panels stay hidden.
+for _,name in ipairs({'WarmReaderPanel','IceReaderPanel','WarmSettingsPanel','IceSettingsPanel'}) do
+  if not mainForm.children[name] then mainForm.children[name]=widget(name) end
+end
+reload()
+local function click(name) reactions.button_click{widget=mainForm.children[name]} end
+click('Settings');click('ThemeWarm')
+local w=mainForm.children
+assert(w.WarmReaderPanel.visible and not w.ReaderPanel.visible and not w.IceReaderPanel.visible,'warm theme did not switch reader background')
+assert(w.WarmSettingsPanel.visible and not w.SettingsPanel.visible and not w.IceSettingsPanel.visible,'warm theme did not switch settings background')
+click('ThemeIce')
+assert(w.IceReaderPanel.visible and not w.ReaderPanel.visible and not w.WarmReaderPanel.visible,'ice theme did not switch reader background')
+assert(w.IceSettingsPanel.visible and not w.SettingsPanel.visible and not w.WarmSettingsPanel.visible,'ice theme did not switch settings background')
+assert(w.WarmReaderPanel.placement.sizeX==w.IceReaderPanel.placement.sizeX and w.ReaderPanel.placement.sizeY==w.IceReaderPanel.placement.sizeY,'theme backgrounds differ in placement')
+click('Settings')
+assert(not w.SettingsPanel.visible and not w.WarmSettingsPanel.visible and not w.IceSettingsPanel.visible,'closing settings left a theme card visible')
+click('Settings');click('ThemeNative')
+assert(w.ReaderPanel.visible and not w.WarmReaderPanel.visible and not w.IceReaderPanel.visible and w.SettingsPanel.visible,'native theme backgrounds failed to restore')
+
+print('PASS: native input hidden/protected wait without consuming, delayed frame sync, model AND visible text confirmation, silent no-op/model-only failure, strict CP936, GUID IDs, durable single write across timer/reload, config failures, no sending; safe colored object values and theme backgrounds')
+'''
+
+
+def main():
+    russian = 'Привет, собираем группу на приключение! Ёжик'
+    assert russian.encode('gbk').decode('gbk') == russian
+    assert russian.encode('gbk') != russian.encode('cp1251')
+    item = '【物品：' + '神秘长剑' * 40 + '<rs>danger</rs>】'
+    medal = '【成就：旅行者】'
+    linked = item + medal
+    with tempfile.TemporaryDirectory(prefix='cb-draft-') as directory:
+        directory = Path(directory)
+        addon = build_package.generate_addon(directory / 'Addon')
+        prefix = test_display.HARNESS.split("CBReturnData={revision='fixture'", 1)[0]
+        text = prefix + HARNESS
+        values = {
+            '__FORM__': fixture.widget_expression(addon / 'MainForm.(WidgetForm).xdb'),
+            '__BRIDGE__': fixture.literal((addon / 'Bridge.lua').as_posix()),
+            '__RUSSIAN__': fixture.lua_bytes(russian.encode('gbk')),
+            '__RUSSIAN_HEX__': fixture.literal(russian.encode('gbk').hex().upper()),
+            '__LINKED__': fixture.lua_bytes(linked.encode('gbk')),
+            '__LINKED_HEX__': fixture.literal(linked.encode('gbk').hex().upper()),
+        }
+        for key, value in values.items():
+            text = text.replace(key, value)
+        path = directory / 'draft.lua'
+        path.write_text(text, encoding='ascii')
+        subprocess.run([str(fixture.COMPILER), str(path)], check=True)
+
+
+if __name__ == '__main__':
+    main()
