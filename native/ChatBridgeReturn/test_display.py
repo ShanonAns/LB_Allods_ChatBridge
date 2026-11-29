@@ -37,10 +37,14 @@ local function widget(name,children)
   function w:SetWrapText(value) self.wrap=value end
   function w:SetEllipsis(value) self.ellipsis=value end
   function w:Show(value) self.visible=value end
-  function w:DNDRegisterGeneric(dragOnly) assert(dragOnly);return 77 end
+  function w:DNDRegisterGeneric(dragOnly) assert(dragOnly);self.dndId=self.name=='ResizeHandle' and 78 or 77;return self.dndId end
   function w:DNDConfirmPickAttempt() self.picked=true end
   function w:DNDConfirmDropAttempt() self.dropped=true end
   function w:DNDCancelDrag() events.EVENT_DND_DRAG_CANCELLED() end
+  function w:SetTextAttributes(_,_,values)
+    self.textAttributes=copy(values)
+    for key,value in pairs(values) do assert(type(key)=='string' and type(value)=='string','text attributes violate WString/string API') end
+  end
   return w
 end
 common={
@@ -136,7 +140,7 @@ click('DensitySpacious');assert(saved.density=='spacious','spacious density not 
 assert(loadfile(__BRIDGE__))();assert(saved.theme=='native' and saved.showNickname and saved.density=='spacious','player appearance choices did not persist on reload');click('Settings')
 click('Width');assert(saved.wide==true and mainForm.placement.sizeX==900)
 for key in pairs(saved) do
-  assert(key=='fontSize' or key=='showOriginal' or key=='showNickname' or key=='theme' or key=='density' or key=='densityVersion' or key=='wide' or key=='channel' or key=='partX' or key=='partY' or key=='remoteRevision' or key=='inlineVersion' or key=='clearedIds','unexpected private setting')
+  assert(key=='fontSize' or key=='showOriginal' or key=='showNickname' or key=='theme' or key=='density' or key=='densityVersion' or key=='wide' or key=='channel' or key=='partX' or key=='partY' or key=='remoteRevision' or key=='inlineVersion' or key=='clearedIds' or key=='windowWidth' or key=='windowHeight','unexpected private setting')
 end
 CBReturnData.rows={{channel=999,who='',orig='',zh='414141'},{channel=-10003,who='',orig='',zh='424242'},{channel=-10004,who='',orig='',zh='434343'}}
 click('Original');assert(saved.showOriginal==false)

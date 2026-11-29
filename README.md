@@ -1,6 +1,6 @@
 # LB_Allods_ChatBridge
 
-**巫师之怒玩家聊天翻译助手 · 1.0.0**
+**巫师之怒玩家聊天翻译助手 · 1.0.1**
 
 将玩家的外文聊天翻译成中文，也可以在游戏插件中输入中文，翻译成俄语或英语后填入游戏聊天栏。Windows 助手与游戏插件配合使用，插件资源已内置在单个 EXE 中。
 
@@ -8,10 +8,11 @@
 
 ## 下载与安装
 
-前往 [1.0.0 版本下载页](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/tag/v1.0.0)，在附件中选择：
+前往 [1.0.1 版本下载页](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/tag/v1.0.1)，在附件中选择：
 
 - **`LB_Allods_ChatBridge.exe`**：直接下载运行。
-- **`LB_Allods_ChatBridge-v1.0.0.zip`**：解压后运行其中的 EXE，适合保存或分享。
+- **`LB_Allods_ChatBridge-v1.0.1.zip`**：解压后运行其中的 EXE，适合保存或分享。
+- **`SHA256SUMS.txt`**：EXE 和 ZIP 的 SHA256 校验值。
 
 运行环境：Windows，需安装 .NET Framework 4.5 或更高版本。详细的图形化使用帮助已放在 EXE 内，无需另外下载使用说明 TXT。
 
@@ -27,12 +28,19 @@
 | --- | --- |
 | 外文聊天转中文 | 翻译玩家聊天，中文消息自动跳过；已收录的完整术语可在本地匹配。 |
 | 中文转俄语／英语 | 在游戏插件点击“中文发言”，翻译后填入原生聊天输入栏。 |
-| 阅读外观自定义 | 可选原生、暖金、冰蓝主题，调整字号、宽度、紧凑程度与原文显示。 |
+| 阅读外观自定义 | 可选原生、暖金、冰蓝主题，拖动右下角调整大小，字体与按钮同步缩放；可选字号、紧凑程度与原文显示。 |
 | 物品与成就区分 | 将识别到的对象标为“【物品：名称】”或“【成就：名称】”。 |
 | 后台继续工作 | 最小化到系统托盘，双击托盘图标恢复；关闭窗口前可选择后台运行、退出或取消。 |
 | 单文件安装与更新 | 通过 EXE 安装插件，升级保留已有设置与译文，并保留备份。 |
 
 游戏内“清屏”“设置”等操作带有背景；短消息紧凑排列，长消息完整分页。可以显示“译文＋原文”或只看译文，也可隐藏昵称。NPC 对话与剧情不在本插件的翻译范围内。
+
+## 调整游戏面板大小
+
+- **缩放窗口**：按住面板右下角的斜线手柄拖动，无需按 Alt。拉宽或缩窄时，字体、按钮、输入框与背景同步调整；拉高或压低时重新计算分页。
+- **移动窗口**：按住 Alt ＋ 鼠标左键拖动标题。松手后自动记住位置与尺寸，刷新和重新登录后恢复。
+- **调整阅读字号**：在“设置”中选择标准、大字或特大，窗口缩放会按选择继续计算字号。
+- **恢复大小**：“标准宽度／加宽模式”切回预设宽度与自动高度；“恢复默认”还会还原其他外观选项。设置或中文发言卡片临时展开后，收起会返回阅读尺寸。
 
 ## 在游戏里用中文交流
 
@@ -67,6 +75,12 @@
 
 游戏日志、译文文件和升级备份可能包含聊天内容。分享程序时，请使用发布页的干净 EXE 或 ZIP，不要直接打包自己的游戏插件目录。
 
+## 1.0.1 更新
+
+- 增加游戏面板右下角拖拽缩放，保存玩家选择的尺寸。
+- 字体、按钮、输入框和主题底板同步缩放，聊天换行与分页随空间重新计算。
+- 取消拖拽恢复原尺寸，小屏幕与分辨率变化时限制面板边界。
+
 ## 1.0.0 更新
 
 - 重新整理 EXE 界面、字号层级与窄窗口布局，集中展示游戏连接、服务设置和运行状态。
@@ -86,8 +100,8 @@ python native/ChatBridgeReturn/build_package.py
 
 生成文件：
 
-- `build/LB_Allods_ChatBridge-v1.0.0/LB_Allods_ChatBridge.exe`
-- `build/LB_Allods_ChatBridge-v1.0.0.zip`
+- `build/LB_Allods_ChatBridge-v1.0.1/LB_Allods_ChatBridge.exe`
+- `build/LB_Allods_ChatBridge-v1.0.1.zip`
 
 构建产物不提交到源码分支，玩家安装包从版本发布页下载。
 
@@ -99,6 +113,7 @@ python native/ChatBridgeReturn/build_package.py
 python native/ChatBridgeReturn/test_draft.py
 python native/ChatBridgeReturn/test_compose.py
 python native/ChatBridgeReturn/test_display.py
+python native/ChatBridgeReturn/test_resize.py
 python native/ChatBridgeReturn/test_capture.py
 python native/ChatBridgeReturn/test_return.py
 python native/ChatBridgeReturn/test_package.py

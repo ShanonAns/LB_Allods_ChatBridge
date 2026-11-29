@@ -17,6 +17,28 @@ HERE = Path(__file__).resolve().parent
 def verify_theme_resources(addon):
     files = {path.name for path in addon.iterdir() if path.is_file()}
     assert 8 <= len(files) <= 128, 'generated resources exceed embedded bounds'
+    form = ET.parse(addon / 'MainForm.(WidgetForm).xdb').getroot()
+    child_refs = [node.get('href') for node in form.findall('Children/Item')]
+    for name, kind in (('ResizeHandle', 'WidgetPanel'), ('ResizeGrip', 'WidgetTextView')):
+        resource = name + '.(' + kind + ').xdb'
+        assert child_refs.count(resource) == 1, 'resize resource missing or duplicated: ' + name
+        widget = ET.parse(addon / resource).getroot()
+        assert widget.findtext('Name') == name
+        assert widget.findtext('Visible') == 'true', 'resize control is not discoverable by default'
+        assert int(widget.findtext('Placement/X/Size')) >= 24 and int(widget.findtext('Placement/Y/Size')) >= 24, 'resize target too small'
+        assert int(widget.findtext('Priority')) > 250, 'resize target can be obscured by ordinary controls'
+    handle = ET.parse(addon / 'ResizeHandle.(WidgetPanel).xdb').getroot()
+    grip = ET.parse(addon / 'ResizeGrip.(WidgetTextView).xdb').getroot()
+    assert handle.findtext('TransparentInput') == 'false' and handle.findtext('PickChildrenOnly') == 'false', 'resize handle does not receive drag input'
+    assert handle.find('BackLayer').get('href') == 'SettingsButtonNormal.(WidgetLayerTiledTexture).xdb', 'resize handle lacks a visible local background'
+    assert grip.findtext('TransparentInput') == 'true', 'resize decoration intercepts drag input'
+    assert int(grip.findtext('Priority')) > int(handle.findtext('Priority')), 'resize decoration is hidden by its background'
+    for axis in ('X', 'Y'):
+        assert grip.findtext('Placement/' + axis + '/Pos') == handle.findtext('Placement/' + axis + '/Pos')
+        assert grip.findtext('Placement/' + axis + '/Size') == handle.findtext('Placement/' + axis + '/Size')
+    drag = ET.parse(addon / 'DragHandle.(WidgetPanel).xdb').getroot()
+    assert drag.findtext('TransparentInput') == 'false' and drag.findtext('PickChildrenOnly') == 'false', 'title movement target was removed'
+    print('PASS: visible 24px resize target, transparent grip decoration and independent title drag input')
     surface_colors, border_colors = [], []
     for theme in ('Warm', 'Ice'):
         for suffix, reader in (('ReaderPanel', True), ('SettingsPanel', False)):

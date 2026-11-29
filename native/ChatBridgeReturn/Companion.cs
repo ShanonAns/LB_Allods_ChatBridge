@@ -122,7 +122,7 @@ public sealed class App : Form {
         var body=Page(page);var text=Card(body,"游戏译文，看得舒服就好");text.Controls.Add(Muted("只调整游戏里的译文字号；EXE 的文字和布局保持原样。下方为示意预览。"));
         var sizes=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true};string[] names={"标准","大字","特大"};int[] values={22,26,30};
         for(int i=0;i<3;i++) {int value=values[i];fonts[i]=new SoftButton {Text=names[i],MinimumSize=new Size(100,44)};fonts[i].Click+=delegate {if(fontSize.Value==value)ApplyReadingChoice();else fontSize.Value=value;};sizes.Controls.Add(fonts[i]);}text.Controls.Add(sizes);text.Controls.Add(preview);
-        text.Controls.Add(Muted("游戏内：旧消息在上，新消息在下。译文后接括号内原文；顶栏可清屏。按住 Alt ＋ 鼠标左键拖动标题，也可独立调字。"));
+        text.Controls.Add(Muted("游戏内：旧消息在上，新消息在下。译文后接括号内原文；顶栏可清屏。Alt ＋ 鼠标左键拖动标题移动；直接拖右下角调整大小，字体和按钮同步缩放。"));
         text.Controls.Add(Muted("队伍、团队、地图等沿用游戏原生频道色，原文保持灰色；客户端允许读取时跟随自定义配色。"));
         var refreshCard=Card(body,"多久检查已有译文？");var intervalRow=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true};
         intervalRow.Controls.Add(Label("每隔"));refreshSeconds.Width=72;refreshSeconds.Margin=new Padding(6,2,8,0);refreshSeconds.AccessibleName="游戏刷新间隔秒数";intervalRow.Controls.Add(refreshSeconds);intervalRow.Controls.Add(Label("秒检查并更新"));
@@ -150,7 +150,7 @@ public sealed class App : Form {
         quick.Controls.Add(Muted("需要发言时，在游戏插件内展开“中文发言”，输入中文并选择俄语／英语，再点翻译。译文就绪后，按游戏聊天快捷键（通常 Enter）打开原生聊天栏，随后自动填入；检查频道和内容后手动发送。可在助手的“交流状态”页查看进度、预览和复制译文。"));
         var help=Card(body,"使用时的几个小提示");
         help.Controls.Add(Label("游戏里没有面板，或出现两个设置窗？"));help.Controls.Add(Muted("重启游戏，启用 LB_Allods_ChatBridge 和用户插件日志。若仍看到“聊天采集设置”，停用旧 ChatBridge，只保留新版。"));
-        help.Controls.Add(Label("想换位置或调大字？"));help.Controls.Add(Muted("按住 Alt ＋ 鼠标左键拖动标题；点“设置”调整字号、宽度或原文显示。顶栏“清屏”隐藏当前内容，新消息继续显示；位置和选择自动保存。"));
+        help.Controls.Add(Label("想调整位置、大小或字号？"));help.Controls.Add(Muted("按住 Alt ＋ 鼠标左键拖动标题移动；直接按住右下角拖动可拉宽、缩窄或调整高度，字体和按钮随宽度缩放，内容重新分页。松手保存尺寸；点“设置”可选字号，“标准宽度／加宽模式”或“恢复默认”可取消自定义尺寸。顶栏“清屏”隐藏当前内容，新消息继续显示。"));
         help.Controls.Add(Label("一直没有译文？"));help.Controls.Add(Muted("免费服务可能限流或暂时无法连接；DeepSeek 模式请检查密钥与余额。仅处理开始后的新消息，中文会跳过。"));
         help.Controls.Add(Label("游戏缩写和黑话还在吗？"));help.Controls.Add(Muted("已恢复内置 "+GameGlossary.EntryCount+" 条词句。完整匹配在本机直接翻译，其他句子仅在 AI 模式提供术语提示；不会替换人名中的片段。"));
         var apiGuide=Card(body,"DeepSeek API Key · 3 步设置");

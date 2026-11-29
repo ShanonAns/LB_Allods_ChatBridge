@@ -13,7 +13,7 @@ import zlib
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-VERSION = '1.0.0'
+VERSION = '1.0.1'
 PACKAGE = ROOT / ('build/LB_Allods_ChatBridge-v' + VERSION)
 ADDON = HERE / 'Addon'
 SHARE = ROOT / ('build/LB_Allods_ChatBridge-v' + VERSION + '.zip')
@@ -72,7 +72,7 @@ def generate_addon(destination):
 <userAddonInfo><name href="AddonName.txt"/><description href="AddonDescription.txt"/><author>LB</author><version>''' + VERSION + '''</version><apiVersion>18000000</apiVersion><useCommonScripts>true</useCommonScripts></userAddonInfo>
 <ScriptFileRefs><Item href="Initial.lua"/><Item href="ChatCapture.lua"/><Item href="Bridge.lua"/></ScriptFileRefs><Form href="MainForm.(WidgetForm).xdb"/></UIAddon>''')
     write('AddonName.txt', 'LB_Allods_ChatBridge', 'utf-16')
-    write('AddonDescription.txt', '玩家聊天中文翻译与中文发言草稿。Alt＋鼠标拖动标题移动，点设置调整阅读外观；发言需在游戏中手动确认。翻译服务由外部助手提供。', 'utf-16')
+    write('AddonDescription.txt', '玩家聊天中文翻译与中文发言草稿。Alt＋鼠标拖动标题移动，拖动右下角调整窗口大小，点设置调整阅读外观；发言需在游戏中手动确认。翻译服务由外部助手提供。', 'utf-16')
     write('cbreturn-owned.txt', 'LB_Allods_ChatBridge ' + VERSION + ' official Lua file bridge; no native module.\n')
     write('Initial.lua', 'Global("CBReturnData",{revision="empty",capture=false,auto=false,refreshSeconds=3,settingsRevision=0,rows={}})\n')
     write('Bridge.lua', (HERE / 'Bridge.lua').read_text(encoding='ascii'), 'ascii')
@@ -80,9 +80,9 @@ def generate_addon(destination):
     reader_panels = {'ReaderPanel': None, 'WarmReaderPanel': 'Warm', 'IceReaderPanel': 'Ice'}
     settings_panels = {'SettingsPanel': None, 'WarmSettingsPanel': 'Warm', 'IceSettingsPanel': 'Ice'}
     compose_panels = {'ComposePanel': None, 'WarmComposePanel': 'Warm', 'IceComposePanel': 'Ice'}
-    children = list(reader_panels) + list(settings_panels) + list(compose_panels) + ['ComposeTitle', 'ComposeState', 'ComposeFooter', 'ComposeInput'] + [ 'DragHandle', 'Title', 'Status', 'Page', 'SettingsTitle', 'SettingsHint', 'FontLabel', 'DisplayLabel', 'ThemeLabel', 'DensityLabel', 'SettingsFooter'] + ['Line' + str(i) for i in range(1, 13)] + list(BUTTONS)
+    children = list(reader_panels) + list(settings_panels) + list(compose_panels) + ['ComposeTitle', 'ComposeState', 'ComposeFooter', 'ComposeInput'] + [ 'DragHandle', 'ResizeHandle', 'ResizeGrip', 'Title', 'Status', 'Page', 'SettingsTitle', 'SettingsHint', 'FontLabel', 'DisplayLabel', 'ThemeLabel', 'DensityLabel', 'SettingsFooter'] + ['Line' + str(i) for i in range(1, 13)] + list(BUTTONS)
     def resource(name):
-        return name + ('.(WidgetPanel).xdb' if name == 'DragHandle' or name in reader_panels or name in settings_panels or name in compose_panels else '.(WidgetEditLine).xdb' if name == 'ComposeInput' else '.(WidgetButton).xdb' if name in BUTTONS else '.(WidgetTextView).xdb')
+        return name + ('.(WidgetPanel).xdb' if name in ('DragHandle', 'ResizeHandle') or name in reader_panels or name in settings_panels or name in compose_panels else '.(WidgetEditLine).xdb' if name == 'ComposeInput' else '.(WidgetButton).xdb' if name in BUTTONS else '.(WidgetTextView).xdb')
     refs = ''.join('<Item href="' + resource(name) + '"/>' for name in children)
     write('MainForm.(WidgetForm).xdb', '''<?xml version="1.0" encoding="UTF-8"?>
 <WidgetForm><Name>LB_Allods_ChatBridge</Name><Priority>1000</Priority><Children>''' + refs + '''</Children>
@@ -139,6 +139,12 @@ def generate_addon(destination):
         elif name == 'DragHandle':
             write(resource(name), '''<?xml version="1.0" encoding="UTF-8"?>
 <WidgetPanel><Name>DragHandle</Name><Priority>200</Priority><Placement><X><Pos>12</Pos><Size>448</Size></X><Y><Pos>8</Pos><Size>32</Size></Y></Placement><TransparentInput>false</TransparentInput><PickChildrenOnly>false</PickChildrenOnly></WidgetPanel>''')
+        elif name == 'ResizeHandle':
+            write(resource(name), '''<?xml version="1.0" encoding="UTF-8"?>
+<WidgetPanel><Name>ResizeHandle</Name><Priority>300</Priority><BackLayer href="SettingsButtonNormal.(WidgetLayerTiledTexture).xdb"/><Placement><X><Pos>668</Pos><Size>24</Size></X><Y><Pos>358</Pos><Size>24</Size></Y></Placement><Visible>true</Visible><TransparentInput>false</TransparentInput><PickChildrenOnly>false</PickChildrenOnly></WidgetPanel>''')
+        elif name == 'ResizeGrip':
+            write(resource(name), '''<?xml version="1.0" encoding="UTF-8"?>
+<WidgetTextView><Name>ResizeGrip</Name><Priority>310</Priority><Placement><X><Pos>668</Pos><Size>24</Size></X><Y><Pos>358</Pos><Size>24</Size></Y></Placement><Visible>true</Visible><TransparentInput>true</TransparentInput></WidgetTextView>''')
         elif name in BUTTONS:
             x, y, width, height = (604, 4, 88, 30) if name == 'Settings' else (510, 4, 88, 30) if name == 'Clear' else (12, 78, 84, 26)
             write(name + '.txt', BUTTONS[name], 'utf-16')

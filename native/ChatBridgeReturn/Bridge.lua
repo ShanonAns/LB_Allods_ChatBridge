@@ -62,6 +62,13 @@ local function loadSettings(source)
     end
   end
   if type(source.wide)=="boolean" then settings.wide=source.wide end
+  -- Only persist the player's own frame size, never a temporary settings card
+  -- expansion. Missing values retain the old automatic layout on upgrade.
+  if type(source.windowWidth)=="number" and type(source.windowHeight)=="number"
+    and source.windowWidth==source.windowWidth and source.windowHeight==source.windowHeight then
+    settings.windowWidth=number(source.windowWidth,700,240,7680)
+    settings.windowHeight=number(source.windowHeight,300,100,4320)
+  end
   settings.partX=number(source.partX,settings.partX,0,1)
   settings.partY=number(source.partY,settings.partY,0,1)
   settings.remoteRevision=number(source.remoteRevision,settings.remoteRevision,0,9999999999999)
@@ -292,7 +299,10 @@ end
 local page,totalPages,settingsOpen=nil,1,false
 local ticks,refreshElapsed=0,0
 local refreshSeconds=math.floor(number(data.refreshSeconds,3,2,60))
-local drag,dragId,dragAvailable=nil,nil,true
+local drag,dragId,resizeId,dragAvailable=nil,nil,nil,true
+local resizeAvailable=true
+local layoutScale=1
+local readingHeight=nil
 local pageRows=6
 local function screen()
   local ok,value=pcall(common.GetPosConverterParams)
@@ -302,12 +312,18 @@ local function screen()
   return {fullVirtualSizeX=1920,fullVirtualSizeY=1080,realSizeX=1920,realSizeY=1080}
 end
 local function place(w,x,y,width,height)
-  if w then pcall(function() w:SetPlacementPlain{posX=x,posY=y,sizeX=width,sizeY=height} end) end
+  if w then
+    local scale=w==mainForm and 1 or layoutScale
+    pcall(function() w:SetPlacementPlain{
+      posX=math.floor(x*scale+0.5),posY=math.floor(y*scale+0.5),
+      sizeX=math.max(1,math.floor(width*scale+0.5)),sizeY=math.max(1,math.floor(height*scale+0.5))} end)
+  end
 end
+local function scaledFont(size) return math.max(8,math.floor(size*layoutScale+0.5)) end
 local function label(name,text,size,color)
   local w=child(name)
   if not w then return false end
-  w:SetFormat(ws("<header color='"..(color or "0xFFE9E3D5").."' alignx='left' fontsize='"..(size or 14).."' shadow='1'><r name='value' parsing='no'/></header>"))
+  w:SetFormat(ws("<header color='"..(color or "0xFFE9E3D5").."' alignx='left' fontsize='"..scaledFont(size or 14).."' shadow='1'><r name='value' parsing='no'/></header>"))
   pcall(function() w:SetMultiline(true);w:SetWrapText(true);w:SetEllipsis(false) end)
   w:SetVal("value",ws(text));w:Show(true)
   return true
@@ -319,6 +335,7 @@ local function button(name,text,visible)
     -- The official ButtonRegular prototype names its text tag button_label.
     pcall(function() w:SetVal("button_label",ws(text)) end)
   end
+  pcall(function() w:SetTextAttributes(false,ws(""),{[ws("fontsize")]=tostring(scaledFont(15))}) end)
   w:Show(visible)
 end
 -- Text is always passed via widget values, never inserted into rich formats.
@@ -446,6 +463,7 @@ end
 local function chatLine(name,piece,size)
   local w=child(name)
   if not w then return end
+  size=scaledFont(size)
   local originalColor=uiColors().original
   local function format(style)
     local translated=style and "<rs class='channel_style'><r name='value' parsing='no'/></rs>"
@@ -486,7 +504,15 @@ local function filterName()
 end
 local function render()
   local space=screen()
-  local width=math.min(settings.wide and 900 or 700,space.fullVirtualSizeX-12)
+  local customSize=settings.windowWidth~=nil and settings.windowHeight~=nil
+  local availableWidth=math.max(1,space.fullVirtualSizeX-12)
+  local actualWidth=customSize and number(settings.windowWidth,700,math.min(420,availableWidth),availableWidth)
+    or math.min(settings.wide and 900 or 700,availableWidth)
+  -- Work in design units, then scale placement and integer fonts together.
+  -- Legacy presets remain unchanged until the player first resizes the frame.
+  layoutScale=customSize and number(actualWidth/700,1,0.65,1.25) or 1
+  local width=actualWidth/layoutScale
+  local availableHeight=space.fullVirtualSizeY/layoutScale
   -- Keep the reader dense without shrinking the player's chosen font.  The
   -- old layout reserved two full text lines for every entry and capped pages
   -- at four pieces, so a handful of normal messages forced a page turn.
@@ -494,8 +520,11 @@ local function render()
   -- to participate in a page.
   local rowGap=settings.density=="compact" and 1 or 5
   local rowHeight=settings.fontSize+rowGap
-  local settingsOnly=(settingsOpen or compose.open) and space.fullVirtualSizeY<520
   local contentY=settingsOpen and 334 or compose.open and 248 or 60
+  local requestedHeight=customSize and number(settings.windowHeight,300,160*layoutScale,space.fullVirtualSizeY)/layoutScale
+    or availableHeight
+  local expandedHeight=customSize and math.min(availableHeight,math.max(requestedHeight,contentY+2*settings.fontSize+48)) or availableHeight
+  local settingsOnly=(settingsOpen or compose.open) and expandedHeight<contentY+2*settings.fontSize+46
   local pieces={}
   local columns=math.max(24,math.floor((width-48)/(settings.fontSize*0.61)))
   local rows=data.rows or {}
@@ -532,7 +561,7 @@ local function render()
     -- Keep the panel visually compact while selecting the largest safe page.
     -- A page budget prevents long two-line translations from pushing the
     -- navigation below the game area; short messages still use all eight slots.
-    local budget=math.max(rowHeight,space.fullVirtualSizeY-contentY-46)
+    local budget=math.max(rowHeight,(customSize and expandedHeight or availableHeight)-contentY-46)
     pageRows=maxRows
     while pageRows>1 do
       local pages=math.max(1,math.ceil(#pieces/pageRows))
@@ -550,10 +579,21 @@ local function render()
   page=keepLatest and totalPages or math.max(1,math.min(page,totalPages))
   local visibleStart=(page-1)*pageRows+1
   local visibleHeight=segmentHeight(visibleStart,pageRows)
-  local height=settingsOnly and math.min(compose.open and 240 or 320,space.fullVirtualSizeY) or contentY+math.max(rowHeight,visibleHeight)+46
-  local x=math.floor(math.max(0,math.min(space.fullVirtualSizeX-width,settings.partX*space.fullVirtualSizeX)))
-  local y=math.floor(math.max(0,math.min(space.fullVirtualSizeY-height,settings.partY*space.fullVirtualSizeY)))
-  place(mainForm,x,y,width,height)
+  local height=customSize and expandedHeight or settingsOnly and math.min(compose.open and 240 or 320,availableHeight)
+    or contentY+math.max(rowHeight,visibleHeight)+46
+  -- A small physical game area still needs every setting/input control to fit.
+  -- Scale the entire card once more rather than hiding its bottom actions.
+  if (settingsOpen or compose.open) and height<contentY-14 then
+    local fit=height/(contentY-14)
+    layoutScale=layoutScale*fit;width=actualWidth/layoutScale
+    height=height/fit
+  end
+  local actualHeight=math.floor(height*layoutScale+0.5)
+  if not settingsOpen and not compose.open then readingHeight=actualHeight end
+  local anchor=drag and drag.kind=="resize" and drag.placement or nil
+  local x=math.floor(math.max(0,math.min(space.fullVirtualSizeX-actualWidth,anchor and anchor.posX or settings.partX*space.fullVirtualSizeX)))
+  local y=math.floor(math.max(0,math.min(space.fullVirtualSizeY-actualHeight,anchor and anchor.posY or settings.partY*space.fullVirtualSizeY)))
+  place(mainForm,x,y,actualWidth,actualHeight)
   -- Keep the native nine-slice frame behind both the reading rows and the
   -- settings card.  The panel is a transparent-input child, so it never
   -- steals clicks from buttons or the Alt-drag handle.
@@ -576,7 +616,7 @@ local function render()
   local mode=data.capture and bytes("D7D4B6AFB7ADD2EBD6D0") or bytes("B7ADD2EBD2D1D4DDCDA3")
   if saveFailed then mode=bytes("C9E8D6C3B1A3B4E6CAA7B0DC") end
   if not dragAvailable then mode=mode.." | "..bytes("CDCFB6AFD4DDB2BBBFC9D3C3") end
-  label("Status",mode.."  |  Alt + "..bytes("CAF3B1EACDCFB6AFB1EACCE2"),12,saveFailed and "0xFFFFB45C" or colors.muted)
+  label("Status",mode.."  |  Alt + "..bytes("CAF3B1EACDCFB6AFB1EACCE2")..(resizeAvailable and " | "..bytes("D3D2CFC2BDC7C0ADCEC9") or ""),12,saveFailed and "0xFFFFB45C" or colors.muted)
   place(child("Status"),12,34,width-24,22)
   local composePanels={native="ComposePanel",warm="WarmComposePanel",ice="IceComposePanel"}
   local composeChoice=child(composePanels[settings.theme]) and settings.theme or "native"
@@ -600,7 +640,7 @@ local function render()
         pcall(function() input:SetText(ws(type(memory.text)=="string" and memory.text or "")) end)
         composeInputReady=true
       end
-      pcall(function() input:SetTextAttributes(false,ws(""),{[ws("fontsize")]="20",[ws("fontname")]="AllodsSystem",[ws("color")]="0xFFF4F0E7"}) end)
+      pcall(function() input:SetTextAttributes(false,ws(""),{[ws("fontsize")]=tostring(scaledFont(20)),[ws("fontname")]="AllodsSystem",[ws("color")]="0xFFF4F0E7"}) end)
       pcall(function() input:Enable(not compose.pendingId) end)
     end
     for _,name in ipairs({"ComposeRu","ComposeEn","ComposeTranslate"}) do local w=child(name);if w then pcall(function() w:Enable(not compose.pendingId) end) end end
@@ -664,11 +704,17 @@ local function render()
     else local w=child("Line"..i);if w then w:Show(false) end end
   end
   if #pieces==0 and not settingsOnly then label("Line1",bytes("B5C8B4FDD0C2D2EBCEC4"),settings.fontSize,"0xFFAAA79F") end
-  place(child("Previous"),12,height-32,68,24);place(child("Next"),width-80,height-32,68,24)
+  place(child("Previous"),12,height-32,68,24);place(child("Next"),width-112,height-32,68,24)
   button("Previous",nil,totalPages>1 and not settingsOnly);button("Next",nil,totalPages>1 and not settingsOnly)
   label("Page",filterName()..(totalPages>1 and ("  |  "..page.." / "..totalPages) or ""),12,colors.muted)
-  place(child("Page"),totalPages>1 and 92 or 12,height-30,width-184,22)
+  place(child("Page"),totalPages>1 and 92 or 12,height-30,width-216,22)
   child("Page"):Show(not settingsOnly)
+  local gripSize=math.max(24,24/layoutScale)
+  place(child("ResizeHandle"),width-gripSize-4,height-gripSize-4,gripSize,gripSize)
+  local grip=child("ResizeHandle");if grip then grip:Show(resizeAvailable) end
+  label("ResizeGrip","//",18,colors.accent)
+  place(child("ResizeGrip"),width-gripSize+2,height-gripSize-3,gripSize-4,gripSize-2)
+  local gripText=child("ResizeGrip");if gripText then gripText:Show(resizeAvailable) end
   mainForm:Show(true)
   log("RENDER|"..tostring(data.revision).."|"..tostring(#(data.rows or {})))
 end
@@ -761,34 +807,50 @@ local function click(p)
   elseif name=="ThemeIce" then settings.theme="ice"
   elseif name=="DensitySpacious" then settings.density="spacious"
   elseif name=="DensityCompact" then settings.density="compact"
-  elseif name=="Width" then settings.wide=not settings.wide
+  elseif name=="Width" then settings.wide=not settings.wide;settings.windowWidth=nil;settings.windowHeight=nil
   elseif name=="Restore" then settings={fontSize=22,showOriginal=true,showNickname=true,theme="native",density="compact",densityVersion=2,inlineVersion=1,clearedIds=settings.clearedIds,wide=false,channel="players",partX=0.02,partY=0.12,remoteRevision=settings.remoteRevision}
   else return end
   page=nil;saveSettings();render()
 end
 local function dragPick(p)
-  if not p or not dragId or p.srcId~=dragId or drag then return end
-  -- Official EVENT_DND_PICK_ATTEMPT carries kbFlags; no keyboard hook needed.
-  if type(p.kbFlags)~="number" or type(KBF_ALT)~="number" or bit.band(p.kbFlags,KBF_ALT)==0 then return end
+  if not p or drag then return end
+  local resizing=resizeId~=nil and p.srcId==resizeId
+  if not resizing and (not dragId or p.srcId~=dragId) then return end
+  -- Resizing is an explicit corner target; moving the title still needs Alt.
+  if not resizing and (type(p.kbFlags)~="number" or type(KBF_ALT)~="number" or bit.band(p.kbFlags,KBF_ALT)==0) then return end
   refreshElapsed=0
-  local handle=child("DragHandle")
+  local handle=child(resizing and "ResizeHandle" or "DragHandle")
   local ok,placement=pcall(function() return mainForm:GetPlacementPlain() end)
   if not ok or not placement then return end
-  drag={x=tonumber(p.posX) or 0,y=tonumber(p.posY) or 0,placement=placement,screen=screen()}
+  drag={kind=resizing and "resize" or "move",id=p.srcId,handle=handle,
+    x=tonumber(p.posX) or 0,y=tonumber(p.posY) or 0,placement=placement,screen=screen(),
+    windowWidth=settings.windowWidth,windowHeight=settings.windowHeight,
+    baseHeight=settings.windowHeight or readingHeight or placement.sizeY,page=page,totalPages=totalPages}
   handle:DNDConfirmPickAttempt()
 end
 local function dragTo(p)
-  if not drag or not p or p.srcId~=dragId then return end
+  if not drag or not p or p.srcId~=drag.id then return end
   local start=drag.placement
-  local x=start.posX+((tonumber(p.posX) or drag.x)-drag.x)*drag.screen.fullVirtualSizeX/drag.screen.realSizeX
-  local y=start.posY+((tonumber(p.posY) or drag.y)-drag.y)*drag.screen.fullVirtualSizeY/drag.screen.realSizeY
+  local dx=((tonumber(p.posX) or drag.x)-drag.x)*drag.screen.fullVirtualSizeX/drag.screen.realSizeX
+  local dy=((tonumber(p.posY) or drag.y)-drag.y)*drag.screen.fullVirtualSizeY/drag.screen.realSizeY
+  if drag.kind=="resize" then
+    local maxWidth=math.max(1,drag.screen.fullVirtualSizeX-start.posX-4)
+    local maxHeight=math.max(1,drag.screen.fullVirtualSizeY-start.posY-4)
+    settings.windowWidth=math.floor(number(start.sizeX+dx,start.sizeX,math.min(420,maxWidth),maxWidth)+0.5)
+    local scale=number(settings.windowWidth/700,1,0.65,1.25)
+    settings.windowHeight=math.floor(number(drag.baseHeight+dy,drag.baseHeight,math.min(160*scale,maxHeight),maxHeight)+0.5)
+    render()
+    return
+  end
+  local x=start.posX+dx
+  local y=start.posY+dy
   x=math.floor(math.max(0,math.min(drag.screen.fullVirtualSizeX-start.sizeX,x)))
   y=math.floor(math.max(0,math.min(drag.screen.fullVirtualSizeY-start.sizeY,y)))
   place(mainForm,x,y,start.sizeX,start.sizeY)
 end
 local function dragDrop(p)
-  if not drag or not p or p.srcId~=dragId then return end
-  child("DragHandle"):DNDConfirmDropAttempt()
+  if not drag or not p or p.srcId~=drag.id then return end
+  drag.handle:DNDConfirmDropAttempt()
   local placement=mainForm:GetPlacementPlain()
   settings.partX=placement.posX/drag.screen.fullVirtualSizeX
   settings.partY=placement.posY/drag.screen.fullVirtualSizeY
@@ -796,14 +858,21 @@ local function dragDrop(p)
 end
 local function dragCancel()
   if not drag then return end
-  mainForm:SetPlacementPlain(drag.placement);drag=nil
+  local cancelled=drag
+  settings.windowWidth=cancelled.windowWidth;settings.windowHeight=cancelled.windowHeight
+  page=cancelled.page;totalPages=cancelled.totalPages
+  mainForm:SetPlacementPlain(cancelled.placement);drag=nil
+  render()
 end
 local function resolutionChanged()
-  if drag then pcall(function() child("DragHandle"):DNDCancelDrag() end);dragCancel() end
+  if drag then pcall(function() drag.handle:DNDCancelDrag() end);dragCancel() end
   render()
 end
 local function enableDragging()
   dragId=child("DragHandle"):DNDRegisterGeneric(true)
+  local resizeOk,registered=pcall(function() return child("ResizeHandle"):DNDRegisterGeneric(true) end)
+  if resizeOk and registered~=nil and registered~=dragId then resizeId=registered
+  else resizeAvailable=false;log("DISPLAY_RESIZE_UNAVAILABLE") end
   common.RegisterEventHandler(dragPick,"EVENT_DND_PICK_ATTEMPT")
   common.RegisterEventHandler(dragTo,"EVENT_DND_DRAG_TO")
   common.RegisterEventHandler(dragDrop,"EVENT_DND_DROP_ATTEMPT")
