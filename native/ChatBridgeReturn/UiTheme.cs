@@ -98,17 +98,14 @@ sealed class NavigationButton : Button {
     }
 }
 sealed class BrandBanner : Panel {
-    public BrandBanner() {DoubleBuffered=true;Height=94;Dock=DockStyle.Top;Margin=Padding.Empty;}
+    public BrandBanner() {DoubleBuffered=true;Height=72;Dock=DockStyle.Top;Margin=Padding.Empty;}
     protected override void OnPaint(PaintEventArgs e) {
         base.OnPaint(e);float scale=e.Graphics.DpiX/96f;e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
         using(var b=new LinearGradientBrush(ClientRectangle,Theme.Navy,Color.FromArgb(48,61,105),0f))e.Graphics.FillRectangle(b,ClientRectangle);
-        using(var pen=new Pen(Color.FromArgb(45,169,184,244)))for(int i=0;i<4;i++)e.Graphics.DrawArc(pen,new RectangleF(Width-(340-i*35)*scale,-100*scale,(390-i*25)*scale,(330-i*25)*scale),10,170);
-        e.Graphics.InterpolationMode=InterpolationMode.HighQualityBicubic;e.Graphics.DrawImage(Branding.Artwork,new Rectangle((int)(24*scale),(int)(6*scale),(int)(82*scale),(int)(82*scale)));
-        using(var f=new Font("Microsoft YaHei UI",17,FontStyle.Bold))using(var b=new SolidBrush(Color.White))e.Graphics.DrawString("LB_Allods_ChatBridge",f,b,118*scale,19*scale);
-        using(var f=new Font("Microsoft YaHei UI",10))using(var b=new SolidBrush(Color.FromArgb(194,208,238)))e.Graphics.DrawString("巫师之怒聊天助手  ·  游戏内交流，后台翻译",f,b,120*scale,55*scale);
-        var badge=new RectangleF(Width-146*scale,31*scale,112*scale,31*scale);
-        using(var path=Theme.Round(badge,15*scale))using(var b=new SolidBrush(Color.FromArgb(47,255,255,255)))e.Graphics.FillPath(b,path);
-        using(var f=new Font("Microsoft YaHei UI",10,FontStyle.Bold))TextRenderer.DrawText(e.Graphics,"1.0  正式版",f,Rectangle.Round(badge),Color.FromArgb(225,231,255),TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
+        e.Graphics.InterpolationMode=InterpolationMode.HighQualityBicubic;e.Graphics.DrawImage(Branding.Artwork,new Rectangle((int)(16*scale),(int)(7*scale),(int)(58*scale),(int)(58*scale)));
+        using(var f=new Font("Microsoft YaHei UI",13,FontStyle.Bold))TextRenderer.DrawText(e.Graphics,"巫师之怒 · 后台翻译助手",f,new Rectangle((int)(86*scale),(int)(12*scale),Math.Max(1,Width-(int)(210*scale)),(int)(27*scale)),Color.White,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
+        using(var f=new Font("Microsoft YaHei UI",9))TextRenderer.DrawText(e.Graphics,"游戏内阅读与发言，助手保持运行即可",f,new Rectangle((int)(87*scale),(int)(41*scale),Math.Max(1,Width-(int)(100*scale)),(int)(22*scale)),Color.FromArgb(194,208,238),TextFormatFlags.Left|TextFormatFlags.EndEllipsis);
+        using(var f=new Font("Microsoft YaHei UI",9))TextRenderer.DrawText(e.Graphics,"v"+Distribution.Version,f,new Rectangle(Width-(int)(109*scale),(int)(18*scale),(int)(91*scale),(int)(23*scale)),Color.FromArgb(194,208,238),TextFormatFlags.Right|TextFormatFlags.VerticalCenter);
     }
 }
 sealed class ReadingPreview : Control {
@@ -135,7 +132,7 @@ sealed class QuickStartIllustration : Control {
     bool changingHeight;
     public QuickStartIllustration(bool api=false) {
         titles=api?new[]{"打开平台","创建密钥","粘贴到助手"}:new[]{"找到游戏","选择翻译","游戏内启用"};
-        details=api?new[]{"点击下方链接并登录","在 API Keys 页复制新密钥","首页选 DeepSeek 后粘贴"}:new[]{"自动查找或选安装目录","免费服务可直接开始","启用插件和用户插件日志"};
+        details=api?new[]{"点击下方链接并登录","在 API Keys 页复制新密钥","服务设置里选 DeepSeek"}:new[]{"自动查找或选安装目录","免费服务可直接开始","启用插件和用户插件日志"};
         DoubleBuffered=true;Dock=DockStyle.Top;Height=112;Margin=new Padding(0,8,0,10);BackColor=Theme.Canvas;
         TabStop=false;AccessibleRole=AccessibleRole.Graphic;AccessibleName=api?"DeepSeek 设置：打开平台、创建密钥、粘贴到助手":"快速开始：找到游戏、选择翻译、游戏内启用";
     }

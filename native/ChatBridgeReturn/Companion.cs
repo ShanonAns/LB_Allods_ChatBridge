@@ -19,11 +19,10 @@ public sealed class App : Form {
     readonly CheckBox capture=new CheckBox(),auto=new CheckBox();
     readonly NumericUpDown fontSize=new NumericUpDown(),refreshSeconds=new NumericUpDown();
     readonly ContentTabs tabs=new ContentTabs();readonly ComboBox candidates=new ComboBox();
-    readonly NavigationButton[] navigation=new NavigationButton[4];readonly SoftButton background=new SoftButton();
-    AppLifetime lifetime;TableLayoutPanel homeSplit;Control homeLeft,homeRight;bool homeStacked;
+    readonly SoftButton[] navigation=new SoftButton[3];readonly SoftButton background=new SoftButton();
+    AppLifetime lifetime;SoftCard runtimeDetails;SoftButton detailsToggle;
     readonly Label homeState=new Label(),homeDetail=new Label(),finderHint=new Label(),keyState=new Label(),numbers=new Label(),legacyHint=new Label(),draftState=new Label();readonly LinkLabel deepSeekLink=new LinkLabel();
-    readonly SoftButton[] fonts=new SoftButton[3];
-    readonly ReadingPreview preview=new ReadingPreview();readonly Icon appIcon=Branding.CreateIcon();
+    readonly Label homeService=new Label(),homeGame=new Label();readonly Icon appIcon=Branding.CreateIcon();
     readonly List<Row> rows=new List<Row>();readonly HashSet<string> activeRevisions=new HashSet<string>();readonly Queue<string> revisionOrder=new Queue<string>();
     readonly ChatBuffer buffer=new ChatBuffer();readonly LogTail tail=new LogTail();readonly Timer timer=new Timer();
     readonly string preferencesFile,credentialsFile;readonly bool fixtureMode;
@@ -42,15 +41,15 @@ public sealed class App : Form {
         Text="LB_Allods_ChatBridge · 巫师之怒聊天翻译 "+Distribution.Version;Icon=appIcon;AutoScaleMode=AutoScaleMode.Dpi;
         float initialFont=12;
         Font=new Font("Microsoft YaHei UI",initialFont);BackColor=Theme.Canvas;ForeColor=Theme.Ink;
-        Rectangle work=Screen.PrimaryScreen.WorkingArea;ClientSize=new Size(Math.Min(1180,Math.Max(320,work.Width-40)),Math.Min(800,Math.Max(280,work.Height-64)));
-        MinimumSize=new Size(Math.Min(900,work.Width),Math.Min(640,work.Height));StartPosition=FormStartPosition.CenterScreen;
+        Rectangle work=Screen.PrimaryScreen.WorkingArea;ClientSize=new Size(Math.Min(760,Math.Max(320,work.Width-40)),Math.Min(650,Math.Max(280,work.Height-64)));
+        MinimumSize=new Size(Math.Min(620,work.Width),Math.Min(510,work.Height));StartPosition=FormStartPosition.CenterScreen;
         BuildShell();
         key.UseSystemPasswordChar=true;key.AccessibleName="DeepSeek 密钥";key.Text=DeepSeekSettings.ReadKey(credentialsFile);rememberKey.Text="在这台电脑加密记住";rememberKey.Checked=true;rememberKey.AutoSize=true;
         auto.Checked=true;fontSize.Minimum=22;fontSize.Maximum=30;fontSize.Value=preferences.ReadingFontSize>=28?30:preferences.ReadingFontSize>=24?26:22;
         refreshSeconds.Minimum=2;refreshSeconds.Maximum=60;refreshSeconds.Value=Math.Max(2,Math.Min(60,preferences.RefreshSeconds));
         providerChoice.DropDownStyle=ComboBoxStyle.DropDownList;providerChoice.AccessibleName="翻译服务";foreach(string provider in TranslationServices.ProviderIds)providerChoice.Items.Add(TranslationServices.ChoiceLabel(provider));SelectProvider(preferences.Provider);
         draftLanguage.DropDownStyle=ComboBoxStyle.DropDownList;draftLanguage.Items.AddRange(new object[]{"俄语 · Русский","英语 · English"});draftLanguage.SelectedIndex=preferences.GameLanguage=="en"?1:0;draftLanguage.AccessibleName="发言目标语言";
-        BuildHome(tabs.TabPages[0]);BuildDraft(tabs.TabPages[1]);BuildReading(tabs.TabPages[2]);BuildHelp(tabs.TabPages[3]);
+        draftInput.ReadOnly=true;BuildHome(tabs.TabPages[0]);BuildSettings(tabs.TabPages[1]);BuildHelp(tabs.TabPages[2]);
         choose.Click+=delegate {SelectRoot();};scan.Click+=async delegate {await Discover();};
         start.Click+=delegate {if(capture.Checked)capture.Checked=false;else {if(SelectedRoot==null)SelectRoot();if(SelectedRoot!=null)StartSelected();}};
         candidates.SelectedIndexChanged+=delegate {SetBusy(busy);};
@@ -67,7 +66,7 @@ public sealed class App : Form {
         lifetime=new AppLifetime(this,appIcon,delegate {return capture.Checked;},Shutdown,fixture);
         background.Click+=delegate {lifetime.MinimizeToTray();};
         SizeChanged+=delegate {ReflowReading();};tabs.SizeChanged+=delegate {ReflowReading();};
-        initializing=false;UpdateFontChoices();UpdateProvider();UpdateKeyState();SetBusy(false);UpdateDiagnostics();
+        initializing=false;UpdateProvider();UpdateKeyState();SetBusy(false);UpdateDiagnostics();
         Say("三种免费翻译可选，无需密钥；也可选择 DeepSeek。只有点击开始才处理新聊天，中文自动跳过。");
         Shown+=async delegate {Rectangle available=Screen.FromControl(this).WorkingArea;Size=new Size(Math.Min(Width,available.Width),Math.Min(Height,available.Height));ReflowReading();tabs.TabPages[0].AutoScrollPosition=Point.Empty;if(fixture)return;if(initialRoot!=null) {string root=GameDiscovery.NormalizeCandidate(initialRoot);if(root!=null) {SetCandidates(new[]{root});if(startCapture)StartSelected();}}else await Discover();};
         if(!fixture)timer.Start();
@@ -75,33 +74,37 @@ public sealed class App : Form {
     protected override void Dispose(bool disposing) {if(disposing) {if(lifetime!=null)lifetime.Dispose();timer.Dispose();}base.Dispose(disposing);if(disposing)appIcon.Dispose();}
     void Shutdown() {if(closing)return;CancelCompose("助手已退出，请重新打开并开始翻译。");closing=true;timer.Stop();CancelRequest();pendingDraft=null;pendingDraftRoot=null;pendingDraftComposeId=null;if(currentRoot!=null)try {PublishRows(currentRoot,rows,false);}catch {}key.Clear();}
     void BuildShell() {
-        var outer=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Margin=Padding.Empty,Padding=Padding.Empty};
-        outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));outer.RowStyles.Add(new RowStyle(SizeType.Absolute,94));outer.RowStyles.Add(new RowStyle(SizeType.Percent,100));outer.RowStyles.Add(new RowStyle(SizeType.Absolute,32));Controls.Add(outer);
+        var outer=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=4,Margin=Padding.Empty,Padding=Padding.Empty};
+        outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));outer.RowStyles.Add(new RowStyle(SizeType.Absolute,72));outer.RowStyles.Add(new RowStyle(SizeType.Absolute,54));outer.RowStyles.Add(new RowStyle(SizeType.Percent,100));outer.RowStyles.Add(new RowStyle(SizeType.Absolute,42));Controls.Add(outer);
         outer.Controls.Add(new BrandBanner {Dock=DockStyle.Fill},0,0);
-        var workspace=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty,Padding=Padding.Empty};workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,184));workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));workspace.RowStyles.Add(new RowStyle(SizeType.Percent,100));outer.Controls.Add(workspace,0,1);
-        var rail=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=7,BackColor=Theme.Navy,Padding=new Padding(14,20,14,12),Margin=Padding.Empty};rail.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));rail.RowStyles.Add(new RowStyle(SizeType.Absolute,32));for(int i=0;i<4;i++)rail.RowStyles.Add(new RowStyle(SizeType.Absolute,70));rail.RowStyles.Add(new RowStyle(SizeType.Percent,100));rail.RowStyles.Add(new RowStyle(SizeType.Absolute,92));workspace.Controls.Add(rail,0,0);
-        var railTitle=Label("冒险者的聊天助手");railTitle.Font=new Font(Font.FontFamily,9);railTitle.ForeColor=Color.FromArgb(158,178,210);rail.Controls.Add(railTitle,0,0);
-        string[] titles={"开始翻译","交流状态","阅读设置","使用帮助"},descriptions={"连接与服务","游戏发言进度","字号与刷新","图解与常见问题"};
-        for(int i=0;i<4;i++) {int index=i;var nav=new NavigationButton {Text=titles[i],Detail=descriptions[i],Dock=DockStyle.Fill,Selected=i==0};navigation[i]=nav;nav.Click+=delegate {tabs.SelectedIndex=index;};rail.Controls.Add(nav,0,i+1);tabs.TabPages.Add(new TabPage(titles[i]) {AutoScroll=true,BackColor=Theme.Canvas,Padding=Padding.Empty});}
-        var railNote=Muted("游戏内输入与阅读\n助手在后台完成翻译\n\nLB · 1.0 正式版");railNote.Font=new Font(Font.FontFamily,9);railNote.ForeColor=Color.FromArgb(158,178,210);railNote.Margin=new Padding(8,0,0,0);rail.Controls.Add(railNote,0,6);
-        tabs.Dock=DockStyle.Fill;tabs.Margin=new Padding(22,14,22,0);workspace.Controls.Add(tabs,1,0);tabs.SelectedIndexChanged+=delegate {for(int i=0;i<navigation.Length;i++) {navigation[i].Selected=tabs.SelectedIndex==i;navigation[i].Invalidate();}ReflowReading();};
-        var footer=Muted("保持助手运行，才能持续翻译和中文交流  ·  最小化到托盘可继续运行  ·  退出会停止服务");footer.Font=new Font(Font.FontFamily,9);footer.Margin=new Padding(204,7,12,0);outer.Controls.Add(footer,0,2);
+        var navRow=new FlowLayoutPanel {Dock=DockStyle.Fill,WrapContents=false,Margin=Padding.Empty,Padding=new Padding(18,10,0,0)};outer.Controls.Add(navRow,0,1);
+        string[] titles={"运行状态","服务设置","使用帮助"};
+        for(int i=0;i<titles.Length;i++) {int index=i;var nav=new SoftButton {Text=titles[i],AutoSize=false,Size=new Size(112,36),Padding=Padding.Empty,Selected=i==0};navigation[i]=nav;nav.Click+=delegate {tabs.SelectedIndex=index;};navRow.Controls.Add(nav);tabs.TabPages.Add(new TabPage(titles[i]) {AutoScroll=true,BackColor=Theme.Canvas,Padding=Padding.Empty});}
+        tabs.Dock=DockStyle.Fill;tabs.Margin=new Padding(16,0,16,0);outer.Controls.Add(tabs,0,2);tabs.SelectedIndexChanged+=delegate {for(int i=0;i<navigation.Length;i++) {navigation[i].Selected=tabs.SelectedIndex==i;navigation[i].Invalidate();}ReflowReading();};
+        var footer=Muted("保持助手运行即可 · 最小化到后台继续翻译 · 退出会停止服务");footer.Font=new Font(Font.FontFamily,9);footer.Margin=new Padding(20,8,12,0);outer.Controls.Add(footer,0,3);
     }
     static TableLayoutPanel Table(int columns=1) {var table=new TableLayoutPanel {ColumnCount=columns,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Dock=DockStyle.Top,GrowStyle=TableLayoutPanelGrowStyle.AddRows,Margin=Padding.Empty,Padding=Padding.Empty};if(columns==1)table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));return table;}
     static Label Label(string text) {return new Label {Text=text,AutoSize=true,Margin=new Padding(0,4,0,8),ForeColor=Theme.Ink};}
     static Label Muted(string text) {var label=Label(text);label.ForeColor=Theme.Muted;return label;}
     Label Heading(string text) {var label=Label(text);label.Font=new Font(Font.FontFamily,16,FontStyle.Bold);label.Margin=new Padding(0,0,0,12);return label;}
     TableLayoutPanel Card(Control parent,string heading) {var card=new SoftCard();var table=Table();card.Controls.Add(table);parent.Controls.Add(card);if(heading!=null)table.Controls.Add(Heading(heading));return table;}
-    TableLayoutPanel Page(TabPage page) {var body=Table();body.Padding=new Padding(2,18,2,0);page.Controls.Add(body);return body;}
+    TableLayoutPanel Page(TabPage page) {var body=Table();body.Padding=new Padding(2,8,2,0);page.Controls.Add(body);return body;}
     void BuildHome(TabPage page) {
         var body=Page(page);
-        var run=Card(body,"保持连接，让聊天自然发生");run.Controls.Add(Muted("在游戏里看译文、输入中文。请保持此助手运行，最小化到后台也能继续翻译和交流。"));
+        var run=Card(body,"连接状态");
+        homeState.AutoSize=true;homeState.Font=new Font(Font.FontFamily,16,FontStyle.Bold);homeState.ForeColor=Theme.Accent;homeState.Margin=new Padding(0,0,0,8);run.Controls.Add(homeState);
+        homeDetail.AutoSize=true;homeDetail.ForeColor=Theme.Muted;homeDetail.Margin=new Padding(0,0,0,12);run.Controls.Add(homeDetail);
         var runActions=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true,Margin=new Padding(0,4,0,0)};
-        start.Text="安装并开始翻译";start.AutoSize=false;start.Size=new Size(234,52);start.Font=new Font(Font.FontFamily,13,FontStyle.Bold);start.Margin=new Padding(0,0,12,4);runActions.Controls.Add(start);
-        background.Text="最小化到后台";background.MinimumSize=new Size(174,52);background.AccessibleName="最小化到托盘并保持运行";runActions.Controls.Add(background);run.Controls.Add(runActions);
-        homeSplit=Table(2);homeSplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,62));homeSplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,38));body.Controls.Add(homeSplit);
-        var left=Table();homeLeft=left;left.Margin=new Padding(0,0,16,0);homeSplit.Controls.Add(left,0,0);var right=Table();homeRight=right;homeSplit.Controls.Add(right,1,0);
-        var setup=Card(left,"游戏与翻译服务");setup.Controls.Add(Muted("游戏位置 · 自动查找并记住"));
+        start.Text="安装并开始翻译";start.AutoSize=false;start.Size=new Size(210,46);start.Font=new Font(Font.FontFamily,12,FontStyle.Bold);start.Margin=new Padding(0,0,10,6);runActions.Controls.Add(start);
+        background.Text="最小化到后台";background.MinimumSize=new Size(164,46);background.AccessibleName="最小化到托盘并保持运行";runActions.Controls.Add(background);run.Controls.Add(runActions);
+        numbers.AutoSize=true;numbers.ForeColor=Theme.Muted;numbers.Font=new Font(Font.FontFamily,10);numbers.Margin=new Padding(0,8,0,0);run.Controls.Add(numbers);
+        var summary=Card(body,null);
+        homeService.AutoSize=homeGame.AutoSize=true;homeService.Margin=new Padding(0,0,0,6);homeGame.ForeColor=Theme.Muted;homeGame.Font=new Font(Font.FontFamily,10);homeGame.Margin=new Padding(0,0,0,8);summary.Controls.Add(homeService);summary.Controls.Add(homeGame);
+        summary.Controls.Add(Muted("阅读、中文发言和外观设置，都在游戏插件内完成。"));
+        legacyHint.AutoSize=true;legacyHint.ForeColor=Color.FromArgb(160,105,31);legacyHint.Margin=new Padding(0,4,0,0);summary.Controls.Add(legacyHint);
+    }
+    void BuildSettings(TabPage page) {
+        var body=Page(page);var setup=Card(body,"游戏与翻译服务");setup.Controls.Add(Muted("首次选好即可，运行后可直接最小化。更换服务或游戏位置前请先暂停。"));setup.Controls.Add(Label("游戏位置"));
         candidates.DropDownStyle=ComboBoxStyle.DropDownList;candidates.Dock=DockStyle.Top;candidates.AccessibleName="游戏安装位置";candidates.Margin=new Padding(0,0,0,8);setup.Controls.Add(candidates);
         var finder=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true,Margin=new Padding(0,0,0,4)};
         choose.Text="选择游戏";scan.Text="重新查找";finder.Controls.Add(choose);finder.Controls.Add(scan);setup.Controls.Add(finder);
@@ -113,63 +116,48 @@ public sealed class App : Form {
         keyArea.Controls.Add(rememberKey);keyState.AutoSize=true;keyState.Font=new Font(Font.FontFamily,10);keyState.Margin=new Padding(0,4,0,4);keyArea.Controls.Add(keyState);
         deepSeekLink.Text="打开 DeepSeek 平台 · 创建或查看 API Key  ↗";deepSeekLink.AutoSize=true;deepSeekLink.LinkColor=Theme.Accent;deepSeekLink.ActiveLinkColor=Color.FromArgb(42,64,170);deepSeekLink.Margin=new Padding(0,2,0,10);deepSeekLink.AccessibleName="打开 DeepSeek API Key 管理页面";deepSeekLink.Links.Add(0,deepSeekLink.Text.Length);deepSeekLink.LinkClicked+=delegate {OpenDeepSeekApi();};keyArea.Controls.Add(deepSeekLink);setup.Controls.Add(keyArea);
         privacyNotice.AutoSize=true;privacyNotice.ForeColor=Theme.Muted;privacyNotice.Font=new Font(Font.FontFamily,10);privacyNotice.Margin=new Padding(0,4,0,8);setup.Controls.Add(privacyNotice);
-        var state=Card(right,"连接状态");homeState.AutoSize=true;homeState.Font=new Font(Font.FontFamily,15,FontStyle.Bold);homeState.ForeColor=Theme.Accent;homeState.Margin=new Padding(0,0,0,12);state.Controls.Add(homeState);
-        homeDetail.AutoSize=true;homeDetail.ForeColor=Theme.Muted;homeDetail.Margin=new Padding(0,0,0,15);state.Controls.Add(homeDetail);legacyHint.AutoSize=true;legacyHint.ForeColor=Color.FromArgb(160,105,31);legacyHint.Margin=new Padding(0,0,0,12);state.Controls.Add(legacyHint);
-        numbers.AutoSize=true;numbers.ForeColor=Theme.Ink;numbers.Font=new Font(Font.FontFamily,10);state.Controls.Add(numbers);
-        var quick=Card(right,"开始之后");quick.Controls.Add(Label("01  游戏内启用同名插件"));quick.Controls.Add(Label("02  在游戏里阅读和发言"));quick.Controls.Add(Label("03  将助手最小化到后台"));quick.Controls.Add(Muted("初次安装请同时开启用户插件日志。默认每 3 秒检查已有译文，在线翻译耗时另计。"));
+        var advanced=Expandable(body,"高级连接选项");var intervalRow=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true};intervalRow.Controls.Add(Label("游戏每隔"));refreshSeconds.Width=72;refreshSeconds.Margin=new Padding(6,2,8,0);refreshSeconds.AccessibleName="游戏刷新间隔秒数";intervalRow.Controls.Add(refreshSeconds);intervalRow.Controls.Add(Label("秒检查已有译文"));advanced.Controls.Add(intervalRow);advanced.Controls.Add(Muted("默认 3 秒。这只控制已有译文的检查，在线翻译和排队耗时另计。字号、配色与面板大小请在游戏内调整。"));
     }
-    void BuildReading(TabPage page) {
-        var body=Page(page);var text=Card(body,"游戏译文，看得舒服就好");text.Controls.Add(Muted("只调整游戏里的译文字号；EXE 的文字和布局保持原样。下方为示意预览。"));
-        var sizes=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true};string[] names={"标准","大字","特大"};int[] values={22,26,30};
-        for(int i=0;i<3;i++) {int value=values[i];fonts[i]=new SoftButton {Text=names[i],MinimumSize=new Size(100,44)};fonts[i].Click+=delegate {if(fontSize.Value==value)ApplyReadingChoice();else fontSize.Value=value;};sizes.Controls.Add(fonts[i]);}text.Controls.Add(sizes);text.Controls.Add(preview);
-        text.Controls.Add(Muted("游戏内：旧消息在上，新消息在下。译文后接括号内原文；顶栏可清屏。Alt ＋ 鼠标左键拖动标题移动；直接拖右下角调整大小，字体和按钮同步缩放。"));
-        text.Controls.Add(Muted("队伍、团队、地图等沿用游戏原生频道色，原文保持灰色；客户端允许读取时跟随自定义配色。"));
-        var refreshCard=Card(body,"多久检查已有译文？");var intervalRow=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true};
-        intervalRow.Controls.Add(Label("每隔"));refreshSeconds.Width=72;refreshSeconds.Margin=new Padding(6,2,8,0);refreshSeconds.AccessibleName="游戏刷新间隔秒数";intervalRow.Controls.Add(refreshSeconds);intervalRow.Controls.Add(Label("秒检查并更新"));
-        foreach(int interval in new[]{3,5,10}) {int seconds=interval;var preset=new SoftButton {Text=seconds+" 秒",MinimumSize=new Size(72,36)};preset.Click+=delegate {refreshSeconds.Value=seconds;};intervalRow.Controls.Add(preset);}refreshCard.Controls.Add(intervalRow);
-        refreshCard.Controls.Add(Muted("默认 3 秒，可选 2–60 秒。这是游戏检查已有译文的间隔，并非翻译完成时间；排队和在线服务耗时另计。翻页阅读、拖动和设置时暂缓刷新。"));
-        var content=Card(body,"翻译内容 · 玩家聊天");
-        content.Controls.Add(Label("自动翻译玩家发来的外文聊天，中文消息自动跳过。"));
-        content.Controls.Add(Muted("世界、队伍、公会、私聊等频道自动接入，无需选择编号。NPC 对话与剧情已有汉化，不采集、不送去在线翻译。"));
+    TableLayoutPanel Expandable(Control parent,string title) {
+        var toggle=new SoftButton {Text="展开"+title,MinimumSize=new Size(180,38),AccessibleName=title};parent.Controls.Add(toggle);
+        var card=new SoftCard {Visible=false};var content=Table();card.Controls.Add(content);parent.Controls.Add(card);
+        toggle.Click+=delegate {card.Visible=!card.Visible;toggle.Text=(card.Visible?"收起":"展开")+title;ReflowReading();};return content;
     }
-    void BuildDraft(TabPage page) {
-        var body=Page(page);var draft=Card(body,"交流状态 · 游戏内输入，助手在后台翻译");
-        draft.Controls.Add(Muted("在游戏插件中展开“中文发言”，选择俄语或英语并提交。这里查看进度和译文，需要时可备用复制。"));
+    void BuildDraftRecovery(Control parent) {
+        var draft=Card(parent,"发言备用处理");draft.Controls.Add(Muted("平时在游戏插件内输入并查看进度。只有填入遇到问题时，才需要在这里复制译文或取消等待。"));
         draftState.AutoSize=true;draftState.ForeColor=Theme.Accent;draftState.Text="等待游戏内的发言请求。请先在首页开始翻译，并保持助手运行。";draftState.Margin=new Padding(0,8,0,14);draft.Controls.Add(draftState);
         draft.Controls.Add(Label("游戏内提交的中文"));
-        draftInput.Multiline=true;draftInput.ReadOnly=true;draftInput.ScrollBars=ScrollBars.Vertical;draftInput.WordWrap=true;draftInput.MaxLength=1500;draftInput.Height=74;draftInput.Dock=DockStyle.Top;draftInput.BackColor=Theme.Canvas;draftInput.Margin=new Padding(0,2,0,14);draftInput.AccessibleName="游戏内提交的中文，只读";draft.Controls.Add(draftInput);
+        draftInput.Multiline=true;draftInput.ReadOnly=true;draftInput.ScrollBars=ScrollBars.Vertical;draftInput.WordWrap=true;draftInput.MaxLength=1500;draftInput.Height=64;draftInput.Dock=DockStyle.Top;draftInput.BackColor=Theme.Canvas;draftInput.Margin=new Padding(0,2,0,10);draftInput.AccessibleName="游戏内提交的中文，只读";draft.Controls.Add(draftInput);
         draft.Controls.Add(Label("最近一条译文"));draftPreview.Multiline=true;draftPreview.ReadOnly=true;draftPreview.ScrollBars=ScrollBars.Vertical;draftPreview.WordWrap=true;draftPreview.Height=108;draftPreview.Dock=DockStyle.Top;draftPreview.BackColor=Theme.Canvas;draftPreview.AccessibleName="聊天译文预览";draft.Controls.Add(draftPreview);
         var actions=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true,Margin=new Padding(0,14,0,0)};draftCopy.Text="复制译文";draftFill.Text="再次填入游戏";draftCancel.Text="取消等待";actions.Controls.Add(draftCopy);actions.Controls.Add(draftFill);actions.Controls.Add(draftCancel);draft.Controls.Add(actions);
-        var tips=Card(body,"译文就绪后，回到游戏完成发送");tips.Controls.Add(Label("打开原生聊天栏 → 等待自动填入 → 检查后手动发送"));
-        tips.Controls.Add(Muted("使用自己设置的游戏聊天快捷键（通常 Enter）。填入会替换输入框当时的草稿；助手不会自动按键或发送。等待最多 90 秒，取消后请检查游戏输入框。"));
-        tips.Controls.Add(Muted("保持 EXE 运行是游戏翻译和中文交流的前提。最小化到后台会继续工作；真正退出后，这两项服务都会停止。"));
+        draft.Controls.Add(Muted("填入前请正常打开游戏原生聊天栏，检查后手动发送。取消等待后，已填入的文字请在游戏内自行检查。"));
     }
     void BuildHelp(TabPage page) {
-        var body=Page(page);var stay=Card(body,"使用期间，请保持助手运行");stay.Controls.Add(Muted("游戏内翻译和中文交流都由 EXE 提供。点首页“最小化到后台”或窗口最小化按钮可继续运行；在托盘双击图标恢复。关闭窗口时，可选择后台运行、退出或取消。退出会停止新的翻译和发言处理。"));
-        var quick=Card(body,"三步开始 · 第一次使用");quick.Controls.Add(new QuickStartIllustration());
-        quick.Controls.Add(Muted("需要发言时，在游戏插件内展开“中文发言”，输入中文并选择俄语／英语，再点翻译。译文就绪后，按游戏聊天快捷键（通常 Enter）打开原生聊天栏，随后自动填入；检查频道和内容后手动发送。可在助手的“交流状态”页查看进度、预览和复制译文。"));
-        var help=Card(body,"使用时的几个小提示");
-        help.Controls.Add(Label("游戏里没有面板，或出现两个设置窗？"));help.Controls.Add(Muted("重启游戏，启用 LB_Allods_ChatBridge 和用户插件日志。若仍看到“聊天采集设置”，停用旧 ChatBridge，只保留新版。"));
-        help.Controls.Add(Label("想调整位置、大小或字号？"));help.Controls.Add(Muted("按住 Alt ＋ 鼠标左键拖动标题移动；直接按住右下角拖动可拉宽、缩窄或调整高度，字体和按钮随宽度缩放，内容重新分页。松手保存尺寸；点“设置”可选字号，“标准宽度／加宽模式”或“恢复默认”可取消自定义尺寸。顶栏“清屏”隐藏当前内容，新消息继续显示。"));
-        help.Controls.Add(Label("一直没有译文？"));help.Controls.Add(Muted("免费服务可能限流或暂时无法连接；DeepSeek 模式请检查密钥与余额。仅处理开始后的新消息，中文会跳过。"));
-        help.Controls.Add(Label("游戏缩写和黑话还在吗？"));help.Controls.Add(Muted("已恢复内置 "+GameGlossary.EntryCount+" 条词句。完整匹配在本机直接翻译，其他句子仅在 AI 模式提供术语提示；不会替换人名中的片段。"));
-        var apiGuide=Card(body,"DeepSeek API Key · 3 步设置");
+        var body=Page(page);var quick=Card(body,"三步开始");quick.Controls.Add(new QuickStartIllustration());
+        quick.Controls.Add(Muted("选好服务后，回到“运行状态”开始，再最小化到后台。请保持 EXE 运行，退出会停止翻译和中文交流。"));
+        quick.Controls.Add(Label("游戏里完成日常操作"));quick.Controls.Add(Muted("阅读译文、输入中文、选择俄语／英语，以及调整字号、主题和窗口大小，都在游戏插件内完成。译文就绪后打开原生聊天栏，检查频道和内容，再手动发送。"));
+        var tips=Expandable(body,"常见问题");
+        tips.Controls.Add(Label("没有面板或没有译文？"));tips.Controls.Add(Muted("启用 LB_Allods_ChatBridge 和用户插件日志，确认助手已开始；首次安装可能需要重启游戏。免费服务失败时可暂停后换服务；DeepSeek 请检查密钥与余额。"));
+        tips.Controls.Add(Label("调整位置与大小"));tips.Controls.Add(Muted("Alt ＋ 鼠标左键拖动标题移动，直接拖右下角调整大小；在游戏“设置”中调整字号和外观。"));
+        tips.Controls.Add(Label("关闭后继续使用"));tips.Controls.Add(Muted("选择后台运行，双击托盘图标恢复窗口。真正退出会停止新的翻译与发言处理。"));
+        var apiGuide=Expandable(body,"DeepSeek 密钥教程");
         apiGuide.Controls.Add(new QuickStartIllustration(true));
         apiGuide.Controls.Add(Label("01  打开官方 API 平台并登录账号"));
         apiGuide.Controls.Add(Label("02  在 API Keys 页面创建密钥，并立即复制保存"));
-        apiGuide.Controls.Add(Label("03  返回“开始翻译”，选择 DeepSeek 后粘贴密钥"));
+        apiGuide.Controls.Add(Label("03  返回“服务设置”，选择 DeepSeek 后粘贴密钥"));
         apiGuide.Controls.Add(Muted("API 使用按 DeepSeek 账号用量计费；密钥请勿分享。助手可选择仅本机加密记住。"));
         var apiPortal=new LinkLabel {Text="前往 DeepSeek API Keys ↗",AutoSize=true,LinkColor=Theme.Accent,ActiveLinkColor=Color.FromArgb(42,64,170),Margin=new Padding(0,6,0,4),AccessibleName="打开 DeepSeek API Keys"};apiPortal.Links.Add(0,apiPortal.Text.Length);apiPortal.LinkClicked+=delegate {OpenDeepSeekApi();};apiGuide.Controls.Add(apiPortal);
-        var services=Card(body,"免费翻译怎么选？");services.Controls.Add(Muted("三种免费服务均无需密钥。没有任何一项能保证 3 秒出译文；服务失败后，可暂停并切换，不会自动转为付费。"));foreach(string provider in TranslationServices.ProviderIds) {services.Controls.Add(Label(TranslationServices.ChoiceLabel(provider)));services.Controls.Add(Muted(TranslationServices.Description(provider)));}var actions=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true};serviceTest.Text="试译一句示例";uninstall.Text="卸载插件";actions.Controls.Add(serviceTest);actions.Controls.Add(uninstall);help.Controls.Add(actions);
-        help.Controls.Add(Muted("示例测试只发送一句预设英文到所选服务；DeepSeek 按账户用量计费。卸载会保留可恢复副本。"));
-        var toggle=new SoftButton {Text="展开运行详情",MinimumSize=new Size(180,42)};body.Controls.Add(toggle);
-        var details=new SoftCard {Visible=false};var detailsBody=Table();details.Controls.Add(detailsBody);body.Controls.Add(details);
+        var services=Expandable(body,"服务说明");services.Controls.Add(Muted("免费服务无需密钥；实际速度取决于网络、额度和排队，不会自动转为付费。"));foreach(string provider in TranslationServices.ProviderIds) {services.Controls.Add(Label(TranslationServices.ChoiceLabel(provider)));services.Controls.Add(Muted(TranslationServices.Description(provider)));}
+        detailsToggle=new SoftButton {Text="展开故障排查",MinimumSize=new Size(180,38)};body.Controls.Add(detailsToggle);
+        runtimeDetails=new SoftCard {Visible=false};var detailsBody=Table();runtimeDetails.Controls.Add(detailsBody);body.Controls.Add(runtimeDetails);BuildDraftRecovery(detailsBody);
         detailsBody.Controls.Add(Muted("这些信息仅用于排查；不会显示聊天正文或密钥。"));status.Multiline=true;status.ReadOnly=true;status.ScrollBars=ScrollBars.Vertical;status.Dock=DockStyle.Top;status.Height=190;status.BackColor=Color.White;status.Font=new Font(Font.FontFamily,10);detailsBody.Controls.Add(status);
-        toggle.Click+=delegate {details.Visible=!details.Visible;toggle.Text=details.Visible?"收起运行详情":"展开运行详情";ReflowReading();};
+        var actions=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true};serviceTest.Text="测试所选服务";uninstall.Text="卸载插件";actions.Controls.Add(serviceTest);actions.Controls.Add(uninstall);detailsBody.Controls.Add(actions);detailsBody.Controls.Add(Muted("测试会发送一句固定示例，DeepSeek 按账户用量计费。卸载会保留可恢复副本。"));
+        detailsToggle.Click+=delegate {runtimeDetails.Visible=!runtimeDetails.Visible;detailsToggle.Text=runtimeDetails.Visible?"收起故障排查":"展开故障排查";ReflowReading();};
     }
+    void ShowRecovery() {tabs.SelectedIndex=2;runtimeDetails.Visible=true;detailsToggle.Text="收起故障排查";ReflowReading();}
+    void ShowServiceSettings() {tabs.SelectedIndex=1;ReflowReading();}
     void OpenDeepSeekApi() {try {System.Diagnostics.Process.Start(new ProcessStartInfo("https://platform.deepseek.com/api_keys") {UseShellExecute=true});}catch(Exception ex) {Say("无法自动打开浏览器，请手动访问 https://platform.deepseek.com/api_keys。"+ex.Message);}}
-    void ApplyReadingChoice() {settingsRevision=Math.Max(settingsRevision+1,(long)(DateTime.UtcNow-new DateTime(1970,1,1)).TotalMilliseconds);UpdateFontChoices();ReflowReading();SavePreferences();PublishReading();}
-    void UpdateFontChoices() {int selected=fontSize.Value>=28?2:fontSize.Value>=24?1:0;for(int i=0;i<fonts.Length;i++)if(fonts[i]!=null) {fonts[i].Selected=i==selected;fonts[i].Invalidate();}preview.Font=new Font(Font.FontFamily,(float)fontSize.Value,FontStyle.Regular,GraphicsUnit.Pixel);preview.Height=170;preview.Invalidate();tabs.Invalidate();}
+    void ApplyReadingChoice() {settingsRevision=Math.Max(settingsRevision+1,(long)(DateTime.UtcNow-new DateTime(1970,1,1)).TotalMilliseconds);SavePreferences();PublishReading();}
 
     void UpdateKeyState() {bool valid=DeepSeekSettings.ValidKey(key.Text.Trim());keyState.Text=valid?"密钥已填好 · 开始时自动保存选择":"粘贴 DeepSeek 平台创建的 API 密钥即可";keyState.ForeColor=valid?Color.FromArgb(38,131,103):Theme.Muted;UpdateHome();}
     string Provider {get {return providerChoice.SelectedIndex>=0&&providerChoice.SelectedIndex<TranslationServices.ProviderIds.Length?TranslationServices.ProviderIds[providerChoice.SelectedIndex]:TranslationServices.DefaultProvider;}}
@@ -274,7 +262,7 @@ public sealed class App : Form {
     }
     void StartSelected() {
         if(busy||discovering||SelectedRoot==null)return;
-        if(Provider=="deepseek"&&!DeepSeekSettings.ValidKey(key.Text.Trim())) {lastFailure="请粘贴 DeepSeek 密钥，或切换为免费翻译。";key.Focus();UpdateHome();return;}
+        if(Provider=="deepseek"&&!DeepSeekSettings.ValidKey(key.Text.Trim())) {lastFailure="请粘贴 DeepSeek 密钥，或切换为免费翻译。";ShowServiceSettings();key.Focus();UpdateHome();return;}
         lastFailure=null;SetBusy(true);
         try {if(Provider=="deepseek")DeepSeekSettings.StoreKey(credentialsFile,key.Text.Trim(),rememberKey.Checked);AttachRoot(SelectedRoot);}
         catch(UnauthorizedAccessException) {lastFailure="游戏目录暂时无法写入，请检查目录权限后再开始。";Say(lastFailure);}
@@ -291,11 +279,12 @@ public sealed class App : Form {
         else if(!capture.Checked) {homeState.Text="已暂停";homeDetail.Text="点开始即可继续。游戏内设置会在下一次自动刷新时生效。";}
         else if(!gameReady) {homeState.Text="等待游戏连接";homeDetail.Text=(migratedLegacy?"旧版已迁移。请重启游戏，启用 ":"请在游戏插件管理中启用 ")+"LB_Allods_ChatBridge，并开启用户插件日志。";}
         else {homeState.Text=busy?"正在翻译…":"已连接 · 翻译运行中";homeDetail.Text=buffer.Count>0&&DateTime.UtcNow<next?TranslationServices.DisplayName(Provider)+" 正在排队，请求至少间隔 "+TranslationServices.MinimumIntervalSeconds(Provider)+" 秒；游戏每 "+refreshSeconds.Value+" 秒检查已有译文。":"使用 "+TranslationServices.DisplayName(Provider)+"；游戏每 "+refreshSeconds.Value+" 秒检查已有译文。在线翻译时间另计，阅读历史页时暂缓刷新。";}
-        numbers.Text="已翻译  "+buffer.Translated+"    等待中  "+buffer.Count+Environment.NewLine+"已收到  "+buffer.Received+"    自动跳过  "+buffer.Filtered+(buffer.Dropped>0?Environment.NewLine+"消息较多，暂未排入 "+buffer.Dropped+" 条":"");if(lifetime!=null)lifetime.RefreshStatus();ReflowReading();
+        homeState.ForeColor=lastFailure!=null?Color.FromArgb(166,64,54):installed&&capture.Checked&&gameReady?Color.FromArgb(38,131,103):Theme.Accent;
+        homeService.Text="翻译服务  ·  "+TranslationServices.DisplayName(Provider);homeGame.Text=found?"游戏位置  ·  "+SelectedRoot:"游戏位置  ·  自动查找中，也可在服务设置中手动选择";
+        numbers.Text="已翻译  "+buffer.Translated+"    排队  "+buffer.Count+(buffer.Dropped>0?"    未排入  "+buffer.Dropped:"");if(lifetime!=null)lifetime.RefreshStatus();ReflowReading();
     }
     static void WrapLabels(Control parent) {foreach(Control control in parent.Controls) {if(control is Label||control is CheckBox) {var maximum=new Size(Math.Max(90,parent.ClientSize.Width-parent.Padding.Horizontal-control.Margin.Horizontal-8),0);if(control.MaximumSize!=maximum)control.MaximumSize=maximum;}if(control.HasChildren)WrapLabels(control);}}
     void ReflowReading() {if(reflowing||IsDisposed)return;reflowing=true;try {
-        if(homeSplit!=null&&homeSplit.Width>0) {bool stacked=homeSplit.Width<790;if(stacked!=homeStacked) {homeStacked=stacked;homeSplit.SuspendLayout();homeSplit.ColumnStyles[0].Width=stacked?100:62;homeSplit.ColumnStyles[1].Width=stacked?0:38;homeSplit.SetCellPosition(homeRight,new TableLayoutPanelCellPosition(stacked?0:1,stacked?1:0));homeLeft.Margin=stacked?Padding.Empty:new Padding(0,0,16,0);homeSplit.ResumeLayout(true);}}
         WrapLabels(this);PerformLayout();
     }finally {reflowing=false;}}
     UiPreferences ReadPreferences() {
@@ -317,7 +306,7 @@ public sealed class App : Form {
     void CancelRequest() {if(activeRequest!=null)try {activeRequest.Cancel();}catch(ObjectDisposedException) {}}
     async Task TestService() {
         if(busy||capture.Checked)return;
-        if(TranslationServices.RequiresKey(Provider)&&!DeepSeekSettings.ValidKey(key.Text.Trim())) {lastFailure="先填写 DeepSeek 密钥，或切换免费翻译。";tabs.SelectedIndex=0;UpdateHome();return;}
+        if(TranslationServices.RequiresKey(Provider)&&!DeepSeekSettings.ValidKey(key.Text.Trim())) {lastFailure="先填写 DeepSeek 密钥，或切换免费翻译。";ShowServiceSettings();UpdateHome();return;}
         SetBusy(true);
         using(var request=new System.Threading.CancellationTokenSource()) {
             activeRequest=request;
@@ -347,7 +336,7 @@ public sealed class App : Form {
         try {input=ComposeRequest.ValidateInput(origin==null?draftInput.Text:origin.Input);}catch(IOException ex) {draftState.Text=ex.Message;return;}
         if(fillGame&&(currentRoot==null||InstalledRoot==null||!capture.Checked||!String.Equals(currentRoot,SelectedRoot,StringComparison.OrdinalIgnoreCase))) {draftState.Text="请先安装并开始翻译，或选择仅翻译预览。";return;}
         if(fillGame&&!gameReady) {draftState.Text="正在等待游戏连接，请确认插件和用户插件日志已开启。";return;}
-        if(TranslationServices.RequiresKey(Provider)&&!DeepSeekSettings.ValidKey(key.Text.Trim())) {draftState.Text="请先填写 DeepSeek 密钥，或切换免费服务。";tabs.SelectedIndex=0;return;}
+        if(TranslationServices.RequiresKey(Provider)&&!DeepSeekSettings.ValidKey(key.Text.Trim())) {draftState.Text="请先填写 DeepSeek 密钥，或切换免费服务。";ShowServiceSettings();return;}
         string root=currentRoot;int epoch=captureEpoch;drafting=true;draftPreview.Clear();SetBusy(true);
         using(var request=new System.Threading.CancellationTokenSource()) {
             activeRequest=request;request.CancelAfter(120000);
@@ -465,7 +454,7 @@ public sealed class App : Form {
         draftInput.Text="大家好，队伍还有位置吗？";draftLanguage.SelectedIndex=1;QueueDraft("Hello! Is there still room in the group?","en");
         draftLanguage.SelectedIndex=0;if(CopyableDraft()!="Hello! Is there still room in the group?")throw new Exception("Preview language changed with selection.");
         ObserveDraftReceipt("CBRETURN|DRAFT_APPLIED|"+pendingDraft.Id);if(!draftState.Text.Contains("英语"))throw new Exception("English draft receipt used Russian UI text.");
-        draftLanguage.SelectedIndex=1;tabs.SelectedIndex=1;CaptureImage(Path.Combine(directory,stem+"-compose-english.png"));
+        draftLanguage.SelectedIndex=1;ShowRecovery();CaptureImage(Path.Combine(directory,stem+"-compose-english.png"),true);
         capture.Checked=false;if(!draftCopy.Enabled||CopyableDraft()!="Hello! Is there still room in the group?")throw new Exception("Copy depends on game capture.");capture.Checked=true;
         next=DateTime.UtcNow.AddSeconds(45);id=Guid.NewGuid().ToString("N");
         File.AppendAllText(log,"CBRETURN|COMPOSE|"+id+"|ru|"+publishedRevision+"|"+Bridge.HexDraft("你好，寻找队伍。")+"\n");Tick().GetAwaiter().GetResult();
@@ -489,15 +478,16 @@ public sealed class App : Form {
         try {
             Directory.CreateDirectory(Path.Combine(temporary,"bin"));Directory.CreateDirectory(Path.Combine(temporary,"data"));File.WriteAllText(Path.Combine(temporary,"bin","AOgame.exe"),"INERT UI FIXTURE");SetCandidates(new[]{temporary});Show();ReflowReading();Application.DoEvents();CaptureImage(file);
             if(capture.Checked||currentRoot!=null||Directory.Exists(Bridge.Addon(temporary)))throw new InvalidOperationException("Opening UI must not install or capture.");
-            if(!draftInput.ReadOnly||draftTranslate.Parent!=null||draftOnly.Parent!=null||draftLanguage.Parent!=null||tabs.TabPages[1].Text!="交流状态")throw new InvalidOperationException("Duplicate EXE editor remained visible or game source is editable.");
+            if(!draftInput.ReadOnly||draftTranslate.Parent!=null||draftOnly.Parent!=null||draftLanguage.Parent!=null||fontSize.Parent!=null||tabs.TabPages.Count!=3||tabs.TabPages[0].Text!="运行状态"||tabs.TabPages[1].Text!="服务设置"||tabs.TabPages[2].Text!="使用帮助"||runtimeDetails.Visible)throw new InvalidOperationException("EXE must remain a slim background helper with game-only reading/input and collapsed recovery.");
+            long preservedRevision=settingsRevision;for(int i=0;i<tabs.TabPages.Count;i++)tabs.SelectedIndex=i;tabs.SelectedIndex=0;if(settingsRevision!=preservedRevision)throw new InvalidOperationException("Navigation overwrote game-owned reading preferences.");
             if(Provider!=TranslationServices.DefaultProvider||keyArea.Visible)throw new InvalidOperationException("Free translation must be the no-key default.");
             draftLanguage.SelectedIndex=1;draftInput.Text="12345";DraftToGame(false).GetAwaiter().GetResult();
             if(currentRoot!=null||draftPreview.Text!="12345"||!draftCopy.Enabled||CopyableDraft()!="12345"||draftFill.Enabled)throw new Exception("Standalone translate/copy required a game connection.");draftLanguage.SelectedIndex=0;draftPreview.Clear();UpdateDraftControls();
-            foreach(string provider in TranslationServices.ProviderIds) {SelectProvider(provider);Application.DoEvents();if(Provider!=provider||keyArea.Visible!=TranslationServices.RequiresKey(provider)||providerHint.Text!=TranslationServices.Description(provider))throw new InvalidOperationException("Provider selection lost its description or key visibility.");}
-            SelectProvider(TranslationServices.DeepSeekProvider);start.PerformClick();if(Directory.Exists(Bridge.Addon(temporary)))throw new InvalidOperationException("DeepSeek missing key must not install or capture.");
-            next=DateTime.UtcNow.AddSeconds(46);SelectProvider(TranslationServices.DefaultProvider);if(next!=DateTime.MinValue)throw new InvalidOperationException("Changing service kept another provider cooldown.");start.PerformClick();Application.DoEvents();
+            ShowServiceSettings();foreach(string provider in TranslationServices.ProviderIds) {SelectProvider(provider);Application.DoEvents();if(Provider!=provider||keyArea.Visible!=TranslationServices.RequiresKey(provider)||providerHint.Text!=TranslationServices.Description(provider))throw new InvalidOperationException("Provider selection lost its description or key visibility.");}
+            SelectProvider(TranslationServices.DeepSeekProvider);tabs.SelectedIndex=0;start.PerformClick();if(Directory.Exists(Bridge.Addon(temporary))||tabs.SelectedIndex!=1)throw new InvalidOperationException("DeepSeek missing key must open service settings without installing or capturing.");
+            next=DateTime.UtcNow.AddSeconds(46);SelectProvider(TranslationServices.DefaultProvider);if(next!=DateTime.MinValue)throw new InvalidOperationException("Changing service kept another provider cooldown.");tabs.SelectedIndex=0;start.PerformClick();Application.DoEvents();
             if(!capture.Checked||!auto.Checked||gameReady||currentRoot!=temporary)throw new InvalidOperationException("One-click start did not install and wait for game.");
-            string directory=Path.GetDirectoryName(Path.GetFullPath(file)),stem=Path.GetFileNameWithoutExtension(file);CaptureImage(Path.Combine(directory,stem+"-installed.png"));
+            tabs.SelectedIndex=0;string directory=Path.GetDirectoryName(Path.GetFullPath(file)),stem=Path.GetFileNameWithoutExtension(file);CaptureImage(Path.Combine(directory,stem+"-installed.png"));
             string log=Path.Combine(temporary,"Personal","Logs","mods.txt");Directory.CreateDirectory(Path.GetDirectoryName(log));File.WriteAllText(log,"CBRETURN|CAPTURE_READY|oldRevision-1\n");Tick().GetAwaiter().GetResult();if(gameReady)throw new InvalidOperationException("Old game session reported ready.");
             File.AppendAllText(log,"CBRETURN|CAPTURE_READY|"+publishedRevision+"-1\n");Tick().GetAwaiter().GetResult();if(!gameReady)throw new InvalidOperationException("Current game session not detected.");
             File.AppendAllText(log,"CBRETURN|CHAT2|oldRevision-1|1|2||68656C6C6F\n");Tick().GetAwaiter().GetResult();if(buffer.Received!=0)throw new InvalidOperationException("Legacy in-memory addon entered current translation queue.");
@@ -519,7 +509,7 @@ public sealed class App : Form {
             string retryId=retryRow.id;Process(buffer.Take()).GetAwaiter().GetResult();
             if(rows.Count!=beforeFailedPublish+1||buffer.Translated!=beforeFailedTranslated+1||buffer.Count!=0||retryRow.id!=retryId||Bridge.ReadRows(temporary).FindAll(delegate(Row candidate) {return candidate.id==retryId;}).Count!=1)throw new InvalidOperationException("Publish retry duplicated a message or changed its stable id.");
             CaptureImage(Path.Combine(directory,stem+"-connected.png"));
-            tabs.SelectedIndex=1;draftInput.Text="大家好，队伍还有位置吗？";QueueDraft("Привет! В группе ещё есть место?");string draftId=pendingDraft.Id;string draftFile=Path.Combine(Bridge.Addon(temporary),"Initial.lua");
+            ShowRecovery();draftInput.Text="大家好，队伍还有位置吗？";QueueDraft("Привет! В группе ещё есть место?");string draftId=pendingDraft.Id;string draftFile=Path.Combine(Bridge.Addon(temporary),"Initial.lua");
             string draftPayload=File.ReadAllText(draftFile);if(!draftPayload.Contains("gameEncoding=936,draftRevision=\""+draftId+"\",draftGbk=\""+Bridge.HexDraft(draftPreview.Text)+"\"")||(!draftState.Text.Contains("Enter")||!draftState.Text.Contains("原生聊天栏"))||draftTranslate.Enabled||!draftCancel.Enabled)throw new InvalidOperationException("Draft payload or pending UI contract failed.");
             PublishReading();Process(new Row {original="DPS",channel=2,automatic=true,order=++buffer.OrderSequence}).GetAwaiter().GetResult();if(!File.ReadAllText(draftFile).Contains(draftId))throw new InvalidOperationException("Reading/incoming publication lost pending draft.");
             ObserveDraftReceipt("CBRETURN|DRAFT_APPLIED|"+new string('f',32));if(pendingDraft==null)throw new InvalidOperationException("Unrelated draft receipt consumed pending draft.");
@@ -535,20 +525,23 @@ public sealed class App : Form {
             bool unsupportedRejected=false;try {new GameDraft("Привет 😀");}catch(IOException) {unsupportedRejected=true;}if(!unsupportedRejected)throw new InvalidOperationException("Lossy draft encoding was accepted.");
             QueueDraft("Привет!");capture.Checked=false;if(pendingDraft!=null||File.ReadAllText(draftFile).Contains("draftGbk"))throw new InvalidOperationException("Pause retained pending draft.");capture.Checked=true;
             ComposeFixture(log,temporary,draftFile,directory,stem);
-            tabs.SelectedIndex=2;ReflowReading();Application.DoEvents();CaptureImage(Path.Combine(directory,stem+"-reading.png"));CaptureImage(Path.Combine(directory,stem+"-content.png"),true);
-            long sameChoiceRevision=settingsRevision;fonts[0].PerformClick();if(settingsRevision<=sameChoiceRevision)throw new InvalidOperationException("Same reading preset cannot resync game font.");
+            ShowServiceSettings();ReflowReading();Application.DoEvents();CaptureImage(Path.Combine(directory,stem+"-settings.png"));
             if(CanPublishAutomatic(captureEpoch,-10003)||CanPublishAutomatic(captureEpoch,-10004)||!CanPublishAutomatic(captureEpoch,-2)||!CanPublishAutomatic(captureEpoch,98765))throw new InvalidOperationException("Player chat scope leaked NPC or blocked a dynamic player channel.");
             var oldPreferences=new JavaScriptSerializer().Deserialize<UiPreferences>("{\"NpcOnly\":true,\"ReadingFontSize\":22,\"Provider\":\"google\"}");if(oldPreferences.ReadingFontSize!=22||oldPreferences.Provider!="google")throw new InvalidOperationException("Legacy NPC preference prevented migration of other choices.");
-            tabs.SelectedIndex=3;ReflowReading();Application.DoEvents();CaptureImage(Path.Combine(directory,stem+"-help.png"));CaptureImage(Path.Combine(directory,stem+"-help-api.png"),true);
-            float appFont=Font.Size;Size appSize=Size;long beforeSettings=settingsRevision;fontSize.Value=26;refreshSeconds.Value=5;tabs.SelectedIndex=2;ReflowReading();Application.DoEvents();CaptureImage(Path.Combine(directory,stem+"-large.png"));
+            runtimeDetails.Visible=false;detailsToggle.Text="展开故障排查";tabs.SelectedIndex=2;ReflowReading();Application.DoEvents();CaptureImage(Path.Combine(directory,stem+"-help.png"));
+            float appFont=Font.Size;Size appSize=Size;long beforeSettings=settingsRevision;refreshSeconds.Value=5;
+            if(settingsRevision!=beforeSettings||fontSize.Value!=22)throw new InvalidOperationException("Connection interval changed the game-owned font revision.");fontSize.Value=26;ShowServiceSettings();ReflowReading();Application.DoEvents();
             string readingData=File.ReadAllText(Path.Combine(Bridge.Addon(temporary),"Initial.lua"));if(Font.Size!=appFont||Size!=appSize||settingsRevision<=beforeSettings||!readingData.Contains("fontSize=26")||!readingData.Contains("refreshSeconds=5"))throw new InvalidOperationException("Reading settings changed EXE or did not reach game.");
             tabs.SelectedIndex=0;Application.DoEvents();int oldEpoch=captureEpoch;activeRequest=new System.Threading.CancellationTokenSource();SetBusy(true);if(!start.Enabled)throw new InvalidOperationException("Pause inaccessible during request.");start.PerformClick();if(capture.Checked||!File.ReadAllText(Path.Combine(Bridge.Addon(temporary),"Initial.lua")).Contains("capture=false,auto=true"))throw new InvalidOperationException("Pause lost reconnect polling.");if(!activeRequest.IsCancellationRequested)throw new InvalidOperationException("Pause did not cancel remaining translation segments.");activeRequest.Dispose();activeRequest=null;
             ProcessFailure(new Row {automatic=true,channel=-2},oldEpoch,temporary,new Exception("STALE FAILURE FIXTURE"));if(lastFailure!=null)throw new InvalidOperationException("Stale failure replaced pause status.");capture.Checked=true;if(CanPublishAutomatic(oldEpoch,-2))throw new InvalidOperationException("Pre-pause request may publish.");
             File.AppendAllText(log,"CBRETURN|HEARTBEAT|"+loadedRevision+"|1\n");Tick().GetAwaiter().GetResult();if(gameReady)throw new InvalidOperationException("Previous epoch restored readiness.");
             ProcessFailure(new Row {automatic=true,channel=-2},captureEpoch,temporary,new DeepSeekException(401,"FIXTURE KEY ERROR"));SetBusy(false);if(capture.Checked||!key.Enabled||lastFailure!="FIXTURE KEY ERROR")throw new InvalidOperationException("Credential failure did not pause and unlock key.");
             capture.Checked=true;ProcessFailure(new Row {automatic=true,channel=-2},captureEpoch,temporary,new DeepSeekException(429,"FIXTURE RATE LIMIT"));if((next-DateTime.UtcNow).TotalSeconds<25)throw new InvalidOperationException("Rate limit not backed off.");buffer.ClearQueue();capture.Checked=false;SetBusy(false);
-            foreach(string provider in TranslationServices.ProviderIds) {SelectProvider(provider);Application.DoEvents();tabs.SelectedIndex=0;CaptureImage(Path.Combine(directory,stem+"-"+provider+".png"));}SelectProvider(TranslationServices.DefaultProvider);
-            Size fullSize=Size;Size=new Size(940,710);ReflowReading();Application.DoEvents();CaptureImage(Path.Combine(directory,stem+"-compact.png"));if(!homeStacked)throw new InvalidOperationException("Narrow home did not stack its columns.");Size=fullSize;ReflowReading();Application.DoEvents();
+            foreach(string provider in TranslationServices.ProviderIds) {SelectProvider(provider);Application.DoEvents();ShowServiceSettings();CaptureImage(Path.Combine(directory,stem+"-"+provider+".png"));}SelectProvider(TranslationServices.DefaultProvider);
+            Size fullSize=Size;Size=new Size(640,560);tabs.SelectedIndex=0;ReflowReading();Application.DoEvents();CaptureImage(Path.Combine(directory,stem+"-compact.png"));
+            Rectangle viewport=tabs.RectangleToScreen(tabs.ClientRectangle),startRect=start.RectangleToScreen(start.ClientRectangle),backgroundRect=background.RectangleToScreen(background.ClientRectangle),stateRect=homeState.RectangleToScreen(homeState.ClientRectangle);
+            if(!viewport.Contains(startRect)||!viewport.Contains(backgroundRect)||!viewport.Contains(stateRect)||startRect.IntersectsWith(backgroundRect))throw new InvalidOperationException("Compact home hid or overlapped connection status or primary actions.");
+            Size=fullSize;tabs.SelectedIndex=2;ReflowReading();Application.DoEvents();
             using(var dialog=new CloseChoiceDialog(true)) {dialog.Show(this);Application.DoEvents();using(var bitmap=new Bitmap(dialog.Width,dialog.Height)) {dialog.DrawToBitmap(bitmap,new Rectangle(Point.Empty,bitmap.Size));bitmap.Save(Path.Combine(directory,stem+"-close.png"),System.Drawing.Imaging.ImageFormat.Png);}dialog.Close();}
             using(var reopened=new App(null,false,true)) {reopened.SetCandidates(new[]{temporary});if(!reopened.uninstall.Enabled||reopened.currentRoot!=null||reopened.capture.Checked)throw new InvalidOperationException("Uninstall requires key or translation startup.");}
             string alternate=Path.Combine(temporary,"second-game");Directory.CreateDirectory(Path.Combine(alternate,"bin"));Directory.CreateDirectory(Path.Combine(alternate,"data"));File.WriteAllText(Path.Combine(alternate,"bin","AOgame.exe"),"INERT UI FIXTURE");
