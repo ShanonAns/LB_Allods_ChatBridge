@@ -13,7 +13,7 @@ import zlib
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-VERSION = '1.0.2'
+VERSION = '1.0.3'
 PACKAGE = ROOT / ('build/LB_Allods_ChatBridge-v' + VERSION)
 ADDON = HERE / 'Addon'
 SHARE = ROOT / ('build/LB_Allods_ChatBridge-v' + VERSION + '.zip')
