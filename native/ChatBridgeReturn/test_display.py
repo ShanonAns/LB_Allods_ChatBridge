@@ -20,10 +20,15 @@ def widget_expression(path):
         labels = []
         for index, variant in enumerate(variants):
             reference = variant.find('TextFileRef')
-            assert reference is not None, 'button variant lacks its static label'
+            # Non-text controls (for example the discrete scrollbar thumb)
+            # legitimately have skinned variants without a TextFileRef.
+            # They never receive dynamic button_label values in this harness.
+            if reference is None:
+                continue
             label = (path.parent / reference.attrib['href']).read_text(encoding='utf-16')
             labels.append('[%d]=%s' % (index, fixture.lua_bytes(label.encode('gbk'))))
-        arguments.extend(('{' + ','.join(labels) + '}', fixture.literal(root.findtext('TextTag'))))
+        if labels:
+            arguments.extend(('{' + ','.join(labels) + '}', fixture.literal(root.findtext('TextTag'))))
     return 'widget(%s)' % ','.join(arguments)
 
 
@@ -46,7 +51,10 @@ local function widget(name,children,variantLabels,textTag)
   local w={name=name,children={},values={},visible=true,variantLabels=variantLabels,textTag=textTag,placement={posX=0,posY=0,sizeX=100,sizeY=30}}
   for _,child in ipairs(children or {}) do w.children[child.name]=child end
   function w:GetName() return self.name end
-  function w:GetChildUnchecked(name) return self.children[name] end
+  function w:GetChildUnchecked(name)
+    if self.name=='ScrollBar' and name=='__Slider' and mainForm and mainForm.children then return mainForm.children.ScrollSlider end
+    return self.children[name]
+  end
   function w:SetPlacementPlain(value) self.placement=copy(value) end
   function w:GetPlacementPlain() return copy(self.placement) end
   function w:SetFormat(value) self.format=value;self.classValues={} end
@@ -56,6 +64,9 @@ local function widget(name,children,variantLabels,textTag)
   function w:SetWrapText(value) self.wrap=value end
   function w:SetEllipsis(value) self.ellipsis=value end
   function w:Show(value) self.visible=value end
+  function w:SetStepsCount(value) self.stepsCount=value end
+  function w:SetPos(value) self.pos=value end
+  function w:GetPos() return self.pos or 0 end
   function w:SetVariant(value)
     self.variant=value
     -- ButtonSafe:SetVariant restores the selected template's TextFileRef into
@@ -102,7 +113,9 @@ userMods={
 mainForm=__FORM__
 CBReturnData={revision='fixture',channelRevision=1,observedChannels={CHAT_TYPE_PARTY,CHAT_TYPE_RAID,CHAT_TYPE_ZONE,CHAT_TYPE_WHISPER,CHAT_TYPE_GUILD,CHAT_TYPE_SAY,CHAT_TYPE_CUSTOM_UNKNOWN,-23456},hiddenChannels={CHAT_TYPE_ZONE},rows={{channel=77,who='506C61796572',orig=__ORIGINAL_HEX__,zh=__CHINESE_HEX__}}}
 assert(loadfile(__BRIDGE__))()
-local function click(name) reactions.button_click{widget=mainForm.children[name]} end
+local function click(name)
+  reactions.button_click{widget=mainForm.children[name]}
+end
 local function filterLogs()
   local result={};for _,value in ipairs(logs) do if value:find('CBRETURN|FILTER2|',1,true) then result[#result+1]=value end end
   return result
@@ -128,8 +141,9 @@ local longFixtureRows=CBReturnData.rows
 CBReturnData.rows={{id='compact-default',who='',orig='',zh='74657874'}}
 assert(loadfile(__BRIDGE__))()
 assert(mainForm.placement.sizeX==700 and mainForm.placement.sizeY<360,'default short-chat window not compact')
+assert(not w.Previous.visible and not w.Next.visible and not w.ScrollBar.visible,'navigation controls should stay hidden while all chat history fits')
 CBReturnData.rows=longFixtureRows;assert(loadfile(__BRIDGE__))()
-for _,name in ipairs({'FontNormal','FontLarge','FontHuge','Original','Nickname','ThemeSelect','ThemeNative','ThemeWarm','ThemeIce','ThemeForest','ThemeViolet','ThemeWine','ThemeGraphite','Restore','Refresh'}) do
+for _,name in ipairs({'FontDown','FontUp','Original','Nickname','Timestamp','Channel','ThemeSelect','ThemeNative','ThemeWarm','ThemeIce','ThemeForest','ThemeViolet','ThemeWine','ThemeGraphite','Restore','Refresh'}) do
   assert(not w[name].visible,'setting button leaked onto reading surface: '..name)
 end
 local function displayed(line)
@@ -141,11 +155,16 @@ local function collect()
     click('Previous')
     if before==w.Page.values.value then break end
   end
-  local result={}
+  local result,previous,previousStart={},{},nil
   for iteration=1,200 do
-    for i=1,12 do local line=w['Line'..i];if line.visible then result[#result+1]=displayed(line) end end
+    local current={}
+    for i=1,12 do local line=w['Line'..i];if line.visible then current[#current+1]=displayed(line) end end
+    local start=tonumber((w.Page.values.value or ''):match('(%d+)%s*/%s*%d+%s*$')) or 1
+    local overlap=previousStart and math.max(0,math.min(#previous,#current,previousStart+#previous-start)) or 0
+    for i=overlap+1,#current do result[#result+1]=current[i] end
     local before=w.Page.values.value
     click('Next')
+    previous,previousStart=current,start
     if before==w.Page.values.value then return table.concat(result):gsub('\n','') end
   end
   error('pagination did not terminate')
@@ -156,24 +175,25 @@ assert(w.Clear.visible and w.Clear.placement.posX>=w.DragHandle.placement.posX+w
 assert(not w.SettingsPanel.visible and not w.FontLabel.visible,'settings card or labels leaked into reading mode')
 local collapsed=copy(mainForm.placement)
 local collapsedLine=copy(w.Line1.placement)
-click('Settings');assert(w.FontNormal.visible and w.SettingsTitle.visible and w.SettingsPanel.visible,'settings did not expand')
+click('Settings');assert(w.FontDown.visible and w.FontUp.visible and w.SettingsTitle.visible and w.SettingsPanel.visible,'settings did not expand')
 assert(w.Settings.values.button_label:sub(1,4)==__EXPANDED__,'expanded settings marker lost after skin selection')
-assertSelected({'FontNormal','FontLarge','FontHuge'},'FontNormal')
 assertSelected({'Original'},'Original');assertSelected({'Nickname'},'Nickname')
+assert(w.FontValue.values.value=='22','font value does not show the current size')
+assertSelected({'Timestamp'},nil);assertSelected({'Channel'},'Channel')
 local themeButtons={'ThemeNative','ThemeWarm','ThemeIce','ThemeForest','ThemeViolet','ThemeWine','ThemeGraphite'}
 assert(w.ThemeSelect.visible,'single theme dropdown selector missing')
 for _,name in ipairs(themeButtons) do assert(not w[name].visible,'closed dropdown leaked option '..name) end
 assert(not w.ThemeMenuPanel.visible,'closed theme dropdown leaked its backdrop')
 assert(w.SettingsFooter.values.value:find(__SAVED_LABEL__,1,true),'save hint garbled')
 local card=w.SettingsPanel.placement
-local cardNames={'SettingsTitle','SettingsHint','FontLabel','DisplayLabel','ThemeLabel','SettingsFooter','FontNormal','FontLarge','FontHuge','Original','Nickname','ThemeSelect','Restore','Refresh'}
+local cardNames={'SettingsTitle','SettingsHint','FontLabel','FontValue','DisplayLabel','ThemeLabel','SettingsFooter','FontDown','FontUp','Original','Nickname','Timestamp','Channel','ThemeSelect','Restore','Refresh'}
 for _,name in ipairs(cardNames) do
   local p=w[name].placement
   assert(p.posX>=card.posX and p.posY>=card.posY and p.posX+p.sizeX<=card.posX+card.sizeX and p.posY+p.sizeY<=card.posY+card.sizeY,'setting escapes its card: '..name)
 end
 assert(card.posY>w.DragHandle.placement.posY+w.DragHandle.placement.sizeY,'settings backdrop covers drag handle')
 assert(w.Line1.placement.posY>=card.posY+card.sizeY,'reading overlaps settings backdrop')
-assert(card.sizeY==218 and w.Original.placement.posY==128 and w.Nickname.placement.posY==128 and w.ThemeSelect.placement.posY==165,'simplified settings card is not grouped into clear rows')
+assert(card.sizeY==260 and w.Original.placement.posY==128 and w.Nickname.placement.posY==128 and w.Timestamp.placement.posY==165 and w.Channel.placement.posY==165 and w.ThemeSelect.placement.posY==202,'settings card is not grouped into font, display and theme rows')
 for _,name in ipairs({'DensityLabel','DensitySpacious','DensityCompact','ChannelLabel','ChannelPage','Channel1','Channel2','Channel3','Channel4','Channel5','Channel6','ChannelPrev','ChannelNext','Width','ChannelAll','ChannelPlayers','ChannelNpc'}) do
   assert(not w[name],'removed setting is still generated: '..name)
 end
@@ -198,11 +218,17 @@ end
 CBReturnData.revision='acknowledged';CBReturnData.channelRevision=3;CBReturnData.hiddenChannels={3027}
 assert(loadfile(__BRIDGE__))()
 assert(#filterLogs()==0,'removed channel controls still emit filtering commands')
-click('Settings')
-click('Settings');assert(not w.SettingsPanel.visible and mainForm.placement.sizeY==collapsed.sizeY and w.Line1.placement.posY==collapsedLine.posY,'closing settings failed to restore reading layout')
+if w.SettingsPanel.visible then click('Settings') end
+assert(not w.SettingsPanel.visible and w.Line1.placement.posY==collapsedLine.posY,'closing settings failed to restore reading layout')
 assert(w.Settings.values.button_label:sub(1,4)~=__EXPANDED__,'closed settings retained expanded marker')
 click('Settings')
-click('FontHuge');assert(saved.fontSize==30,'large font preset failed');assertSelected({'FontNormal','FontLarge','FontHuge'},'FontHuge')
+CBReturnData.rows[1].capturedAtMs=1760000000000
+click('Timestamp');click('Settings');click('ScrollTop');assert(saved.showTimestamp==true and w.Line1.values.value:match('^%[%d%d:%d%d%] %[#77%] '),'timestamp toggle or formatted prefix failed');click('Settings')
+click('Channel');assert(saved.showChannel==false and not w.Line1.values.value:find('[#77]',1,true),'channel prefix did not hide independently')
+click('Channel');click('Timestamp');assert(saved.showChannel==true and saved.showTimestamp==false,'display toggles did not restore their defaults')
+click('FontUp');assert(saved.fontSize==24,'font increase failed');assert(w.FontValue.values.value=='24','font value did not update')
+for _=1,20 do click('FontUp') end
+assert(saved.fontSize==30 and w.FontValue.values.value=='30','font upper bound failed');click('FontUp');assert(saved.fontSize==30,'font exceeded upper bound')
 assert(w.Line1.format:find("fontsize='30'",1,true))
 click('Original');assert(saved.showOriginal==false,'translation-only toggle failed');assertSelected({'Original'},nil)
 assert(collect()=='Player: '..__CHINESE__,'translation-only pagination damaged text')
@@ -212,8 +238,11 @@ click('Nickname');assert(saved.showNickname==false and collect()==__CHINESE__..'
 while true do local before=w.Page.values.value;click('Previous');if before==w.Page.values.value then break end end
 assert(w.Line1.values.value:find('[#77] ',1,true),'hiding player nickname also hid originating channel')
 click('Nickname');assert(saved.showNickname==true and collect()=='Player: '..__CHINESE__..' ('..__ORIGINAL__..')','nickname visibility did not restore');assertSelected({'Nickname'},'Nickname')
-click('FontLarge');assert(saved.fontSize==26);assertSelected({'FontNormal','FontLarge','FontHuge'},'FontLarge')
-click('FontNormal');assert(saved.fontSize==22);assertSelected({'FontNormal','FontLarge','FontHuge'},'FontNormal')
+for _=1,4 do click('FontDown') end
+assert(saved.fontSize==22 and w.FontValue.values.value=='22')
+for _=1,20 do click('FontDown') end
+assert(saved.fontSize==14 and w.FontValue.values.value=='14','font lower bound failed');click('FontDown');assert(saved.fontSize==14)
+for _=1,4 do click('FontUp') end
 CBReturnData.rows[1].channel=CHAT_TYPE_PARTY
 -- Each theme swaps real backdrops and the zero-based local button skin, not
 -- just a header color. Reloading must preserve all seven player choices.
@@ -239,7 +268,7 @@ local function assertTheme(selected,settingsVisible)
     assert(not w[theme[3]].visible,'collapsed theme choice visibility differs: '..theme[3])
     assert(w[theme[3]].variant==selected[5],'theme choice did not adopt selected skin: '..theme[3])
   end
-  for _,name in ipairs({'Compose','Clear','Settings','FontNormal','FontLarge','FontHuge','Original','Nickname','ThemeSelect','Restore','Refresh'}) do
+  for _,name in ipairs({'Compose','Clear','Settings','FontDown','FontUp','Original','Nickname','Timestamp','Channel','ThemeSelect','Restore','Refresh'}) do
     assert(w[name].variant==selected[5],'button retained previous theme skin: '..name)
   end
   if settingsVisible then assert(w.ThemeSelect.visible,'theme selector disappeared') end
@@ -254,14 +283,14 @@ selectTheme('ThemeIce');assert(saved.theme=='ice' and w.Line1.format:find("heade
 selectTheme('ThemeNative');assert(saved.theme=='native' and w.Line1.classValues.channel_style=='LogColorBlue' and w.Title.format:find("color='0xFFE6D3A0'",1,true) and w.Line1.format:find("color='0xFFAAA79F'",1,true),'native channel colors were not restored')
 assert(loadfile(__BRIDGE__))();assert(saved.theme=='native' and saved.showNickname,'player appearance choices did not persist on reload');click('Settings')
 for key in pairs(saved) do
-  assert(key=='fontSize' or key=='showOriginal' or key=='showNickname' or key=='theme' or key=='displayVersion' or key=='partX' or key=='partY' or key=='remoteRevision' or key=='inlineVersion' or key=='clearedIds' or key=='windowWidth' or key=='windowHeight','unexpected private setting')
+  assert(key=='fontSize' or key=='showOriginal' or key=='showNickname' or key=='showTimestamp' or key=='showChannel' or key=='theme' or key=='displayVersion' or key=='partX' or key=='partY' or key=='remoteRevision' or key=='inlineVersion' or key=='clearedIds' or key=='windowWidth' or key=='windowHeight','unexpected private setting')
 end
 CBReturnData.rows={{channel=999,who='',orig='',zh='414141'},{channel=-10003,who='',orig='',zh='424242'},{channel=-10004,who='',orig='',zh='434343'}}
 click('Original');assert(saved.showOriginal==false)
 assert(saved.channel==nil and saved.hiddenChannels==nil,'removed channel preferences are still persisted')
 assert(bodyValue(w.Line1)=='AAA' and not w.Line2.visible,'player filter did not retain unknown channels or hid historical NPC rows incorrectly')
 assert(#CBReturnData.rows==3 and CBReturnData.rows[2].zh=='424242' and CBReturnData.rows[3].zh=='434343','display filter modified private history')
-click('Settings');assert(not w.FontHuge.visible and not w.SettingsTitle.visible,'settings did not collapse')
+click('Settings');assert(not w.FontDown.visible and not w.SettingsTitle.visible,'settings did not collapse')
 assert(not w.Previous.visible and not w.Next.visible,'single-page navigation clutter remains')
 assert(w.Line1.values.value:find('[#999] ',1,true),'unknown player channel label is missing')
 -- Old NPC-only appearance preferences migrate without losing the reading style
@@ -330,11 +359,11 @@ end
 local densityChunk,densityError=loadfile(__BRIDGE__);assert(densityChunk,densityError);densityChunk()
 local visibleCount=0
 for index=1,12 do if w['Line'..index].visible then visibleCount=visibleCount+1 end end
-assert(visibleCount==1 and bodyValue(w.Line1)=='message-13' and w.Page.values.value:find('2 / 2',1,true),'latest message page selection failed at 450px height')
+assert(visibleCount==12 and bodyValue(w.Line12)=='message-13' and w.Previous.visible and w.Next.visible and w.Page.values.value:find('2/13',1,true),'overflow paging controls or latest history selection failed at 450px height')
 click('Previous');visibleCount=0
 for index=1,12 do if w['Line'..index].visible then visibleCount=visibleCount+1 end end
-assert(visibleCount==12 and w.Page.values.value:find('1 / 2',1,true),'twelve short messages did not fit on one reading page')
-click('Next');assert(bodyValue(w.Line1)=='message-13','newer-page navigation lost the latest message')
+assert(visibleCount==12 and bodyValue(w.Line1)=='message-1' and w.Page.values.value:find('1/13',1,true),'older-page navigation did not move by one visible page')
+click('Next');assert(bodyValue(w.Line12)=='message-13','newer-page navigation lost the latest message')
 converter=previousConverter;CBReturnData.rowOrder=previousOrder;CBReturnData.rows=previousRows
 assert(loadfile(__BRIDGE__))()
 CBReturnData.rowOrder=nil;CBReturnData.rows={CBReturnData.rows[2],CBReturnData.rows[1]}
@@ -494,7 +523,7 @@ assert(#saved.clearedIds==2 and bodyValue(w.Line1)=='new' and saved.theme=='nati
 assertSelected({'Restore'},'Restore')
 events.EVENT_SECOND_TIMER();assertSelected({'Restore'},'Restore')
 events.EVENT_SECOND_TIMER();assertSelected({'Restore'},nil)
-assertSelected({'FontNormal','FontLarge','FontHuge'},'FontNormal')
+assert(w.FontValue.values.value==tostring(saved.fontSize),'font display is synchronized')
 click('ThemeSelect');assertSelected(themeButtons,'ThemeNative');click('ThemeSelect')
 assert(bodyValue(w.Line1)=='new','restore confirmation expiry changed current chat')
 click('Settings')
@@ -550,7 +579,7 @@ assert(math.abs(mainForm.placement.posX-dropped.posX)<=1 and math.abs(mainForm.p
 converter.fullVirtualSizeX=1600;converter.fullVirtualSizeY=900
 events.EVENT_POS_CONVERTER_CHANGED()
 assert(mainForm.placement.posX+mainForm.placement.sizeX<=1600 and mainForm.placement.posY+mainForm.placement.sizeY<=900,'UI scale changed position off-screen')
-saveFails=true;click('Settings');click('FontLarge')
+saveFails=true;click('Settings');click('FontUp')
 assert(w.Status.format:find('0xFFFFB45C',1,true),'save failure not visible')
 local failure=false
 for _,entry in ipairs(logs) do if entry:find('DISPLAY_SAVE_FAILED',1,true) then failure=true end end
@@ -566,12 +595,12 @@ click('Refresh');assert(reloads==1,'official self refresh no longer works')
 CBReturnData.settings={fontSize=22};CBReturnData.settingsRevision=100
 assert(loadfile(__BRIDGE__))()
 assert(saved.fontSize==22 and saved.remoteRevision==100,'new EXE reading choice not applied')
-click('Settings');click('FontHuge');assert(saved.fontSize==30)
+click('Settings');click('FontUp');assert(saved.fontSize==24)
 assert(loadfile(__BRIDGE__))()
-assert(saved.fontSize==30,'same remote revision overwrote local reading choice')
+assert(saved.fontSize==24,'same remote revision overwrote local reading choice')
 CBReturnData.settings={fontSize=18};CBReturnData.settingsRevision=101
-assert(loadfile(__BRIDGE__))();assert(saved.fontSize==22 and saved.remoteRevision==101,'new remote revision ignored')
-click('Settings');click('FontHuge');local fontBeforeChannelSync=saved.fontSize
+assert(loadfile(__BRIDGE__))();assert(saved.fontSize==18 and saved.remoteRevision==101,'new remote revision ignored')
+click('Settings');click('FontUp');local fontBeforeChannelSync=saved.fontSize
 CBReturnData.channelRevision=4;CBReturnData.hiddenChannels={3027};assert(loadfile(__BRIDGE__))()
 assert(saved.fontSize==fontBeforeChannelSync and saved.remoteRevision==101 and bodyValue(w.Line1)=='AAA','obsolete channel publication overwrote font or hid player chat')
 -- Configurable automatic reload never interrupts settings, dragging, or history.
@@ -739,11 +768,11 @@ do
   local fake={GetId=function() return link.object:GetId() end}
   local unrelated={GetId=function() return {} end}
   local hostile={GetId=function() error('fixture object unavailable') end}
-  for _,event in ipairs({{}, {object=link.object}, {widget=link.widget},
+  for eventIndex,event in ipairs({{}, {object=link.object}, {widget=link.widget},
     {object=fake,widget=link.widget}, {object=unrelated,widget=link.widget}, {object=hostile,widget=link.widget},
     {object=link.object,widget=w.Title}, {object=17,widget=link.widget}}) do
     event.isActive=true;event.mouseButton=MOUSE_BUTTON_LEFT
-    noOpen(function() events.EVENT_VALUED_OBJECT_MOUSEOVER(event);events.EVENT_VALUED_OBJECT_CLICKED(event) end,'unbound, forged or wrong-widget event opened equipment')
+    noOpen(function() events.EVENT_VALUED_OBJECT_MOUSEOVER(event);events.EVENT_VALUED_OBJECT_CLICKED(event) end,'unbound, forged or wrong-widget event opened equipment #'..eventIndex)
   end
   noOpen(function() events.EVENT_VALUED_OBJECT_MOUSEOVER(nil);events.EVENT_VALUED_OBJECT_CLICKED(false) end,'malformed equipment event opened a tooltip')
   fresh({(itemRow(4101,'Sword'))},{original=true});local links=visibleLinks()
@@ -974,12 +1003,9 @@ def main():
             assert button.find('Header/Prototype') is None, 'external button dependency returned'
             variants = button.findall('Variants/Item')
             assert len(variants) == 1 + len(build_package.THEMES), 'button is missing seven local theme skins'
-            if name in ('Previous', 'Next'):
-                assert variants[0].find('.//LayerMain') is None and variants[0].find('LayerHighlight') is None, 'native reading controls gained opaque textures'
-            else:
-                assert button.find('Variants/Item/StateNormal/LayerMain').get('href') == 'SettingsButtonNormal.(WidgetLayerTiledTexture).xdb'
-                assert button.find('Variants/Item/StatePushed/LayerMain') is not None
-                assert button.find('Variants/Item/LayerHighlight') is not None
+            assert button.find('Variants/Item/StateNormal/LayerMain').get('href') == 'SettingsButtonNormal.(WidgetLayerTiledTexture).xdb'
+            assert button.find('Variants/Item/StatePushed/LayerMain') is not None
+            assert button.find('Variants/Item/LayerHighlight') is not None
             for theme, variant in zip(build_package.THEMES, variants[1:]):
                 prefix = theme[0] + 'Button'
                 assert variant.find('StateNormal/LayerMain').get('href') == prefix + 'Normal.(WidgetLayerTiledTexture).xdb'

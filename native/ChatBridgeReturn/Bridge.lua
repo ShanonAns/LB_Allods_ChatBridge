@@ -27,7 +27,7 @@ end
 local function log(s) pcall(function() common.LogInfo("common","CBRETURN|"..s) end) end
 local function child(name) return mainForm:GetChildUnchecked(name,false) end
 local CONFIG_SECTION="LB_Allods_ChatBridgeDisplay"
-local settings={fontSize=22,showOriginal=true,showNickname=true,theme="native",displayVersion=3,inlineVersion=1,clearedIds={},partX=0.02,partY=0.12,remoteRevision=0,highlightRevision=0,highlightEnabled=false,highlightKeywords={},highlightColor="gold"}
+local settings={fontSize=22,showOriginal=true,showNickname=true,showTimestamp=false,showChannel=true,theme="native",displayVersion=3,inlineVersion=1,clearedIds={},partX=0.02,partY=0.12,remoteRevision=0,highlightRevision=0,highlightEnabled=false,highlightKeywords={},highlightColor="gold"}
 local function asciiFold(value)
   return (value:gsub("[A-Z]",function(letter) return string.char(letter:byte()+32) end))
 end
@@ -87,13 +87,15 @@ local function number(value,fallback,low,high)
 end
 local function fontPreset(value,fallback)
   local font=number(value,fallback or 22,14,30)
-  return font>=28 and 30 or font>=24 and 26 or 22
+  return math.max(14,math.min(30,math.floor(font/2+0.5)*2))
 end
 local function loadSettings(source)
   if type(source)~="table" then return end
   settings.fontSize=fontPreset(source.fontSize,settings.fontSize)
   if source.inlineVersion==1 and type(source.showOriginal)=="boolean" then settings.showOriginal=source.showOriginal end
   if type(source.showNickname)=="boolean" then settings.showNickname=source.showNickname end
+  if type(source.showTimestamp)=="boolean" then settings.showTimestamp=source.showTimestamp end
+  if type(source.showChannel)=="boolean" then settings.showChannel=source.showChannel end
   if type(source.theme)=="string" and themeUi[source.theme] then settings.theme=source.theme end
   if type(source.clearedIds)=="table" then
     local seen={}
@@ -342,7 +344,7 @@ end
 local settingsMigrated=false
 local readOk,saved=pcall(userMods.GetGlobalConfigSection,CONFIG_SECTION)
 if readOk and type(saved)=="table" then
-  loadSettings(saved);settingsMigrated=saved.displayVersion~=3 or saved.inlineVersion~=1 or saved.showNickname==nil or saved.theme==nil
+  loadSettings(saved);settingsMigrated=saved.displayVersion~=3 or saved.inlineVersion~=1 or saved.showNickname==nil or saved.showTimestamp==nil or saved.showChannel==nil or saved.theme==nil
   -- Retire the old density/width/channel toggles, retaining a resized frame.
   if saved.density~=nil or saved.wide~=nil or saved.hiddenChannels~=nil or saved.pendingChannels~=nil then settingsMigrated=true end
 else
@@ -374,7 +376,7 @@ local function saveSettings()
   -- The game's display section is an allowlisted UI preference store.
   -- Highlight terms are published by the helper and must never leak here.
   local clean={
-    fontSize=settings.fontSize,showOriginal=settings.showOriginal,showNickname=settings.showNickname,
+    fontSize=settings.fontSize,showOriginal=settings.showOriginal,showNickname=settings.showNickname,showTimestamp=settings.showTimestamp,showChannel=settings.showChannel,
     theme=settings.theme,displayVersion=settings.displayVersion,partX=settings.partX,partY=settings.partY,
     remoteRevision=settings.remoteRevision,inlineVersion=settings.inlineVersion,
     clearedIds=settings.clearedIds,windowWidth=settings.windowWidth,windowHeight=settings.windowHeight,
@@ -392,6 +394,7 @@ local function rowId(row,index)
   return "legacy-"..revision.."-"..tostring(index)
 end
 local page,totalPages,settingsOpen,themeMenuOpen=nil,1,false,false
+local render,safeInteger
 local ticks,refreshElapsed=0,0
 local actionFeedback,actionFeedbackUntil=nil,0
 local refreshSeconds=math.floor(number(data.refreshSeconds,3,2,60))
@@ -400,6 +403,43 @@ local resizeAvailable=true
 local layoutScale=1
 local readingHeight=nil
 local pageRows=6
+local scrollOffset=0 -- 0 is the newest/bottom position; larger values are older.
+local maxScrollOffset=0
+local renderedPageRows=1
+local pageStart=nil -- explicit page-navigation start; wheel/slider use continuous scrolling.
+local scrollSlider=nil
+local hasInteractivePieces=false
+local function formatTimestamp(value)
+  value=tonumber(value)
+  if not safeInteger(value,0) or value==0 or type(os)~="table" or type(os.date)~="function" then return "" end
+  local ok,text=pcall(os.date,"%H:%M",math.floor(value/1000))
+  return ok and type(text)=="string" and text or ""
+end
+local function syncScrollBar()
+  local bar=child("ScrollBar")
+  if not bar then scrollSlider=nil;return end
+  local ok,slider=pcall(function() return bar:GetChildUnchecked("__Slider",false) end)
+  scrollSlider=ok and slider or nil
+  if scrollSlider then
+    local position=math.max(0,maxScrollOffset-scrollOffset)
+    pcall(scrollSlider.SetStepsCount,scrollSlider,math.max(0,maxScrollOffset))
+    pcall(scrollSlider.SetPos,scrollSlider,position)
+  end
+end
+local function scrollToOffset(value)
+  scrollOffset=math.max(0,math.min(maxScrollOffset,math.floor(tonumber(value) or 0)))
+  page=nil;pageStart=nil
+  render()
+end
+local function scrollWheel(delta)
+  if maxScrollOffset<=0 or settingsOpen or compose.open then return end
+  scrollToOffset(scrollOffset+delta)
+end
+local function scrollChanged(params)
+  if not scrollSlider or type(params)~="table" or params.widget~=scrollSlider then return end
+  local ok,pos=pcall(scrollSlider.GetPos,scrollSlider)
+  if ok and type(pos)=="number" then scrollOffset=maxScrollOffset-math.floor(pos);page=nil;render() end
+end
 local function screen()
   local ok,value=pcall(common.GetPosConverterParams)
   if ok and type(value)=="table" and tonumber(value.fullVirtualSizeX) and tonumber(value.fullVirtualSizeY)
@@ -450,10 +490,12 @@ local objectClose=bytes("A1BF")
 -- Links contain captured item identities, never persisted userdata or names.
 local MAX_SAFE_INTEGER=9007199254740991
 local itemBindings={}
+local itemBindingList={}
+local itemBindingSerial=0
 local itemEventsAvailable=false
 local tooltipBinding=nil
 local tooltipUntil=0
-local function safeInteger(value,minimum)
+safeInteger=function(value,minimum)
   return type(value)=="number" and value==value and value>=minimum
     and value<=MAX_SAFE_INTEGER and value%1==0
 end
@@ -475,8 +517,9 @@ local function nativeItem(link)
     or type(VAL_OBJ_TYPE_ITEM)~="number" then return false end
   local worldOk,world=pcall(mission.GetWorldTimeMs)
   local playOk,play=pcall(mission.GetPlayTimeMs)
-  -- The clock pair survives managed-addon reloads. A new login or a clock
-  -- discontinuity invalidates stale instance IDs conservatively.
+  -- Permit an item to be opened long after capture, but keep the captured
+  -- session pair as an identity guard. Both clocks must move forward and the
+  -- world/play-time offset must stay within the small runtime tolerance.
   if not worldOk or not playOk or not safeInteger(world,0) or not safeInteger(play,0)
     or world<play or world<link.world or play<link.play
     or math.abs((world-play)-(link.world-link.play))>2000 then return false end
@@ -495,25 +538,38 @@ local function hideItemTooltip()
   tooltipBinding=nil;tooltipUntil=0
 end
 local function clearItemBindings()
-  hideItemTooltip();itemBindings={}
+  hideItemTooltip();itemBindings={};itemBindingList={};itemBindingSerial=itemBindingSerial+1
 end
 local function bindItemRun(widget,run)
   local value=ws(run.text)
   if not itemEventsAvailable or not run.link or type(common.CreateValuedObject)~="function"
     or type(common.CallTooltip)~="function" or type(TOOLTIP_ITEM)~="number"
     or not safeInteger(MOUSE_BUTTON_LEFT,1) or not nativeItem(run.link) then return value end
-  local token={}
+  itemBindingSerial=itemBindingSerial+1
+  local token={cbMarker="LB_Allods_ChatBridge",epoch=itemBindingSerial,slot=#itemBindingList+1}
   -- API: (text, private table ID, click mask, double-click mask). Wrapping
   -- each fragment preserves identity across CP936 wrapping and pagination.
   local ok,object=pcall(common.CreateValuedObject,value,token,MOUSE_BUTTON_LEFT,0)
   if not ok or (type(object)~="userdata" and type(object)~="table") then return value end
-  itemBindings[object]={widget=widget,link=run.link,object=object}
+  local widgetIdOk,widgetId=pcall(widget.GetId,widget)
+  local binding={widget=widget,widgetId=widgetIdOk and widgetId or nil,link=run.link,object=object,token=token,text=run.text,key=tostring(token.epoch)..":"..tostring(token.slot)}
+  itemBindings[object]=binding
+  itemBindingList[#itemBindingList+1]=binding
   return object
+end
+local function objectKey(object)
+  if not object then return nil end
+  local ok,id=pcall(function() return object:GetId() end)
+  if ok and type(id)=="table" and id.cbMarker=="LB_Allods_ChatBridge" then
+    return tostring(id.epoch)..":"..tostring(id.slot)
+  end
+  return nil
 end
 local function eventItemBinding(event)
   if type(event)~="table" or not event.widget or not event.object then return nil end
+  local eventWidgetIdOk,eventWidgetId=pcall(event.widget.GetId,event.widget)
   local binding=itemBindings[event.object]
-  if binding and binding.object==event.object and binding.widget==event.widget then return binding end
+  if binding and ((binding.widget==event.widget) or (eventWidgetIdOk and binding.widgetId~=nil and binding.widgetId==eventWidgetId)) then return binding end
   return nil
 end
 local function showItemTooltip(binding)
@@ -522,8 +578,9 @@ local function showItemTooltip(binding)
   local rectOk,rect=pcall(function() return binding.widget:GetRealRect() end)
   if not rectOk or type(rect)~="table" then hideItemTooltip();return end
   hideItemTooltip()
-  local ok=pcall(common.CallTooltip,true,{tooltip=TOOLTIP_ITEM,itemId=binding.link.id,rect=rect,tooltipLocker=true})
-  if ok then tooltipBinding=binding;tooltipUntil=ticks+60 end
+  local ok,result=pcall(common.CallTooltip,true,{tooltip=TOOLTIP_ITEM,itemId=binding.link.id,rect=rect,tooltipLocker=true})
+  if not ok or result==false then ok,result=pcall(common.CallTooltip,true,{tooltip=TOOLTIP_ITEM,itemId=binding.link.id,rect=rect}) end
+  if ok and result~=false then tooltipBinding=binding;tooltipUntil=ticks+60 end
 end
 local function itemMouseover(event)
   local binding=eventItemBinding(event)
@@ -533,7 +590,7 @@ local function itemMouseover(event)
 end
 local function itemClicked(event)
   local binding=eventItemBinding(event)
-  if binding and event.mouseButton==MOUSE_BUTTON_LEFT then showItemTooltip(binding) end
+  if binding and (event.mouseButton==MOUSE_BUTTON_LEFT or event.mouseButton==1) then showItemTooltip(binding) end
 end
 -- Metadata describes only actual captured objects. Never infer a quality from
 -- typed brackets, an item name, the channel, or the active theme.
@@ -822,7 +879,7 @@ end
 local function filterName()
   return bytes("CDE6BCD2C1C4CCEC")
 end
-local function render()
+render=function()
   clearItemBindings()
   local space=screen()
   local customSize=settings.windowWidth~=nil and settings.windowHeight~=nil
@@ -850,8 +907,8 @@ local function render()
   local serviceReserve=serviceText and serviceHeight+10 or 0
   local menuVisible=settingsOpen and themeMenuOpen
   local menuHeight=#themeOrder*31+8
-  local menuBottom=201+serviceReserve+menuHeight
-  local contentY=(settingsOpen and 292 or 60)+serviceReserve
+  local menuBottom=242+serviceReserve+menuHeight
+  local contentY=(settingsOpen and 334 or 60)+serviceReserve
   local requestedHeight=customSize and number(settings.windowHeight,300,160*layoutScale,space.fullVirtualSizeY)/layoutScale
     or availableHeight
   local minimumHeight=contentY+2*settings.fontSize+48+composeReserve
@@ -868,13 +925,23 @@ local function render()
     local channel=tonumber(row.channel) or -1
     if include(channel) and not cleared[rowId(row,index)] then
       local who=bytes(row.who or "")
-      local prefix="["..channelCaption(channel).."] "..(settings.showNickname and who~="" and (who..": ") or "")
+      local timestamp=settings.showTimestamp and formatTimestamp(row.capturedAtMs) or ""
+      local prefix=(timestamp~="" and ("["..timestamp.."] ") or "")
+        ..(settings.showChannel and ("["..channelCaption(channel).."] ") or "")
+        ..(settings.showNickname and who~="" and (who..": ") or "")
       local original=settings.showOriginal and bytes(row.orig or "") or ""
       local rowColor,rowStyle=channelColor(channel)
       for _,piece in ipairs(entryPieces(bytes(row.zh or ""),original,columns,rowColor,rowStyle,prefix,row.translatedObjects,row.objects)) do
         pieces[#pieces+1]=piece
       end
     end
+  end
+  hasInteractivePieces=false
+  for _,piece in ipairs(pieces) do
+    for _,run in ipairs(piece.runs or {}) do if run.link then hasInteractivePieces=true;break end end
+    if hasInteractivePieces then break end
+    for _,run in ipairs(piece.originalRuns or {}) do if run.link then hasInteractivePieces=true;break end end
+    if hasInteractivePieces then break end
   end
   local function pieceHeight(index)
     local piece=pieces[index]
@@ -906,10 +973,18 @@ local function render()
     end
   end
   pageRows=math.max(1,pageRows)
-  local keepLatest=page==nil or page==totalPages
+  renderedPageRows=pageRows
+  maxScrollOffset=math.max(0,#pieces-pageRows)
+  scrollOffset=math.max(0,math.min(maxScrollOffset,scrollOffset or 0))
   totalPages=math.max(1,math.ceil(#pieces/pageRows))
-  page=keepLatest and totalPages or math.max(1,math.min(page,totalPages))
-  local visibleStart=(page-1)*pageRows+1
+  local visibleStart
+  if pageStart then
+    page=math.max(1,math.min(totalPages,math.floor((pageStart-1)/pageRows)+1))
+    visibleStart=math.max(1,math.min(#pieces,pageStart))
+  else
+    page=scrollOffset==0 and totalPages or math.max(1,math.min(totalPages,math.floor((maxScrollOffset-scrollOffset)/pageRows)+1))
+    visibleStart=math.max(1,maxScrollOffset-scrollOffset+1)
+  end
   local visibleHeight=segmentHeight(visibleStart,pageRows)
   local height=customSize and expandedHeight or settingsOnly and math.min((compose.open and 60+composeReserve or (menuVisible and menuBottom+12-serviceReserve or 278))+serviceReserve,availableHeight)
     or contentY+math.max(rowHeight,visibleHeight)+46+composeReserve
@@ -997,58 +1072,69 @@ local function render()
     label("ComposeFooter",composeFooter,12,colors.muted)
     place(child("ComposeFooter"),28,composeY+136+composeStatusHeight,width-56,composeFooterHeight)
   end
-  local settingButtons={"FontNormal","FontLarge","FontHuge","Original","Nickname","ThemeSelect","Restore","Refresh"}
+  local settingButtons={"FontDown","FontUp","FontNormal","FontLarge","FontHuge","Original","Nickname","Timestamp","Channel","ThemeSelect","Restore","Refresh"}
   for _,name in ipairs(settingButtons) do button(name,nil,settingsOpen) end
   for _,theme in ipairs(themeOrder) do button(theme.button,nil,false) end
-  for _,name in ipairs({"SettingsTitle","SettingsHint","FontLabel","DisplayLabel","ThemeLabel","SettingsFooter"}) do local w=child(name);if w then w:Show(settingsOpen) end end
-  themedPanels("SettingsPanel",8,56+serviceReserve,width-16,218,settingsOpen)
+  for _,name in ipairs({"SettingsTitle","SettingsHint","FontLabel","FontValue","DisplayLabel","ThemeLabel","SettingsFooter"}) do local w=child(name);if w then w:Show(settingsOpen) end end
+  themedPanels("SettingsPanel",8,56+serviceReserve,width-16,260,settingsOpen)
   local controlsX=156
   local selectWidth=width-controlsX-28
-  themedPanels("ThemeMenuPanel",controlsX-4,201+serviceReserve,selectWidth+8,menuHeight,menuVisible)
+  themedPanels("ThemeMenuPanel",controlsX-4,238+serviceReserve,selectWidth+8,menuHeight,menuVisible)
   if settingsOpen then
     label("SettingsTitle",bytes("D4C4B6C1C9E8D6C3"),17,colors.accent);place(child("SettingsTitle"),28,60+serviceReserve,220,26)
     label("SettingsHint",bytes("CFD4CABEC3BF20")..tostring(refreshSeconds)..bytes("20C3EBCBA2D0C2"),12,colors.muted);place(child("SettingsHint"),width-230,62+serviceReserve,202,22)
     local controlWidth=math.floor((width-controlsX-54)/3)
-    for i,item in ipairs({{"FontLabel","D4C4B6C1D7D6BAC5"},{"DisplayLabel","EAC7B3C6CFD4CABE"},{"ThemeLabel","C5E4C9ABD6F7CCE2"}}) do
-      label(item[1],bytes(item[2]),13,colors.muted);place(child(item[1]),28,96+(i-1)*37+serviceReserve,112,24)
-    end
+    label("FontLabel",bytes("D7D6BAC5"),13,colors.muted);place(child("FontLabel"),28,96+serviceReserve,112,24)
+    label("DisplayLabel",bytes("EAC7B3C6CFD4CABE"),13,colors.muted);place(child("DisplayLabel"),28,133+serviceReserve,112,24)
+    label("ThemeLabel",bytes("C5E4C9ABD6F7CCE2"),13,colors.muted);place(child("ThemeLabel"),28,207+serviceReserve,112,24)
     local function choice(name,text,selected,x,y,w,h)
       place(child(name),x,y+serviceReserve,w,h or 32)
       button(name,(selected and "[x] " or "")..text,true)
     end
-    for i,item in ipairs({{"FontNormal","B1EAD7BC",22},{"FontLarge","B4F3D7D6",26},{"FontHuge","CCD8B4F3",30}}) do
-      choice(item[1],bytes(item[2]),settings.fontSize==item[3],controlsX+(i-1)*(controlWidth+8),91,controlWidth)
-    end
+    choice("FontDown","-",false,controlsX,91,62)
+    label("FontValue",tostring(settings.fontSize),15,colors.accent);place(child("FontValue"),controlsX+70,94+serviceReserve,54,24)
+    choice("FontUp","+",false,controlsX+132,91,62)
     local twoWidth=math.floor((width-controlsX-42)/2)
     choice("Original",bytes(settings.showOriginal and "D2EBCEC4A3A8D4ADCEC4A3A9" or "D6BBBFB4D2EBCEC4"),settings.showOriginal,controlsX,128,twoWidth)
     choice("Nickname",bytes(settings.showNickname and "CFD4CABEEAC7B3C6" or "D2FEB2D8EAC7B3C6"),settings.showNickname,controlsX+twoWidth+8,128,twoWidth)
+    choice("Timestamp",bytes(settings.showTimestamp and "CAB1BCE4B4C1BFAA" or "CAB1BCE4B4C1B9D8"),settings.showTimestamp,controlsX,165,twoWidth)
+    choice("Channel",bytes(settings.showChannel and "C6B5B5C0" or "C6B5B5C0B9D8"),settings.showChannel,controlsX+twoWidth+8,165,twoWidth)
     local selectedTheme=themeOrder[1]
     for _,theme in ipairs(themeOrder) do if theme.key==settings.theme then selectedTheme=theme;break end end
-    choice("ThemeSelect",bytes(selectedTheme.title).."  "..bytes(themeMenuOpen and "A1F8" or "A88B"),false,controlsX,165,selectWidth)
+    choice("ThemeSelect",bytes(selectedTheme.title).."  "..bytes(themeMenuOpen and "A1F8" or "A88B"),false,controlsX,202,selectWidth)
     if menuVisible then
       for i,theme in ipairs(themeOrder) do
-        choice(theme.button,bytes(theme.title),settings.theme==theme.key,controlsX,205+(i-1)*31,selectWidth,29)
+        choice(theme.button,bytes(theme.title),settings.theme==theme.key,controlsX,242+(i-1)*31,selectWidth,29)
       end
     end
-    label("SettingsFooter",bytes("D0DEB8C4D7D4B6AFB1A3B4E620A1A420C8ABC6B5B5C0B6EDD3EF2FD3A2D3EFD7D4B6AFB7ADD2EB"),11,colors.muted);place(child("SettingsFooter"),28,252+serviceReserve,width-56,18)
-    place(child("Restore"),width-274,215+serviceReserve,116,32);place(child("Refresh"),width-148,215+serviceReserve,124,32)
+    label("SettingsFooter",bytes("D0DEB8C4D7D4B6AFB1A3B4E620A1A420C8ABC6B5B5C0B6EDD3EF2FD3A2D3EFD7D4B6AFB7ADD2EB"),11,colors.muted);place(child("SettingsFooter"),28,273+serviceReserve,width-56,18)
+    place(child("Restore"),width-274,236+serviceReserve,116,32);place(child("Refresh"),width-148,236+serviceReserve,124,32)
     button("Restore",bytes("BBD6B8B4C4ACC8CF"),true);button("Refresh",bytes("CBA2D0C2D2EBCEC4"),true)
   end
   local lineY=contentY
   for i=1,DISPLAY_ROWS do
-    local piece=i<=pageRows and pieces[(page-1)*pageRows+i] or nil
+    local piece=i<=pageRows and pieces[visibleStart+i-1] or nil
     local pieceHeight=piece and (settings.fontSize*(piece.lines or 1)+rowGap) or rowHeight
-    place(child("Line"..i),12,lineY,width-24,pieceHeight-2)
+    place(child("Line"..i),12,lineY,width-44,pieceHeight-2)
     lineY=lineY+pieceHeight
     if piece and not settingsOnly and not menuVisible then chatLine("Line"..i,piece,settings.fontSize)
     else local w=child("Line"..i);if w then w:Show(false) end end
   end
   if #pieces==0 and not settingsOnly and not menuVisible then label("Line1",bytes("B5C8B4FDD0C2D2EBCEC4"),settings.fontSize,"0xFFAAA79F") end
-  place(child("Previous"),12,readerBottom-32,68,24);place(child("Next"),width-112,readerBottom-32,68,24)
-  button("Previous",nil,totalPages>1 and not settingsOnly and not menuVisible);button("Next",nil,totalPages>1 and not settingsOnly and not menuVisible)
-  label("Page",filterName()..(totalPages>1 and ("  |  "..page.." / "..totalPages) or ""),12,colors.muted)
-  place(child("Page"),totalPages>1 and 92 or 12,readerBottom-30,width-216,22)
+  local hasScroll=maxScrollOffset>0 and not settingsOnly and not menuVisible
+  place(child("Previous"),12,readerBottom-30,50,22)
+  place(child("Next"),width-72,readerBottom-30,60,22)
+  button("Previous",nil,hasScroll);button("Next",nil,hasScroll)
+  local barTop=contentY+20
+  local barBottom=math.max(barTop+40,readerBottom-42)
+  place(child("ScrollBar"),width-30,barTop,18,math.max(40,barBottom-barTop))
+  local scrollBar=child("ScrollBar");if scrollBar then scrollBar:Show(hasScroll) end
+  place(child("ScrollTop"),width-32,contentY-2,22,20);button("ScrollTop","^",hasScroll)
+  place(child("ScrollLatest"),width-32,readerBottom-64,22,20);button("ScrollLatest","v",hasScroll)
+  label("Page",filterName()..(hasScroll and ("  |  "..tostring(visibleStart).."/"..tostring(#pieces)) or ""),12,colors.muted)
+  place(child("Page"),68,readerBottom-30,width-152,22)
   child("Page"):Show(not settingsOnly and not menuVisible)
+  syncScrollBar()
   local gripSize=math.max(24,24/layoutScale)
   themedPanels("ResizePanel",width-gripSize-4,height-gripSize-4,gripSize,gripSize,resizeAvailable)
   place(child("ResizeHandle"),width-gripSize-4,height-gripSize-4,gripSize,gripSize)
@@ -1149,15 +1235,34 @@ local function click(p)
     actionFeedback="Clear";actionFeedbackUntil=ticks+2
     page=nil;saveSettings();render();return
   end
-  if name=="Previous" then page=math.max(1,page-1);render();return end
-  if name=="Next" then page=math.min(totalPages,page+1);render();return end
-  if name=="FontNormal" then settings.fontSize=22
-  elseif name=="FontLarge" then settings.fontSize=26
-  elseif name=="FontHuge" then settings.fontSize=30
+  if name=="ScrollTop" then scrollToOffset(maxScrollOffset);return end
+  if name=="ScrollLatest" then scrollToOffset(0);return end
+  if name=="Previous" then
+    local currentPage=page or totalPages
+    local targetPage=math.max(1,currentPage-1)
+    local start=(targetPage-1)*renderedPageRows+1
+    if targetPage>=totalPages and not hasInteractivePieces then start=math.min(start,maxScrollOffset+1) end
+    if hasInteractivePieces then pageStart=start;scrollOffset=0 else scrollOffset=maxScrollOffset-(start-1);pageStart=nil end
+    page=nil
+    render();return
+  end
+  if name=="Next" then
+    local currentPage=page or totalPages
+    local targetPage=math.min(totalPages,currentPage+1)
+    local start=(targetPage-1)*renderedPageRows+1
+    if targetPage>=totalPages and not hasInteractivePieces then start=math.min(start,maxScrollOffset+1) end
+    if hasInteractivePieces then pageStart=start;scrollOffset=0 else scrollOffset=maxScrollOffset-(start-1);pageStart=nil end
+    page=nil
+    render();return
+  end
+  if name=="FontDown" then settings.fontSize=fontPreset(settings.fontSize-2,22)
+  elseif name=="FontUp" then settings.fontSize=fontPreset(settings.fontSize+2,22)
   elseif name=="Original" then settings.showOriginal=not settings.showOriginal
   elseif name=="Nickname" then settings.showNickname=not settings.showNickname
+  elseif name=="Timestamp" then settings.showTimestamp=not settings.showTimestamp
+  elseif name=="Channel" then settings.showChannel=not settings.showChannel
   elseif name=="Restore" then
-    settings.fontSize=22;settings.showOriginal=true;settings.showNickname=true;settings.theme="native"
+    settings.fontSize=22;settings.showOriginal=true;settings.showNickname=true;settings.showTimestamp=false;settings.showChannel=true;settings.theme="native"
     settings.windowWidth=nil;settings.windowHeight=nil;settings.partX=0.02;settings.partY=0.12
   else return end
   if name=="Restore" then actionFeedback="Restore";actionFeedbackUntil=ticks+2 end
@@ -1244,12 +1349,15 @@ local function timer()
   end
   if ticks%5==0 then log("HEARTBEAT|"..tostring(data.revision).."|"..(data.capture and "1" or "0")) end
   -- Do not interrupt reading, changing settings, or dragging the window.
-  if data.auto and refreshElapsed>=refreshSeconds and page==totalPages and not settingsOpen and (not compose.open or compose.pendingId~=nil) and not draftAttempt and not drag and not tooltipBinding then refreshElapsed=0;if compose.pendingId then saveCompose() end;refresh() end
+  if data.auto and refreshElapsed>=refreshSeconds and pageStart==nil and page==totalPages and not settingsOpen and (not compose.open or compose.pendingId~=nil) and not draftAttempt and not drag and not tooltipBinding then refreshElapsed=0;if compose.pendingId then saveCompose() end;refresh() end
 end
 local hoverOk=pcall(common.RegisterEventHandler,itemMouseover,"EVENT_VALUED_OBJECT_MOUSEOVER")
 local clickOk=pcall(common.RegisterEventHandler,itemClicked,"EVENT_VALUED_OBJECT_CLICKED")
 itemEventsAvailable=hoverOk and clickOk
 common.RegisterReactionHandler(click,"button_click")
+common.RegisterReactionHandler(function() scrollWheel(1) end,"reader_wheel_up")
+common.RegisterReactionHandler(function() scrollWheel(-1) end,"reader_wheel_down")
+common.RegisterReactionHandler(scrollChanged,"reader_scroll_changed")
 common.RegisterReactionHandler(composeChanged,"compose_changed")
 common.RegisterReactionHandler(composeEnter,"compose_enter")
 common.RegisterReactionHandler(function() local w=child("ComposeInput");if w then pcall(function() w:SetFocus(false) end) end end,"compose_escape")

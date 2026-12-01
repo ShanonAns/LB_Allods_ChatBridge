@@ -13,7 +13,7 @@ import test_support as fixture
 HARNESS = r'''
 local logs,events={},{}
 local saved=nil
-local milliseconds=10000
+local milliseconds=1793494923004
 local mode=__MODE__
 local dateCalls=0
 local talking=false
@@ -76,10 +76,11 @@ end
 local function records()
   local result={}
   for _,value in ipairs(logs) do
-    local session,seq,channel,who,body=value:match('^CBRETURN|CHAT2|([^|]+)|(%d+)|(-?%d+)|(%x*)|(%x+)$')
-    local spans=nil
-    if not session then session,seq,channel,who,body,spans=value:match('^CBRETURN|CHAT4|([^|]+)|(%d+)|(-?%d+)|(%x*)|(%x+)|([%dA-F,;]+)$') end
-    if session then result[#result+1]={session=session,seq=tonumber(seq),channel=tonumber(channel),who=who,body=body,spans=spans} end
+    local session,seq,channel,capturedAtMs,who,body,spans=value:match('^CBRETURN|CHAT5|([^|]+)|(%d+)|(-?%d+)|(%d+)|(%x*)|(%x+)|([%dA-F,;]*)$')
+    if session then
+      assert(capturedAtMs=='0' or capturedAtMs:match('^[1-9]%d*$'),'timestamp is not canonical decimal')
+      result[#result+1]={session=session,seq=tonumber(seq),channel=tonumber(channel),capturedAtMs=capturedAtMs,who=who,body=body,spans=spans~='' and spans or nil}
+    end
   end
   return result
 end
@@ -96,7 +97,7 @@ assert(saved.generation==1,'initial session generation incorrect')
 clear()
 plain('PRIVATE_FIXTURE_BODY',-2,'PRIVATE_FIXTURE_WHO')
 flush()
-assert(count('SEEN2')==1 and count('CHAT2')==0 and count('CHAT4')==0,'disabled capture emitted payload or lost reception statistic')
+assert(count('SEEN2')==1 and count('CHAT5')==0 and count('CHAT2')==0 and count('CHAT4')==0,'disabled capture emitted payload or lost reception statistic')
 for _,value in ipairs(logs) do
   assert(not value:find('PRIVATE_FIXTURE',1,true) and not value:find(hex('PRIVATE_FIXTURE_BODY'),1,true) and not value:find(hex('PRIVATE_FIXTURE_WHO'),1,true),'disabled capture leaked text/name')
 end
@@ -112,7 +113,43 @@ for _,row in ipairs(all) do
   assert(not identifiers[id],'duplicate message id')
   identifiers[id]=true
   assert(row.channel==-2 and row.body==hex('normal repeat'),'negative channel/body damaged')
+  assert(row.capturedAtMs==string.format('%.0f',mode=='timer' and 0 or milliseconds),'capture timestamp lost, invented or rounded')
 end
+clear()
+-- A real-event timestamp is taken once, before delayed pair buffering/formatting.
+local function expectedTime(value) return string.format('%.0f',mode=='timer' and 0 or value) end
+local eventTime=milliseconds
+plain('timestamp-before-flush',77)
+milliseconds=milliseconds+1750
+flush();all=records()
+assert(#all==1 and all[1].capturedAtMs==expectedTime(eventTime),'delayed flush restamped original event time')
+clear();eventTime=milliseconds
+plain('timestamp-paired',77);milliseconds=milliseconds+100;rich('timestamp-paired',77);flush();all=records()
+assert(#all==1 and all[1].capturedAtMs==expectedTime(eventTime),'plain-first event pair lost original capture time')
+clear();eventTime=milliseconds
+rich('timestamp-rich-first',77);milliseconds=milliseconds+100;plain('timestamp-rich-first',77);flush();all=records()
+assert(#all==1 and all[1].capturedAtMs==expectedTime(eventTime),'rich-first event pair restamped already emitted message')
+clear();eventTime=milliseconds
+local itemTime=string.format('%.0f',mode=='timer' and 0 or eventTime)
+events.EVENT_CHAT_MESSAGE_WITH_OBJECTS{sender='TimeFixture',chatType=77,messages={
+  [0]={item={GetText=function() milliseconds=milliseconds+2000;return 'Timed item' end}},
+}}
+flush();all=records()
+assert(#all==1 and all[1].capturedAtMs==itemTime and all[1].spans~=nil,'rich formatting changed captured event time')
+-- Without a trustworthy wall clock, keep 0 instead of the relative tick clock.
+local savedMs,savedDate,savedConvert=common.GetLocalDateTimeMs,common.GetLocalDateTime,common.GetMsFromDateTime
+common.GetLocalDateTime=nil;common.GetMsFromDateTime=nil
+local function clockSample(sample,expected)
+  clear();common.GetLocalDateTimeMs=function() return sample end
+  plain('timestamp-sample',77);CBReturnCaptureTick();flush();all=records()
+  assert(#all==1 and all[1].capturedAtMs==expected,'unsafe Unix timestamp accepted or relative fallback invented')
+end
+for _,sample in ipairs({-1,0.5,9007199254740992,math.huge,-math.huge,'1793494923004',false}) do clockSample(sample,'0') end
+clockSample(0/0,'0');clockSample(9007199254740991,'9007199254740991');clockSample(0,'0')
+clear();common.GetLocalDateTimeMs=function() error('unavailable') end
+plain('timestamp-unavailable',77);CBReturnCaptureTick();flush();all=records()
+assert(#all==1 and all[1].capturedAtMs=='0','unavailable wall clock fabricated a timestamp')
+common.GetLocalDateTimeMs,common.GetLocalDateTime,common.GetMsFromDateTime=savedMs,savedDate,savedConvert
 clear()
 plain('ordinary',987654321)
 flush()
@@ -266,7 +303,7 @@ events.EVENT_CHAT_MESSAGE_WITH_OBJECTS{sender='PRIVATE_FIXTURE_WHO',chatType=5,m
   [0]={item={GetText=function() return 'PRIVATE_FIXTURE_BODY' end,GetId=function() return ITEM_QUALITY_COMMON end}},
 }}
 flush()
-assert(count('SEEN2')==1 and count('CHAT2')==0 and count('CHAT4')==0,'disabled rich capture leaked object data')
+assert(count('SEEN2')==1 and count('CHAT5')==0 and count('CHAT2')==0 and count('CHAT4')==0,'disabled rich capture leaked object data')
 for _,value in ipairs(logs) do assert(not value:find(hex('PRIVATE_FIXTURE_BODY'),1,true) and not value:find(hex('PRIVATE_FIXTURE_WHO'),1,true),'disabled rich capture leaked object name/sender') end
 CBReturnData.capture=true
 clear()
@@ -295,7 +332,7 @@ plain('sender boundary',2,string.rep('A',239)..string.char(0xD6,0xD0)..'TAIL');f
 all=records();assert(#all==1 and all[1].who==hex(string.rep('A',239)),'sender CP936 character cut at byte limit')
 clear()
 plain(string.rep('X',8001));flush()
-assert(count('CHAT2')==0 and count('CAPTURE_ERROR')>=1,'oversized input silently truncated/dropped')
+assert(count('CHAT5')==0 and count('CAPTURE_ERROR')>=1,'oversized input silently truncated/dropped')
 clear()
 events.EVENT_CHAT_MESSAGE(nil)
 events.EVENT_CHAT_MESSAGE{msg=false}
@@ -326,7 +363,7 @@ local second=records()[1]
 assert(first.session~=second.session,'plugin reload reused transport event ids')
 clear();localizedNpcEvents()
 if mode=='date' or mode=='throw' then assert(dateCalls>0,'documented date fallback not used') end
-print('PASS: capture '..mode..' clock, 2500 messages, privacy off, dynamic channels, paired source dedupe, legitimate repeats, zero/sparse object fragments, ordered item/medal labels, nine official quality colors, CP936 object spans, bounded CHAT4 exact item/session metadata and safe unclickable fallback, unavailable quality fallback, 32-object bound, emote/notice, localized NPC sources unsubscribed/no API reads, CP936 boundaries, visible errors, timer flush, session reload')
+print('PASS: capture '..mode..' clock, 2500 messages, privacy off, dynamic channels, paired source dedupe, legitimate repeats, zero/sparse object fragments, ordered item/medal labels, nine official quality colors, CP936 object spans, CHAT5 immutable Unix event timestamps/unknown-clock fallback and bounded exact item/session metadata, safe unclickable fallback, unavailable quality fallback, 32-object bound, emote/notice, localized NPC sources unsubscribed/no API reads, CP936 boundaries, visible errors, timer flush, session reload')
 '''
 
 

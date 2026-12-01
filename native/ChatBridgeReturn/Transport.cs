@@ -46,14 +46,16 @@ public sealed class ComposeRequest {
 public static class CaptureProtocol {
     static readonly Regex Current = new Regex(@"CBRETURN\|(?<kind>CHAT2|SEEN2)\|(?<session>[A-Za-z0-9_-]{1,80})\|(?<seq>\d{1,12})\|(?<channel>-?\d{1,9})(?:\|(?<who>[A-Fa-f0-9]{0,480})\|(?<text>[A-Fa-f0-9]{2,16000}))?\s*$", RegexOptions.Compiled);
     static readonly Regex Objects = new Regex(@"CBRETURN\|(?<kind>CHAT3|CHAT4)\|(?<session>[A-Za-z0-9_-]{1,80})\|(?<seq>\d{1,12})\|(?<channel>-?\d{1,9})\|(?<who>[A-Fa-f0-9]{0,480})\|(?<text>[A-Fa-f0-9]{2,16000})\|(?<objects>[0-9A-Fa-f,;]{1,4096})[ \t\r]*$",RegexOptions.Compiled);
+    static readonly Regex Timestamped = new Regex(@"CBRETURN\|CHAT5\|(?<session>[A-Za-z0-9_-]{1,80})\|(?<seq>\d{1,12})\|(?<channel>-?\d{1,9})\|(?<capturedAtMs>[0-9]{1,16})\|(?<who>[A-Fa-f0-9]{0,480})\|(?<text>[A-Fa-f0-9]{2,16000})\|(?<objects>[0-9A-Fa-f,;]{0,4096})[ \t\r]*$",RegexOptions.Compiled);
     static readonly Regex Legacy = new Regex(@"CBRETURN\|CHAT\|(-?\d{1,9})\|([A-Fa-f0-9]{0,480})\|([A-Fa-f0-9]{2,16000})\s*$", RegexOptions.Compiled);
     public static bool TryRead(string line, out CaptureEvent result) {
-        result=null;if(line==null||line.Length>22000)return false;int channel;var rich=Objects.Match(line);
+        result=null;if(line==null||line.Length>22000)return false;int channel;var timed=Timestamped.Match(line);var rich=timed.Success?timed:Objects.Match(line);
         if(rich.Success&&Int32.TryParse(rich.Groups["channel"].Value,out channel)) {
             try {
-                var row=new Row{channel=channel,who=Bridge.Unhex(rich.Groups["who"].Value),original=Bridge.Unhex(rich.Groups["text"].Value),objects=rich.Groups["objects"].Value,automatic=true};
-                List<ChatObjectSpan> spans;if(!ChatObjects.TryRead(row.original,row.objects,out spans)||spans.Count==0)return false;
-                bool interactiveFormat=rich.Groups["kind"].Value=="CHAT4";foreach(var span in spans)if(span.HasInteractionMetadata!=interactiveFormat)return false;
+                long capturedAtMs=0;if(timed.Success&&!Bridge.TryCapturedAt(timed.Groups["capturedAtMs"].Value,out capturedAtMs))return false;
+                var row=new Row{channel=channel,capturedAtMs=capturedAtMs,who=Bridge.Unhex(rich.Groups["who"].Value),original=Bridge.Unhex(rich.Groups["text"].Value),objects=rich.Groups["objects"].Value,automatic=true};
+                List<ChatObjectSpan> spans;if(!ChatObjects.TryRead(row.original,row.objects,out spans)||(!timed.Success&&spans.Count==0))return false;
+                bool interactiveFormat=timed.Success||rich.Groups["kind"].Value=="CHAT4";foreach(var span in spans)if(span.HasInteractionMetadata!=interactiveFormat)return false;
                 result=new CaptureEvent{Channel=channel,Id=rich.Groups["session"].Value+":"+rich.Groups["seq"].Value,Row=row};return true;
             }catch(FormatException) {return false;}
         }
@@ -165,7 +167,7 @@ public sealed class ChatBuffer {
             int length=Math.Min(1500,original.Length-start);
             foreach(var span in objectSpans)if(span.Start<start+length&&span.Start+span.Length>start+length) {length=span.Start>start?span.Start-start:span.Length;break;}
             if(start+length<original.Length && Char.IsHighSurrogate(original[start+length-1])) length--;
-            var row=new Row {who=item.Row.who,original=original.Substring(start,length),objects=ChatObjects.Slice(original,objectSpans,start,length),channel=item.Channel,automatic=true,order=++OrderSequence,queuedUtc=DateTime.UtcNow};
+            var row=new Row {who=item.Row.who,capturedAtMs=item.Row.capturedAtMs,original=original.Substring(start,length),objects=ChatObjects.Slice(original,objectSpans,start,length),channel=item.Channel,automatic=true,order=++OrderSequence,queuedUtc=DateTime.UtcNow};
             if(pending.Count>=Capacity) Dropped++; else pending.AddLast(row);
             start+=length;
         }
@@ -250,6 +252,20 @@ public static class TransportTests {
             "CBRETURN|CHAT2|s|1|2||4142|unexpected"
         }) Check(!CaptureProtocol.TryRead(invalid,out item),"malformed transport accepted: "+invalid);
         Check(CaptureProtocol.ChannelName(8765).Contains("8765")&&CaptureProtocol.ChannelName(-2).Contains("-2"),"dynamic channel labels missing");
+    }
+    static void TimestampedProtocol() {
+        long capturedAtMs=1796083200123L;string prefix="Info: CBRETURN|CHAT5|timestamp-1|1|-17|",suffix="||"+Bridge.Hex("hello")+"|";CaptureEvent item;
+        Check(CaptureProtocol.TryRead(prefix+capturedAtMs+suffix,out item)&&item.Row.capturedAtMs==capturedAtMs&&item.Row.original=="hello"&&item.Row.objects=="","plain CHAT5 timestamp or empty object metadata lost");
+        foreach(long value in new[]{0L,ChatObjects.MaximumSafeInteger})Check(CaptureProtocol.TryRead(prefix+value+suffix,out item)&&item.Row.capturedAtMs==value,"safe CHAT5 timestamp lost precision or unknown time rejected");
+        foreach(string invalid in new[]{"","01","00","-1","+1","1.0","1e3"," 1","9007199254740992","99999999999999999"})Check(!CaptureProtocol.TryRead(prefix+invalid+suffix,out item),"invalid CHAT5 timestamp accepted: "+invalid);
+        Check(!CaptureProtocol.TryRead((prefix+capturedAtMs+suffix).TrimEnd('|'),out item),"CHAT5 missing metadata separator accepted");
+        string objectText="【物品：时间戳装备】";var span=new ChatObjectSpan{Start=0,Length=objectText.Length,Color="FF2080FF",ItemId=ChatObjects.MaximumSafeInteger,CapturedWorldMs=3000,CapturedPlayMs=1000,HasInteractionMetadata=true};string metadata=ChatObjects.Encode(objectText,new[]{span});
+        Check(CaptureProtocol.TryRead(prefix+capturedAtMs+"||"+Bridge.Hex(objectText)+"|"+metadata,out item)&&item.Row.capturedAtMs==capturedAtMs&&ChatObjects.Read(item.Row.original,item.Row.objects)[0].ItemId==ChatObjects.MaximumSafeInteger,"CHAT5 item identity and event timestamp did not coexist");
+        Check(!CaptureProtocol.TryRead(prefix+capturedAtMs+"||"+Bridge.Hex(objectText)+"|1,"+Bridge.GameDraftEncoding.GetByteCount(objectText)+",FF2080FF",out item),"CHAT5 accepted legacy object metadata");
+        foreach(string legacy in new[]{"CBRETURN|CHAT2|old|1|77||"+Bridge.Hex("hello"),"CBRETURN|CHAT|77||"+Bridge.Hex("hello"),"CBRETURN|CHAT3|old|1|77||"+Bridge.Hex(objectText)+"|1,"+Bridge.GameDraftEncoding.GetByteCount(objectText)+",FF2080FF","CBRETURN|CHAT4|old|1|77||"+Bridge.Hex(objectText)+"|"+metadata})Check(CaptureProtocol.TryRead(legacy,out item)&&item.Row.capturedAtMs==0,"legacy capture acquired a fake receive/translation timestamp");
+        string longText=new String('a',1499)+objectText+" tail "+new String('b',1501);span.Start=1499;metadata=ChatObjects.Encode(longText,new[]{span});Check(CaptureProtocol.TryRead(prefix+capturedAtMs+"||"+Bridge.Hex(longText)+"|"+metadata,out item),"timestamp split fixture rejected");
+        var buffer=new ChatBuffer();buffer.Observe(item,true);int count=0;Row row;while((row=buffer.Take())!=null) {Check(row.capturedAtMs==capturedAtMs,"queue segmentation replaced event timestamp");if(count==0) {buffer.Retry(row);Check(buffer.Take().capturedAtMs==capturedAtMs,"retry replaced event timestamp");}count++;}Check(count==3,"timestamped event was truncated or not split");
+        Console.WriteLine("PASS: CHAT5 plain/rich capture, canonical safe event milliseconds, no fabricated legacy times, item identity coexistence and unchanged queue/slice/retry timestamps");
     }
     static void AllPlayerChannels() {
         var buffer=new ChatBuffer();
@@ -361,7 +377,7 @@ public static class TransportTests {
         } finally {Directory.Delete(directory,true);}
     }
     public static void Run() {
-        Protocol();AllPlayerChannels();ComposeProtocol();Buffer();SegmentsAndRetries();Languages();Tail();
+        Protocol();TimestampedProtocol();AllPlayerChannels();ComposeProtocol();Buffer();SegmentsAndRetries();Languages();Tail();
         Console.WriteLine("PASS: protocol current/legacy, negative/unknown channels, malformed hex, event id dedupe, repeated text, 3000-message continuity, Chinese auto-skip/mixed-language, player chat scope and legacy NPC exclusion, overflow/filter/pause counters, lossless UTF16 segmentation, retry limit, partial/truncated/replaced log files");
     }
 }

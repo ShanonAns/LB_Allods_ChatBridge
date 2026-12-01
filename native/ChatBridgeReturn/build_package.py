@@ -17,7 +17,7 @@ import theme_art
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-VERSION = '1.0.10'
+VERSION = '1.0.11'
 EXE_NAME = 'LB_Allods_ChatBridge-v' + VERSION + '.exe'
 PACKAGE = ROOT / ('build/LB_Allods_ChatBridge-v' + VERSION)
 ADDON = HERE / 'Addon'
@@ -31,12 +31,13 @@ SOURCE_NAMES = ('Program.cs', 'Companion.cs', 'AppLifetime.cs', 'Transport.cs',
 BUTTONS = {
     'Compose': '中文发言', 'ComposeRu': '俄语', 'ComposeEn': '英语',
     'ComposeTranslate': '翻译并填入', 'ComposeCancel': '取消等待',
-    'Settings': '设置', 'Clear': '清屏', 'FontNormal': '标准', 'FontLarge': '大字', 'FontHuge': '特大',
-    'Original': '译文＋原文', 'Nickname': '显示昵称',
+    'Settings': '设置', 'Clear': '清屏', 'FontDown': '-', 'FontUp': '+',
+    'Original': '译文＋原文', 'Nickname': '显示昵称', 'Timestamp': '显示时间', 'Channel': '显示频道',
     'ThemeSelect': '原版主题  v',
     'ThemeNative': '原版主题', 'ThemeWarm': '暖金主题', 'ThemeIce': '冰蓝主题',
     'ThemeForest': '森林绿', 'ThemeViolet': '紫罗兰', 'ThemeWine': '暮色酒红', 'ThemeGraphite': '石墨灰',
-    'Restore': '恢复默认', 'Refresh': '刷新译文', 'Previous': '上一页', 'Next': '下一页',
+    'Restore': '恢复默认', 'Refresh': '刷新译文', 'Previous': '较旧', 'Next': '较新',
+    'ScrollTop': '跳到顶部', 'ScrollLatest': '回到最新',
 }
 THEMES = (
     ('Warm', '0x88392D23', '0xC0FFD18A', '0xC848362A', '0xD0241E19'),
@@ -192,13 +193,13 @@ def generate_addon(destination):
         'ComposeState': (28, compose_y + 128, 644, 20),
         'ComposeFooter': (28, compose_y + 156, 644, 20),
     }
-    children = list(reader_panels) + list(settings_panels) + list(compose_panels) + list(input_panels) + list(resize_panels) + list(menu_panels) + ['ServiceAlert', 'ComposeTitle', 'ComposeState', 'ComposeFooter', 'ComposeInput'] + [ 'DragHandle', 'ResizeHandle', 'ResizeGrip', 'Title', 'Status', 'Page', 'SettingsTitle', 'SettingsHint', 'FontLabel', 'DisplayLabel', 'ThemeLabel', 'SettingsFooter'] + ['Line' + str(i) for i in range(1, 13)] + list(BUTTONS)
+    children = list(reader_panels) + list(settings_panels) + list(compose_panels) + list(input_panels) + list(resize_panels) + list(menu_panels) + ['ServiceAlert', 'ComposeTitle', 'ComposeState', 'ComposeFooter', 'ComposeInput'] + [ 'DragHandle', 'ResizeHandle', 'ResizeGrip', 'ScrollBar', 'ScrollSlider', 'ScrollSliderButton', 'Title', 'Status', 'Page', 'SettingsTitle', 'SettingsHint', 'FontLabel', 'FontValue', 'DisplayLabel', 'ThemeLabel', 'SettingsFooter'] + ['Line' + str(i) for i in range(1, 13)] + list(BUTTONS)
     def resource(name):
-        return name + ('.(WidgetPanel).xdb' if name in ('DragHandle', 'ResizeHandle') or name in reader_panels or name in settings_panels or name in compose_panels or name in input_panels or name in resize_panels or name in menu_panels else '.(WidgetEditLine).xdb' if name == 'ComposeInput' else '.(WidgetButton).xdb' if name in BUTTONS else '.(WidgetTextView).xdb')
+        return name + ('.(WidgetDiscreteScrollBar).xdb' if name == 'ScrollBar' else '.(WidgetDiscreteSlider).xdb' if name == 'ScrollSlider' else '.(WidgetButton).xdb' if name == 'ScrollSliderButton' or name in BUTTONS else '.(WidgetPanel).xdb' if name in ('DragHandle', 'ResizeHandle') or name in reader_panels or name in settings_panels or name in compose_panels or name in input_panels or name in resize_panels or name in menu_panels else '.(WidgetEditLine).xdb' if name == 'ComposeInput' else '.(WidgetTextView).xdb')
     refs = ''.join('<Item href="' + resource(name) + '"/>' for name in children)
     write('MainForm.(WidgetForm).xdb', '''<?xml version="1.0" encoding="UTF-8"?>
 <WidgetForm><Name>LB_Allods_ChatBridge</Name><Priority>1000</Priority><Children>''' + refs + '''</Children>
-<Placement><X><Align>WIDGET_ALIGN_LOW</Align><Pos>20</Pos><Size>700</Size></X><Y><Align>WIDGET_ALIGN_LOW</Align><Pos>60</Pos><Size>390</Size></Y></Placement><PickChildrenOnly>true</PickChildrenOnly></WidgetForm>''')
+<Placement><X><Align>WIDGET_ALIGN_LOW</Align><Pos>20</Pos><Size>700</Size></X><Y><Align>WIDGET_ALIGN_LOW</Align><Pos>60</Pos><Size>390</Size></Y></Placement><forceWheel>true</forceWheel><reactionWheelUp>reader_wheel_up</reactionWheelUp><reactionWheelDown>reader_wheel_down</reactionWheelDown><PickChildrenOnly>true</PickChildrenOnly></WidgetForm>''')
     # Embed official game frames locally so the reader remains legible across
     # bright and busy scenes without relying on player-installed assets.
     texture_names = ['MainFrame'] + ['ButtonRegular' + state for state in ('Normal', 'Pressed', 'Highlighted')]
@@ -244,6 +245,14 @@ def generate_addon(destination):
         # remain translucent; opening this menu does not darken the whole frame.
         write(theme + 'MenuSurface.(WidgetLayerTiledTexture).xdb', rounded_layer('ModernFill', '0xEE' + card[4:]))
     write('ThemeMenuSurface.(WidgetLayerTiledTexture).xdb', rounded_layer('ModernFill', '0xEE242A33'))
+    # Native discrete scrollbar: page rows remain clickable ValuedObjects,
+    # while the root WidgetForm receives wheel reactions through forceWheel.
+    for name, color in (('ScrollTrack', '0x55445566'),
+                        ('ScrollThumbNormal', '0xFF788A9A'),
+                        ('ScrollThumbHighlighted', '0xFFB8D7EE'),
+                        ('ScrollThumbPressed', '0xFF9BBBD4')):
+        write(name + '.(WidgetLayerSimpleTexture).xdb',
+              '<?xml version="1.0" encoding="UTF-8"?><WidgetLayerSimpleTexture><Color>' + color + '</Color><Grayed>false</Grayed><BlendEffect>BLEND_EFFECT_ALPHABLND</BlendEffect><flatPlacement>false</flatPlacement><lazyLoad>false</lazyLoad><Scaling>true</Scaling></WidgetLayerSimpleTexture>')
     for state in ('Normal', 'Pressed', 'Highlighted'):
         write('SettingsButton' + state + '.(WidgetLayerTiledTexture).xdb', '''<?xml version="1.0" encoding="UTF-8"?>
 <WidgetLayerTiledTexture><Color>0xFFFFFFFF</Color><BlendEffect>BLEND_EFFECT_ALPHABLND</BlendEffect><textureItem href="ButtonRegular''' + state + '''.(UISingleTexture).xdb"/><Layout><LeftX>32</LeftX><MiddleX>64</MiddleX><RightX>32</RightX><TopY>30</TopY><MiddleY>0</MiddleY><BottomY>0</BottomY></Layout></WidgetLayerTiledTexture>''')
@@ -296,6 +305,15 @@ def generate_addon(destination):
         elif name == 'ResizeGrip':
             write(resource(name), '''<?xml version="1.0" encoding="UTF-8"?>
 <WidgetTextView><Name>ResizeGrip</Name><Priority>310</Priority><Placement><X><Pos>668</Pos><Size>24</Size></X><Y><Pos>358</Pos><Size>24</Size></Y></Placement><Visible>true</Visible><TransparentInput>true</TransparentInput></WidgetTextView>''')
+        elif name == 'ScrollBar':
+            write(resource(name), '''<?xml version="1.0" encoding="UTF-8"?>
+<WidgetDiscreteScrollBar><Name>ScrollBar</Name><Priority>330</Priority><Placement><X><Align>WIDGET_ALIGN_HIGH</Align><Pos>5</Pos><Size>18</Size></X><Y><Align>WIDGET_ALIGN_LOW</Align><Pos>70</Pos><Size>220</Size></Y></Placement><Visible>false</Visible><Enabled>true</Enabled><TransparentInput>false</TransparentInput><PickChildrenOnly>false</PickChildrenOnly><slider href="ScrollSlider.(WidgetDiscreteSlider).xdb#xpointer(/WidgetDiscreteSlider)"/></WidgetDiscreteScrollBar>''')
+        elif name == 'ScrollSlider':
+            write(resource(name), '''<?xml version="1.0" encoding="UTF-8"?>
+<WidgetDiscreteSlider><Name>ScrollSlider</Name><Priority>331</Priority><BackLayer href="ScrollTrack.(WidgetLayerSimpleTexture).xdb#xpointer(/WidgetLayerSimpleTexture)"/><Placement><X><Align>WIDGET_ALIGN_LOW</Align><Pos>0</Pos><Size>18</Size></X><Y><Align>WIDGET_ALIGN_LOW</Align><Pos>0</Pos><Size>220</Size></Y></Placement><clipContent>false</clipContent><sliderButton href="ScrollSliderButton.(WidgetButton).xdb#xpointer(/WidgetButton)"/><moveArrangement>WIDGETS_ARRANGEMENT_T2B</moveArrangement><reactionChanged>reader_scroll_changed</reactionChanged><stepsCount>1</stepsCount></WidgetDiscreteSlider>''')
+        elif name == 'ScrollSliderButton':
+            write(resource(name), '''<?xml version="1.0" encoding="UTF-8"?>
+<WidgetButton><Name>ScrollSliderThumb</Name><Priority>332</Priority><Placement><X><Align>WIDGET_ALIGN_LOW</Align><Pos>0</Pos><Size>18</Size></X><Y><Align>WIDGET_ALIGN_CENTER</Align><Size>24</Size></Y></Placement><IgnoreDblClick>true</IgnoreDblClick><Variants><Item><LayerHighlight href="ScrollThumbHighlighted.(WidgetLayerSimpleTexture).xdb#xpointer(/WidgetLayerSimpleTexture)"/><StateNormal><LayerMain href="ScrollThumbNormal.(WidgetLayerSimpleTexture).xdb#xpointer(/WidgetLayerSimpleTexture)"/></StateNormal><StatePushed><LayerMain href="ScrollThumbPressed.(WidgetLayerSimpleTexture).xdb#xpointer(/WidgetLayerSimpleTexture)"/></StatePushed></Item></Variants></WidgetButton>''')
         elif name in BUTTONS:
             x, y, width, height = (604, 4, 88, 30) if name == 'Settings' else (510, 4, 88, 30) if name == 'Clear' else (12, 78, 84, 26)
             x, y, width, height = compose_layout.get(name, (x, y, width, height))
@@ -307,7 +325,7 @@ def generate_addon(destination):
                 index = ['ThemeNative'] + ['Theme' + theme[0] for theme in THEMES]
                 x, y, width, height = 156, 205 + index.index(name) * 31, 516, 29
             write(name + '.txt', BUTTONS[name], 'utf-16')
-            skinned = name not in ('Previous', 'Next')
+            skinned = True
             highlight = '<LayerHighlight href="SettingsButtonHighlighted.(WidgetLayerTiledTexture).xdb"/>' if skinned else ''
             normal = '<LayerMain href="SettingsButtonNormal.(WidgetLayerTiledTexture).xdb"/>' if skinned else ''
             pressed = '<LayerMain href="SettingsButtonPressed.(WidgetLayerTiledTexture).xdb"/>' if skinned else ''
@@ -328,7 +346,12 @@ def generate_addon(destination):
         for node in ET.parse(path).iter():
             ref = node.get('href')
             if ref and not ref.startswith('/'):
-                assert (path.parent / ref).is_file(), ref
+                # Game XDB links may carry an XPointer fragment selecting the
+                # document root (for example file.xdb#xpointer(/WidgetButton)).
+                # The embedded resource is keyed by the path before '#'; the
+                # fragment is interpreted by the game resource loader.
+                asset = ref.split('#', 1)[0]
+                assert (path.parent / asset).is_file(), ref
     return destination
 
 

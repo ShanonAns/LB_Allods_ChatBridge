@@ -181,8 +181,6 @@ def verify_theme_resources(addon):
     hidden = ET.parse(addon / edit.find('BackLayer').get('href')).getroot()
     assert hidden.findtext('Color').startswith('0x00'), 'input widget background is not transparent'
     for name in build_package.BUTTONS:
-        if name in ('Previous', 'Next'):
-            continue
         button = ET.parse(addon / (name + '.(WidgetButton).xdb')).getroot()
         variants = button.findall('Variants/Item')
         assert len(variants) == 7, 'button does not support all seven themes: ' + name

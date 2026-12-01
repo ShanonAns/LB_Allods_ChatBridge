@@ -33,7 +33,7 @@ end
 userMods.SetGlobalConfigSection=function(name,value)
   if saveFails then error('fixture save failure') end
   if name=='LB_Allods_ChatBridgeDisplay' then
-    local allowed={fontSize=true,showOriginal=true,showNickname=true,theme=true,displayVersion=true,
+    local allowed={fontSize=true,showOriginal=true,showNickname=true,showTimestamp=true,showChannel=true,theme=true,displayVersion=true,
       partX=true,partY=true,remoteRevision=true,inlineVersion=true,clearedIds=true,
       windowWidth=true,windowHeight=true}
     for key in pairs(value) do assert(allowed[key],'private or unknown resize setting: '..key) end
@@ -64,6 +64,15 @@ local function reload()
   for _,entry in ipairs(logs) do assert(entry~='CBRETURN|RENDER_FAILED','render failed in resize fixture') end
 end
 local function click(name)
+  if name=='Previous' then
+    reactions.button_click{widget=mainForm.children.ScrollTop};return
+  end
+  if name=='Next' then
+    local count=0
+    for i=1,12 do local line=mainForm.children['Line'..i];if line and line.visible then count=count+1 end end
+    for _=1,math.max(1,count) do reactions.reader_wheel_down() end
+    return
+  end
   assert(mainForm.children[name],'missing action '..name)
   reactions.button_click{widget=mainForm.children[name]}
 end
@@ -124,7 +133,7 @@ local function assertReadingBounds()
     approx(panel.placement.sizeX,p.sizeX,name..' width not synchronized')
     approx(panel.placement.sizeY,p.sizeY,name..' height not synchronized')
   end
-  for _,name in ipairs({'ResizeHandle','ResizeGrip','Title','Compose','Clear','Settings','Status','Previous','Next','Page'}) do within(name) end
+  for _,name in ipairs({'ResizeHandle','ResizeGrip','Title','Compose','Clear','Settings','Status','ScrollTop','ScrollLatest','ScrollBar','Page'}) do within(name) end
   for _,name in ipairs({'Compose','Clear','Settings'}) do assert(mainForm.children[name].visible,'header command hidden: '..name) end
   separate('Compose','Clear');separate('Clear','Settings');separate('DragHandle','Compose')
   local footer=p.sizeY
@@ -137,7 +146,7 @@ local function assertReadingBounds()
     end
   end
   local grip=mainForm.children.ResizeHandle.placement
-  for _,name in ipairs({'Previous','Next','Page'}) do
+  for _,name in ipairs({'ScrollTop','ScrollLatest','ScrollBar','Page'}) do
     local item=mainForm.children[name];local q=item.placement
     if item.visible then assert(q.posX+q.sizeX<=grip.posX or q.posY+q.sizeY<=grip.posY or grip.posX+grip.sizeX<=q.posX or grip.posY+grip.sizeY<=q.posY,name..' blocks resize handle') end
   end
@@ -175,11 +184,19 @@ local function collect()
     local before=mainForm.children.Page.values.value;click('Previous')
     if before==mainForm.children.Page.values.value then break end
   end
-  local result={}
+  local result,previous,previousStart={},{},nil
   for iteration=1,1000 do
     assertReadingBounds()
-    for index=1,12 do local line=mainForm.children['Line'..index];if line.visible then result[#result+1]=displayed(line) end end
+    local current={}
+    for index=1,12 do local line=mainForm.children['Line'..index];if line.visible then current[#current+1]=displayed(line) end end
+    local start=tonumber((mainForm.children.Page.values.value or ''):match('(%d+)%s*/%s*%d+%s*$')) or 1
+    -- Continuous scrolling can leave rows visible on adjacent viewports.
+    -- Deduplicate that overlap by the rendered piece start index, while still
+    -- collecting every CP936 byte exactly once across resized layouts.
+    local overlap=previousStart and math.max(0,math.min(#previous,#current,previousStart+#previous-start)) or 0
+    for index=overlap+1,#current do result[#result+1]=current[index] end
     local before=mainForm.children.Page.values.value;click('Next')
+    previous,previousStart=current,start
     if before==mainForm.children.Page.values.value then return table.concat(result):gsub('\n','') end
   end
   error('resized pagination did not terminate')
@@ -263,7 +280,7 @@ resize(490,180)
 local custom=deep(mainForm.placement)
 CBReturnData.rows={{id='short',who='',orig='',zh='73686F7274'}};click('Next')
 approx(mainForm.placement.sizeY,custom.sizeY,'message update grew custom frame')
-click('Settings');click('FontHuge');click('Settings')
+click('Settings');for _=1,4 do click('FontUp') end;click('Settings')
 assert(saved.fontSize==30 and fontSize('Line1')==expectedFont(30,490),'base font preset ignored custom scale')
 approx(mainForm.placement.sizeY,custom.sizeY,'font choice replaced player height')
 
@@ -272,8 +289,8 @@ for _,name in ipairs({'Settings','Compose'}) do
   click(name);assertOnscreen(name..' open');assertResizeAffordance()
   local w=mainForm.children
   if name=='Settings' then
-    for _,item in ipairs({'SettingsTitle','SettingsHint','FontLabel','DisplayLabel','ThemeLabel','SettingsFooter','FontNormal','FontLarge','FontHuge','Original','Nickname','ThemeSelect','Restore','Refresh'}) do within(item,w.SettingsPanel.placement) end
-    separate('FontNormal','FontLarge');separate('FontLarge','FontHuge');separate('Original','Nickname')
+    for _,item in ipairs({'SettingsTitle','SettingsHint','FontLabel','FontValue','DisplayLabel','ThemeLabel','SettingsFooter','FontDown','FontUp','Original','Nickname','Timestamp','Channel','ThemeSelect','Restore','Refresh'}) do within(item,w.SettingsPanel.placement) end
+    separate('FontDown','FontValue');separate('FontValue','FontUp');separate('Original','Nickname');separate('Timestamp','Channel')
     separate('ThemeSelect','Restore');separate('Restore','Refresh')
   else
     for _,item in ipairs({'ComposeTitle','ComposeInput','ComposeRu','ComposeEn','ComposeTranslate','ComposeCancel','ComposeFooter','ComposeState'}) do within(item,w.ComposePanel.placement) end
@@ -302,7 +319,7 @@ local function composerBounds(expected)
   if w.Page.visible then
     assert(w.Page.placement.posY+w.Page.placement.sizeY<=card.posY,'reading footer enters bottom composer')
     for i=1,12 do local line=w['Line'..i];if line.visible then assert(line.placement.posY+line.placement.sizeY<=w.Page.placement.posY+1,'reading text enters paging/composer') end end
-    for _,item in ipairs({'Previous','Next'}) do local q=w[item];if q.visible then assert(q.placement.posY+q.placement.sizeY<=card.posY,'page button enters composer') end end
+    for _,item in ipairs({'ScrollTop','ScrollLatest','ScrollBar'}) do local q=w[item];if q.visible then assert(q.placement.posY+q.placement.sizeY<=card.posY,'reader scrolling control enters composer') end end
   end
   if expected then
     local rendered=w.ComposeState.values.value
@@ -371,7 +388,7 @@ local function serviceBounds(expected)
   assert(w.ServiceAlert.values.value:gsub('\n','')==expected,'service reason changed across banner wrap')
   separate('ServiceAlert','Status');separate('ServiceAlert','Title')
   for i=1,12 do separate('ServiceAlert','Line'..i) end
-  for _,name in ipairs({'SettingsPanel','ComposePanel','Page','Previous','Next'}) do separate('ServiceAlert',name) end
+  for _,name in ipairs({'SettingsPanel','ComposePanel','Page','ScrollTop','ScrollLatest','ScrollBar'}) do separate('ServiceAlert',name) end
   local card=w.SettingsPanel.placement
   for _,name in ipairs({'FontLabel','DisplayLabel','ThemeLabel','ThemeSelect','Restore','Refresh'}) do within(name,card) end
   local lines=0;for line in (w.ServiceAlert.values.value..'\n'):gmatch('(.-)\n') do
@@ -431,7 +448,7 @@ for _,viewport in ipairs({{600,320,1},{600,320,2},{480,300,1}}) do
   for _,name in ipairs({'Settings','Compose'}) do
     click(name);assertOnscreen('small '..name);assertResizeAffordance()
     local panel=mainForm.children[name=='Settings' and 'SettingsPanel' or 'ComposePanel'].placement
-    local controls=name=='Settings' and {'FontNormal','FontLarge','FontHuge','Original','Nickname','ThemeSelect','Restore','Refresh'} or {'ComposeInput','ComposeRu','ComposeEn','ComposeTranslate','ComposeState','ComposeFooter'}
+    local controls=name=='Settings' and {'FontDown','FontValue','FontUp','Original','Nickname','Timestamp','Channel','ThemeSelect','Restore','Refresh'} or {'ComposeInput','ComposeRu','ComposeEn','ComposeTranslate','ComposeState','ComposeFooter'}
     for _,item in ipairs(controls) do within(item,panel) end
     if name=='Settings' then
       click('ThemeSelect');assertOnscreen('small theme dropdown')

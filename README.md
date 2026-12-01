@@ -1,6 +1,6 @@
 # LB_Allods_ChatBridge
 
-**巫师之怒玩家聊天翻译助手 · 1.0.10**
+**巫师之怒玩家聊天翻译助手 · 1.0.11**
 
 > 首次安装或升级请先退出旧助手和游戏，再打开新版 EXE 点击“开始翻译”，安装完成后进入游戏。只替换或打开 EXE 不会更新游戏插件。
 
@@ -14,10 +14,10 @@
 
 ## 下载与安装
 
-前往 [1.0.10 版本下载页](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/tag/v1.0.10)，在附件中选择：
+前往 [1.0.11 版本下载页](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/tag/v1.0.11)，在附件中选择：
 
-- **`LB_Allods_ChatBridge-v1.0.10.exe`**：直接下载运行。
-- **`LB_Allods_ChatBridge-v1.0.10.zip`**：解压后运行其中的同名版本 EXE，适合保存或分享。
+- **`LB_Allods_ChatBridge-v1.0.11.exe`**：直接下载运行。
+- **`LB_Allods_ChatBridge-v1.0.11.zip`**：解压后运行其中的同名版本 EXE，适合保存或分享。
 - **`SHA256SUMS.txt`**：EXE 和 ZIP 的 SHA256 校验值。
 
 运行环境：Windows，需安装 .NET Framework 4.5 或更高版本。详细的图形化使用帮助已放在 EXE 内，无需另外下载使用说明 TXT。
@@ -31,7 +31,7 @@
 ## 已有旧插件，如何升级
 
 1. 从系统托盘彻底退出旧助手，并退出游戏。只关闭窗口或最小化可能仍在后台运行；旧助手未退出时，打开新版 EXE 可能只是恢复旧窗口。
-2. 打开 `LB_Allods_ChatBridge-v1.0.10.exe`，确认游戏位置，点击“开始翻译”或“安装并开始翻译”。**点击开始才会检查并更新游戏目录中的插件，单纯替换或打开 EXE 不会更新。**
+2. 打开 `LB_Allods_ChatBridge-v1.0.11.exe`，确认游戏位置，点击“开始翻译”或“安装并开始翻译”。**点击开始才会检查并更新游戏目录中的插件，单纯替换或打开 EXE 不会更新。**
 3. 等待安装就绪后启动游戏，启用 **LB_Allods_ChatBridge** 和用户插件日志，并保持新版助手运行。升级时建议重启游戏，确保脚本与界面资源完整加载。
 
 正常升级无需先卸载。安装器保留 `Initial.lua` 译文记录和旧文件快照；具有匹配安装记录与管理标记的旧 `ChatBridgeReturn` 会自动迁移，之后须重启游戏并启用新名称。更早的 `ChatBridge` 不会自动删除，请在游戏内停用它，避免重复显示。
@@ -120,6 +120,15 @@
 希望中文玩家在巫师之怒中更方便地阅读外文聊天、参与队伍交流。让阅读和发言留在游戏内，EXE 只负责后台翻译，减少来回切换。
 
 项目 GitHub 地址：[https://github.com/ShanonAns/LB_Allods_ChatBridge](https://github.com/ShanonAns/LB_Allods_ChatBridge)。EXE 的“关于项目”提供项目主页、版本下载和问题反馈入口，并展示完整项目地址、当前版本和本次更新；历史更新默认折叠，按需展开。版本下载入口打开 GitHub 版本列表，方便查看已发布版本和完整记录。打开此页不会自动联网检查更新，点击链接时才通过浏览器访问对应页面。
+
+## 1.0.11 更新
+
+- 聊天阅读支持鼠标滚轮；仅当当前聊天记录超出可见范围时，才显示右侧可拖动滑条与“跳到顶部／回到最新”按钮。记录不足时这些控件隐藏。
+- 字号改为减号／加号逐级调整，范围 14—30、步长 2、默认 22；已有 18、20 等字号保留。
+- 新增时间戳和频道独立开关；时间戳默认关闭，频道默认显示。仅对真实采集到时间的新消息显示时间，不为旧记录补造时间。
+- 补强装备链接身份与点击事件关联，避免依赖不稳定的对象包装／装备文字逐字相同；原生提示功能仍需在实际客户端验证。
+- 关于页、教程与常见问题同步本次设置、滚动及升级说明。
+- EXE、游戏面板与安装包版本统一为 1.0.11，文件名带版本号。
 
 ## 1.0.10 更新
 
@@ -215,12 +224,12 @@
 python native/ChatBridgeReturn/build_package.py
 ```
 
-生成文件（1.0.10）：
+生成文件（1.0.11）：
 
-- `build/LB_Allods_ChatBridge-v1.0.10/LB_Allods_ChatBridge-v1.0.10.exe`
-- `build/LB_Allods_ChatBridge-v1.0.10.zip`
+- `build/LB_Allods_ChatBridge-v1.0.11/LB_Allods_ChatBridge-v1.0.11.exe`
+- `build/LB_Allods_ChatBridge-v1.0.11.zip`
 
-玩家下载请使用上面的 [1.0.10 版本下载页](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/tag/v1.0.10)；源码构建目录与发布附件分别管理。
+玩家下载请使用上面的 [1.0.11 版本下载页](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/tag/v1.0.11)；源码构建目录与发布附件分别管理。
 
 构建产物不提交到源码分支，玩家安装包从版本发布页下载。
 

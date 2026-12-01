@@ -37,7 +37,11 @@ with tempfile.TemporaryDirectory(prefix='cb-return-test-') as t:
     for p in old.glob('*.xdb'):
         for n in ET.parse(p).iter():
             ref=n.get('href')
-            if ref and not ref.startswith('/'):assert (p.parent/ref).exists(),ref
+            if ref and not ref.startswith('/'):
+                # XDB hrefs may include an XPointer fragment after the
+                # resource filename; validate the file portion only.
+                resource=ref.split('#',1)[0]
+                assert (p.parent/resource).exists(),ref
     harness=fixture.HARNESS.split('mainForm = __MAIN_FORM__')[0]
     harness+='''
 Global=function(name,value) _G[name]=value end
@@ -62,7 +66,7 @@ assert(mainForm.children.Line1.visible)
 local before=#logs
 events.EVENT_CHAT_MESSAGE({msg="private message",sender="Player",chatType=2})
 CBReturnFlushCapture()
-for i=before+1,#logs do assert(not logs[i]:find("CBRETURN|CHAT2|",1,true),"capture enabled by default") end
+for i=before+1,#logs do assert(not logs[i]:find("CBRETURN|CHAT5|",1,true),"capture enabled by default") end
 for i=1,30 do events.EVENT_SECOND_TIMER() end
 assert(reloads==0,"automatic reload enabled by default")
 reactions.button_click({widget=mainForm.children.Refresh})
@@ -78,7 +82,7 @@ CBReturnData.auto=true
 for i=1,322 do events.EVENT_CHAT_MESSAGE({msg="hello",sender="Player",chatType=-2}) end
 CBReturnFlushCapture()
 local chats=0
-for _,s in ipairs(logs) do if s:find("CBRETURN|CHAT2|",1,true) then chats=chats+1 end end
+for _,s in ipairs(logs) do if s:find("CBRETURN|CHAT5|",1,true) then chats=chats+1 end end
 assert(chats==322,"capture stopped after a lifetime cap")
 for i=1,20 do events.EVENT_SECOND_TIMER() end
 assert(reloads==1,"optional reload interval incorrect")
@@ -86,7 +90,7 @@ local countBeforeTick=chats
 events.EVENT_CHAT_MESSAGE({msg="pending timer message",sender="Player",chatType=-2})
 events.EVENT_SECOND_TIMER()
 local countAfterTick=0
-for _,s in ipairs(logs) do if s:find("CBRETURN|CHAT2|",1,true) then countAfterTick=countAfterTick+1 end end
+for _,s in ipairs(logs) do if s:find("CBRETURN|CHAT5|",1,true) then countAfterTick=countAfterTick+1 end end
 assert(countAfterTick==countBeforeTick+1,"shared timer did not flush pending capture")
 print("PASS: 322 repeated messages on a negative channel, no lifetime cap, shared timer flush, optional refresh interval")
 '''
@@ -99,7 +103,7 @@ for i=1,20 do events.EVENT_SECOND_TIMER() end
 assert(reloads==1,"paused automatic mode lost reconnect polling")
 local heartbeat=false
 for _,s in ipairs(logs) do
-  assert(not s:find("CBRETURN|CHAT2|",1,true),"paused polling emitted chat payload")
+  assert(not s:find("CBRETURN|CHAT5|",1,true),"paused polling emitted chat payload")
   if s:find("CBRETURN|HEARTBEAT|",1,true) then heartbeat=true end
 end
 assert(heartbeat,"paused liveness heartbeat missing")

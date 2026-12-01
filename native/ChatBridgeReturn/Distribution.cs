@@ -15,7 +15,7 @@ namespace ChatBridgeReturn {
 // The executable carries its own clean addon templates. Adjacent files and
 // previous installations are never used as a source for a player's new setup.
 public static class Distribution {
-    public const string Version="1.0.10";
+    public const string Version="1.0.11";
     public const string ProjectUrl="https://github.com/ShanonAns/LB_Allods_ChatBridge";
     public const string ResourcePrefix="ChatBridgeReturn.Addon.";
     static readonly string[] Required={"AddonDesc.(UIAddon).xdb","Initial.lua","ChatCapture.lua","Bridge.lua","MainForm.(WidgetForm).xdb","cbreturn-owned.txt"};
@@ -61,7 +61,8 @@ public static class Distribution {
                 while(reader.Read()) {
                     if(reader.NodeType!=XmlNodeType.Element)continue;
                     string href=reader.GetAttribute("href");
-                    if(href!=null&&!href.StartsWith("/",StringComparison.Ordinal)&&!files.ContainsKey(href))
+                    string asset=href==null?null:href.Split(new[]{'#'},2)[0];
+                    if(asset!=null&&!asset.StartsWith("/",StringComparison.Ordinal)&&!files.ContainsKey(asset))
                         throw new Exception("Missing embedded XDB reference: "+href);
                 }
             }

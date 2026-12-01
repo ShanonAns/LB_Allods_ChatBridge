@@ -12,7 +12,7 @@ end
 local function hex(value)
   return (value:gsub(".",function(c) return string.format("%02X",string.byte(c)) end))
 end
--- Keep object kind explicit in the plain CP936 text. CHAT4 also carries bounded
+-- Keep object kind explicit in the plain CP936 text. CHAT5 also carries bounded
 -- object metadata; player text is never interpreted as a format or an object.
 local itemOpen=string.char(0xA1,0xBE,0xCE,0xEF,0xC6,0xB7,0xA3,0xBA)
 local medalOpen=string.char(0xA1,0xBE,0xB3,0xC9,0xBE,0xCD,0xA3,0xBA)
@@ -71,16 +71,22 @@ pcall(function()
 end)
 persistCaptureState()
 local session=tostring(data.revision or "empty"):gsub("[^%w_-]",""):sub(1,48).."-"..generation
-local function now()
-  if common.GetLocalDateTimeMs then
+-- The official common time APIs return Unix milliseconds. The relative
+-- timer below is only for pair expiry and must never become a chat timestamp.
+local function captureTime()
+  if common and type(common.GetLocalDateTimeMs)=="function" then
     local ok,value=pcall(common.GetLocalDateTimeMs)
-    if ok and type(value)=="number" then return value end
+    if ok and exactInteger(value,0) then return value end
   end
-  if common.GetMsFromDateTime and common.GetLocalDateTime then
+  if common and type(common.GetMsFromDateTime)=="function" and type(common.GetLocalDateTime)=="function" then
     local ok,value=pcall(function() return common.GetMsFromDateTime(common.GetLocalDateTime()) end)
-    if ok and type(value)=="number" then return value end
+    if ok and exactInteger(value,0) then return value end
   end
-  return clock
+  return 0
+end
+local function now()
+  local value=captureTime()
+  return value>0 and value or clock
 end
 local failures=0
 local function failure(kind)
@@ -104,13 +110,12 @@ local function emit(item)
     end
     who=who:sub(1,last)
   end
-  if item.spans and #item.spans>0 then
-    local encoded={}
-    for _,span in ipairs(item.spans) do
-      encoded[#encoded+1]=span.start..","..span.length..","..span.color..","..span.itemId..","..span.world..","..span.play
-    end
-    log("CHAT4|"..prefix.."|"..hex(who).."|"..hex(item.body).."|"..table.concat(encoded,";"))
-  else log("CHAT2|"..prefix.."|"..hex(who).."|"..hex(item.body)) end
+  local encoded={}
+  for _,span in ipairs(item.spans or {}) do
+    encoded[#encoded+1]=span.start..","..span.length..","..span.color..","..span.itemId..","..span.world..","..span.play
+  end
+  local capturedAtMs=exactInteger(item.capturedAtMs,0) and item.capturedAtMs or 0
+  log("CHAT5|"..prefix.."|"..string.format("%.0f",capturedAtMs).."|"..hex(who).."|"..hex(item.body).."|"..table.concat(encoded,";"))
 end
 local pending={}
 local previousTime=0
@@ -135,7 +140,10 @@ local function accept(item)
       and math.abs(item.time-other.time)<500
       and (item.body==other.body or item.objects or other.objects) then
       table.remove(pending,i)
-      if not other.emitted then emit(item) end
+      if not other.emitted then
+        if other.capturedAtMs>0 then item.capturedAtMs=other.capturedAtMs end
+        emit(item)
+      end
       return
     end
   end
@@ -146,19 +154,19 @@ local function accept(item)
   end
   pending[#pending+1]=item
 end
-local function identity(p,source,body,objects,spans)
+local function identity(p,source,body,objects,spans,capturedAtMs)
   local channel=tonumber(p.chatType) or -1
   if channel~=math.floor(channel) or math.abs(channel)>999999999 then channel=-1 end
   local who=text(p.sender)
-  return {channel=channel,who=who,body=body,source=source,objects=objects,spans=spans,
+  return {channel=channel,who=who,body=body,source=source,objects=objects,spans=spans,capturedAtMs=capturedAtMs,
     envelope=tostring(channel).."\30"..who.."\30"..text(p.recipient).."\30"..tostring(p.isEcho==true)}
 end
-local function plain(p)
+local function plain(p,capturedAtMs)
   if type(p)~="table" then return end
   local body=text(p.msg)
-  if body~="" then accept(identity(p,"plain",body,false)) end
+  if body~="" then accept(identity(p,"plain",body,false,nil,capturedAtMs)) end
 end
-local function rich(p)
+local function rich(p,capturedAtMs)
   if type(p)~="table" or type(p.messages)~="table" then return end
   local indices={}
   for index in pairs(p.messages) do if type(index)=="number" and index>=0 and index==math.floor(index) then indices[#indices+1]=index end end
@@ -190,24 +198,25 @@ local function rich(p)
     end
   end
   local body=table.concat(parts)
-  if body~="" then accept(identity(p,"rich",body,objects,spans)) end
+  if body~="" then accept(identity(p,"rich",body,objects,spans,capturedAtMs)) end
 end
-local function emote(p)
+local function emote(p,capturedAtMs)
   if type(p)~="table" then return end
   local body=text(p.text);if body=="" then return end
   local who=""
   if object and object.GetName and p.id then local ok,value=pcall(object.GetName,p.id);if ok then who=text(value) end end
   -- -10001 and -10002 are internal event categories, not official CHAT_TYPE values.
-  emit({channel=-10001,who=who,body=body})
+  emit({channel=-10001,who=who,body=body,capturedAtMs=capturedAtMs})
 end
-local function notice(p)
+local function notice(p,capturedAtMs)
   if type(p)~="table" then return end
-  local body=text(p.msg);if body~="" then emit({channel=-10002,who="GM",body=body}) end
+  local body=text(p.msg);if body~="" then emit({channel=-10002,who="GM",body=body,capturedAtMs=capturedAtMs}) end
 end
 local function register(name,handler)
   local ok=pcall(function()
     advEvent.RegisterEventHandler(false,function(p)
-      local accepted=pcall(handler,p);if not accepted then failure(name) end
+      local capturedAtMs=captureTime()
+      local accepted=pcall(handler,p,capturedAtMs);if not accepted then failure(name) end
     end,name)
   end)
   if not ok then failure("register_"..name) end
