@@ -17,7 +17,7 @@ import theme_art
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-VERSION = '1.0.9'
+VERSION = '1.0.10'
 EXE_NAME = 'LB_Allods_ChatBridge-v' + VERSION + '.exe'
 PACKAGE = ROOT / ('build/LB_Allods_ChatBridge-v' + VERSION)
 ADDON = HERE / 'Addon'
@@ -323,7 +323,7 @@ def generate_addon(destination):
             y, height = (12, 30) if name == 'Title' else (40, 24) if name == 'Status' else (70, 28) if name in ('SettingsTitle', 'SettingsHint', 'FontLabel', 'DisplayLabel', 'SettingsFooter') else (64 + (int(name[4:]) - 1) * 24, 24) if name.startswith('Line') else (274, 24)
             x, y, width, height = compose_layout.get(name, (18, y, 864, height))
             write(name + '.(WidgetTextView).xdb', '''<?xml version="1.0" encoding="UTF-8"?>
-<WidgetTextView><Name>''' + name + '''</Name><Priority>220</Priority><Placement><X><Pos>''' + str(x) + '''</Pos><Size>''' + str(width) + '''</Size></X><Y><Pos>''' + str(y) + '''</Pos><Size>''' + str(height) + '''</Size></Y></Placement><TransparentInput>true</TransparentInput></WidgetTextView>''')
+<WidgetTextView><Name>''' + name + '''</Name><Priority>220</Priority><Placement><X><Pos>''' + str(x) + '''</Pos><Size>''' + str(width) + '''</Size></X><Y><Pos>''' + str(y) + '''</Pos><Size>''' + str(height) + '''</Size></Y></Placement><TransparentInput>''' + ('false' if name.startswith('Line') else 'true') + '''</TransparentInput>''' + ('<pickObjectsOnly>true</pickObjectsOnly>' if name.startswith('Line') else '') + '''</WidgetTextView>''')
     for path in destination.glob('*.xdb'):
         for node in ET.parse(path).iter():
             ref = node.get('href')

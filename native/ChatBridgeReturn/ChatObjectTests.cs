@@ -35,6 +35,30 @@ public static class ChatObjectTests {
         string metadata=ChatObjects.Encode(many.ToString(),manySpans);Check(ChatObjects.TryRead(many.ToString(),metadata,out spans)&&spans.Count==32,"32 object boundary rejected");
         manySpans.Add(new ChatObjectSpan{Start=many.Length,Length=Item.Length,Color=Green});many.Append(Item);Invalid(many.ToString(),ChatObjects.Encode(many.ToString(),manySpans));
     }
+    static ChatObjectSpan Interactive(string text,string value,long itemId,int after=0) {
+        var span=Span(text,value,Green,after);span.ItemId=itemId;span.CapturedWorldMs=ChatObjects.MaximumSafeInteger;span.CapturedPlayMs=ChatObjects.MaximumSafeInteger-42;span.HasInteractionMetadata=true;return span;
+    }
+    static void Identity(ChatObjectSpan span,long itemId,string message) {
+        Check(span.ItemId==itemId&&span.CapturedWorldMs==ChatObjects.MaximumSafeInteger&&span.CapturedPlayMs==ChatObjects.MaximumSafeInteger-42&&span.HasInteractionMetadata,message);
+    }
+    static string Wire4(Row row,int sequence=1) {return Wire(row,sequence).Replace("|CHAT3|","|CHAT4|");}
+    static void InteractionParsing() {
+        long maximum=ChatObjects.MaximumSafeInteger;string text=Item+" "+Item;Row row=WithObjects(text,Interactive(text,Item,maximum),Interactive(text,Item,maximum-1,Item.Length));
+        var spans=ChatObjects.Read(text,row.objects);Check(spans.Count==2&&spans[0].Color==Green&&spans[1].Color==Green,"same-name/color instances collapsed");
+        Identity(spans[0],maximum,"largest safe identity lost precision");Identity(spans[1],maximum-1,"adjacent large identities merged");Check(ChatObjects.Encode(text,spans)==row.objects,"six-field roundtrip changed metadata");
+        Row legacy=WithObjects(Item,Span(Item,Item,Green));var old=ChatObjects.Read(Item,legacy.objects)[0];Check(!old.HasInteractionMetadata&&old.ItemId==0&&old.CapturedWorldMs==0&&old.CapturedPlayMs==0&&ChatObjects.Encode(Item,new[]{old})==legacy.objects,"legacy object gained interaction metadata");
+        var zero=Span(Item,Item,Green);zero.HasInteractionMetadata=true;Row display=WithObjects(Item,zero);var displaySpan=ChatObjects.Read(Item,display.objects)[0];
+        Check(display.objects.EndsWith(",0,0,0",StringComparison.Ordinal)&&displaySpan.HasInteractionMetadata&&displaySpan.ItemId==0&&ChatObjects.Encode(Item,new[]{displaySpan})==display.objects,"CHAT4 display-only stamp was lost");
+        int bytes=Bridge.GameDraftEncoding.GetByteCount(Item);string prefix="1,"+bytes+","+Green+",";
+        foreach(string bad in new[]{"0,1,0","0,0,1","0,2,1","1,1,2","-1,2,1","+1,2,1","1,-2,0","1,2,-1","1,2.0,0","1,2e3,0","01,2,0","1,02,0","1,2,00","1, 2,0","١,2,0","9007199254740992,2,0","1,9007199254740992,0","1,9007199254740992,9007199254740992","1,999999999999999999999,0","1","1,2","1,2,0,0"})Invalid(Item,prefix+bad);
+        Invalid(Item,"01,"+bytes+","+Green);Invalid(Item,"1,0"+bytes+","+Green);Invalid(Item,new String('1',ChatObjects.MaximumMetadataLength+1));
+        string achievement="【成就：测试成就】";int achievementBytes=Bridge.GameDraftEncoding.GetByteCount(achievement);Invalid(achievement,"1,"+achievementBytes+","+Green+",1,2,1");
+        List<ChatObjectSpan> read;Check(ChatObjects.TryRead(achievement,"1,"+achievementBytes+","+Green+",0,0,0",out read)&&read[0].ItemId==0,"display-only achievement rejected");
+        Check(ChatObjects.TryRead(Item,prefix+"1,0,0",out read)&&read[0].ItemId==1,"initial zero clock stamp was rejected");
+        var many=new StringBuilder();var maximumSpans=new List<ChatObjectSpan>();for(int i=0;i<32;i++) {maximumSpans.Add(Interactive(Item,Item,maximum-i));maximumSpans[i].Start=many.Length;many.Append(Item);}
+        row=WithObjects(many.ToString(),maximumSpans.ToArray());Check(row.objects.Length>1024&&row.objects.Length<=ChatObjects.MaximumMetadataLength&&ChatObjects.TryRead(row.original,row.objects,out read)&&read.Count==32,"32 longest interaction stamps exceeded metadata envelope");
+        for(int i=0;i<read.Count;i++)Identity(read[i],maximum-i,"32-object identity or clock precision changed");
+    }
     static void Translation() {
         int calls=0;Func<string,Task<string>> never=delegate(string value) {calls++;throw new InvalidOperationException("unexpected translation callback: "+value);};
         foreach(string tail in new[]{"","  "," 123 "," x3"," 100g"," 10к"}) {
@@ -75,6 +99,31 @@ public static class ChatObjectTests {
         }
         text="【物品："+new String('中',1500)+"】";row=WithObjects(text,Span(text,text,Green));buffer=new ChatBuffer();buffer.Observe(new CaptureEvent{Channel=row.channel,Row=row},true);queued=buffer.Take();Check(queued!=null&&queued.original==text&&buffer.Take()==null,"single oversized object was cut or lost");Check(Translate(queued,delegate(string value) {throw new InvalidOperationException("oversized object sent online");})==text,"oversized local object was not preserved");
     }
+    static void InteractionProtocol() {
+        long maximum=ChatObjects.MaximumSafeInteger;Row row=WithObjects(Item,Interactive(Item,Item,maximum));CaptureEvent capture;
+        Check(CaptureProtocol.TryRead(Wire4(row),out capture)&&capture.Id=="fixture-1:1"&&capture.Row.objects==row.objects,"CHAT4 envelope rejected or metadata changed");Identity(ChatObjects.Read(capture.Row.original,capture.Row.objects)[0],maximum,"CHAT4 lost exact interaction values");
+        Check(!CaptureProtocol.TryRead(Wire(row),out capture),"CHAT3 accepted six-field metadata");Row legacy=WithObjects(Item,Span(Item,Item,Green));Check(!CaptureProtocol.TryRead(Wire4(legacy),out capture),"CHAT4 accepted legacy three-field metadata");
+        var zero=Span(Item,Item,Green);zero.HasInteractionMetadata=true;row=WithObjects(Item,zero);Check(CaptureProtocol.TryRead(Wire4(row),out capture),"CHAT4 zero interaction rejected");var buffer=new ChatBuffer();buffer.Observe(capture,true);Row queued=buffer.Take();Translate(queued,delegate {throw new InvalidOperationException("zero-stamp item went online");});
+        Check(queued.objects==row.objects&&queued.translatedObjects==row.objects&&ChatObjects.Read(queued.chinese,queued.translatedObjects)[0].ItemId==0,"display-only CHAT4 changed during queue/translation");
+        var text=new StringBuilder();var objects=new List<ChatObjectSpan>();for(int i=0;i<32;i++) {objects.Add(Interactive(Item,Item,maximum-i));objects[i].Start=text.Length;text.Append(Item);}
+        text.Append('a',8000-Bridge.GameDraftEncoding.GetByteCount(text.ToString()));row=WithObjects(text.ToString(),objects.ToArray());row.who=new String('中',120);string wire=Wire4(row);
+        Check(wire.Length>18000&&wire.Length<=22000&&CaptureProtocol.TryRead("Info: "+wire,out capture)&&capture.Row.original==row.original,"largest CHAT4 line did not fit its framing envelope");
+        Check(!CaptureProtocol.TryRead(new String(' ',22001-wire.Length)+wire,out capture),"overlong CHAT4 frame accepted");row.original+="a";Check(!CaptureProtocol.TryRead(Wire4(row),out capture),"CHAT4 exceeded 8000-byte body bound");
+        row=WithObjects(Item,Interactive(Item,Item,maximum));string oversized=Wire4(row).Substring(0,Wire4(row).LastIndexOf('|')+1)+new String('1',ChatObjects.MaximumMetadataLength+1);Check(!CaptureProtocol.TryRead(oversized,out capture),"CHAT4 exceeded metadata length bound");
+    }
+    static void InteractionRoundtrip() {
+        string root=Path.Combine(Path.GetTempPath(),"lb-object-clicks-"+Guid.NewGuid().ToString("N"));long maximum=ChatObjects.MaximumSafeInteger;
+        try {
+            Directory.CreateDirectory(Bridge.Addon(root));File.WriteAllText(Path.Combine(Bridge.Addon(root),"cbreturn-owned.txt"),Bridge.Folder+" clickable object fixture");
+            string text=new String('a',1499)+Item+" and "+Item+" tail";Row row=WithObjects(text,Interactive(text,Item,maximum),Interactive(text,Item,maximum-1,1500));CaptureEvent capture;
+            Check(CaptureProtocol.TryRead(Wire4(row),out capture),"clickable split source rejected");var buffer=new ChatBuffer();buffer.Observe(capture,true);var rows=new List<Row>();Row queued;
+            while((queued=buffer.Take())!=null) {Translate(queued,delegate(string value) {Check(!value.Contains("【物品："),"clickable object reached provider");return Task.FromResult("译文");});rows.Add(queued);}
+            Check(rows.Count==2&&rows[0].original.Length==1499,"object-safe boundary changed for clickable row");Bridge.Publish(root,rows,true,true);var read=Bridge.ReadRows(root);Check(read.Count==2,"clickable history lost sliced rows");int found=0;
+            for(int r=0;r<read.Count;r++) {Check(read[r].original==rows[r].original&&read[r].chinese==rows[r].chinese&&(read[r].objects??"")==(rows[r].objects??"")&&(read[r].translatedObjects??"")==(rows[r].translatedObjects??"")&&read[r].order==rows[r].order,"queue/translation/history changed object or prose data");var original=ChatObjects.Read(read[r].original,read[r].objects);var translated=ChatObjects.Read(read[r].chinese,read[r].translatedObjects);Check(original.Count==translated.Count,"translated instance count changed");for(int i=0;i<original.Count;i++) {Identity(original[i],maximum-found,"source history interaction changed");Identity(translated[i],maximum-found,"translated history interaction changed");Check(original[i].Value==Item&&translated[i].Value==Item&&original[i].Color==Green&&translated[i].Color==Green,"same named/same colored item was replaced");found++;}}
+            Check(found==2,"distinct clickable instances merged");string preserved=File.ReadAllText(Path.Combine(Bridge.Addon(root),"Initial.lua"));row=WithObjects(Item,Interactive(Item,Item,maximum));row.objects=row.objects.Replace(maximum.ToString(),"9007199254740992");bool rejected=false;try {Bridge.Publish(root,new[]{row},true,true);}catch(IOException) {rejected=true;}
+            Check(rejected&&File.ReadAllText(Path.Combine(Bridge.Addon(root),"Initial.lua"))==preserved,"invalid interaction replaced valid history");
+        }finally {if(Directory.Exists(root))Directory.Delete(root,true);}
+    }
     static void Persistence() {
         string root=Path.Combine(Path.GetTempPath(),"lb-objects-"+Guid.NewGuid().ToString("N"));
         try {
@@ -84,6 +133,6 @@ public static class ChatObjectTests {
             Check(ChatObjects.Read(read[0].chinese,read[0].translatedObjects)[0].Color==Green,"persisted quality changed");
         }finally {if(Directory.Exists(root))Directory.Delete(root,true);}
     }
-    public static void Run() {Parsing();Translation();ProtocolAndSlices();Persistence();Console.WriteLine("PASS: CHAT3 CP936 ranges, strict metadata/32-object limits, no-network equipment/counts, short English and distinct qualities, whitespace, object-safe 1500 slicing, local oversized object, translated offsets and persisted history");}
+    public static void Run() {Parsing();InteractionParsing();Translation();ProtocolAndSlices();InteractionProtocol();Persistence();InteractionRoundtrip();Console.WriteLine("PASS: CHAT2/CHAT3 compatibility, CHAT4 exact item/clock identities through capture, queue, slicing, prose-only translation and history; canonical safe integers, display-only fallback, achievements, same-name/color instances, 32-object/4096-metadata/8000-byte framing bounds and safe invalid-publication rejection");}
 }
 }

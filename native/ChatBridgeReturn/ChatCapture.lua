@@ -12,7 +12,7 @@ end
 local function hex(value)
   return (value:gsub(".",function(c) return string.format("%02X",string.byte(c)) end))
 end
--- Keep object kind explicit in the plain CP936 text. CHAT3 also carries bounded
+-- Keep object kind explicit in the plain CP936 text. CHAT4 also carries bounded
 -- object metadata; player text is never interpreted as a format or an object.
 local itemOpen=string.char(0xA1,0xBE,0xCE,0xEF,0xC6,0xB7,0xA3,0xBA)
 local medalOpen=string.char(0xA1,0xBE,0xB3,0xC9,0xBE,0xCD,0xA3,0xBA)
@@ -40,6 +40,25 @@ local function itemColor(value)
   -- A remote/expired item can be unavailable. Keep the message and use a
   -- neutral display fallback instead of inventing a purple item quality.
   return "00000000"
+end
+-- IDs and session clocks are opaque exact integers. A missing API or stale/
+-- unsupported object stays a colored label; never infer a link from its name.
+local function exactInteger(value,minimum)
+  return type(value)=="number" and value==value and value>=minimum
+    and value<=9007199254740991 and value==math.floor(value)
+end
+local function itemLink(value)
+  local ok,id,world,play=pcall(function()
+    if not mission or type(mission.GetWorldTimeMs)~="function" or type(mission.GetPlayTimeMs)~="function"
+      or not _G or _G.VAL_OBJ_TYPE_ITEM==nil or value:GetType()~=_G.VAL_OBJ_TYPE_ITEM then return nil end
+    local objectId=value:GetId()
+    local worldMs,playMs=mission.GetWorldTimeMs(),mission.GetPlayTimeMs()
+    if not exactInteger(objectId,1) or not exactInteger(worldMs,0) or not exactInteger(playMs,0)
+      or worldMs<playMs then return nil end
+    return string.format("%.0f",objectId),string.format("%.0f",worldMs),string.format("%.0f",playMs)
+  end)
+  if not ok or not id then return "0","0","0" end
+  return id,world,play
 end
 local sequence,clock=0,0
 local generation=1
@@ -88,9 +107,9 @@ local function emit(item)
   if item.spans and #item.spans>0 then
     local encoded={}
     for _,span in ipairs(item.spans) do
-      encoded[#encoded+1]=span.start..","..span.length..","..span.color
+      encoded[#encoded+1]=span.start..","..span.length..","..span.color..","..span.itemId..","..span.world..","..span.play
     end
-    log("CHAT3|"..prefix.."|"..hex(who).."|"..hex(item.body).."|"..table.concat(encoded,";"))
+    log("CHAT4|"..prefix.."|"..hex(who).."|"..hex(item.body).."|"..table.concat(encoded,";"))
   else log("CHAT2|"..prefix.."|"..hex(who).."|"..hex(item.body)) end
 end
 local pending={}
@@ -158,8 +177,11 @@ local function rich(p)
             local label=kind=="item" and itemOpen or medalOpen
             local formatted=label..text(value)..objectClose
             if #spans<32 then
+              local itemId,world,play="0","0","0"
+              if kind=="item" then itemId,world,play=itemLink(part[kind]) end
               spans[#spans+1]={start=size+1,length=#formatted,
-                color=kind=="item" and itemColor(part[kind]) or "00000000"}
+                color=kind=="item" and itemColor(part[kind]) or "00000000",
+                itemId=itemId,world=world,play=play}
             end
             append(formatted)
           else failure("object_text") end

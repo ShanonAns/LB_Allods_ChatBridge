@@ -618,6 +618,278 @@ print('PASS: chronological chat and legacy order, persistent clear with new same
 '''
 
 
+ITEM_HARNESS = r'''
+-- Native equipment links are exercised through the real display script.
+-- These mocks provide item identity and UI events, never substitute rendering.
+local w=mainForm.children
+local nativeItems,created,tooltips={},{},{}
+local worldMs,playMs=1000000,500000
+local sequence=0
+VAL_OBJ_TYPE_ITEM=2701;VAL_OBJ_TYPE_TABLE=2702;MOUSE_BUTTON_LEFT=8;TOOLTIP_ITEM=88
+mission={GetWorldTimeMs=function() return worldMs end,GetPlayTimeMs=function() return playMs end}
+itemLib={IsItem=function(id) return nativeItems[id]~=nil and nativeItems[id].isItem~=false end,
+  GetValuedObject=function(id) return nativeItems[id] end}
+local function addNative(id,name)
+  local object={id=id,text=name,kind=VAL_OBJ_TYPE_ITEM}
+  function object:GetId() return self.id end
+  function object:GetType() return self.kind end
+  function object:GetText() return self.text end
+  nativeItems[id]=object;return object
+end
+common.CreateValuedObject=function(text,token,mask,doubleMask)
+  assert(type(text)=='string' and type(token)=='table','custom valued object lost its literal text or private table')
+  assert(mask==MOUSE_BUTTON_LEFT and doubleMask==0,'custom valued object uses the wrong native four-argument signature')
+  local object={text=text,token=token,fixtureLink=true}
+  function object:GetId() return self.token end
+  function object:GetText() return self.text end
+  function object:GetType() return VAL_OBJ_TYPE_TABLE end
+  created[#created+1]=object;return object
+end
+common.CallTooltip=function(show,parameters)
+  if show then
+    assert(parameters.tooltip==TOOLTIP_ITEM and parameters.tooltipLocker==true,'native item tooltip kind or locker flag lost')
+    assert(type(parameters.itemId)=='number' and nativeItems[parameters.itemId],'tooltip received a synthetic rather than native item ID')
+    assert(type(parameters.rect)=='table' and parameters.rect.x1 and parameters.rect.x2,'tooltip lost its widget rectangle')
+  else assert(parameters==nil,'tooltip hiding retained item arguments') end
+  tooltips[#tooltips+1]={show=show,parameters=parameters}
+end
+for _,line in pairs(w) do
+  function line:GetRealRect()
+    local p=self.placement;return {x1=p.posX,y1=p.posY,x2=p.posX+p.sizeX,y2=p.posY+p.sizeY}
+  end
+end
+local nativeCreate,nativeTooltip=common.CreateValuedObject,common.CallTooltip
+local nativeIsItem,nativeObject=itemLib.IsItem,itemLib.GetValuedObject
+local nativeWorld,nativePlay=mission.GetWorldTimeMs,mission.GetPlayTimeMs
+local itemOpening=string.char(0xA1,0xBE,0xCE,0xEF,0xC6,0xB7,0xA3,0xBA)
+local itemClosing=string.char(0xA1,0xBF)
+local cjkName=string.char(0xD3,0xA1,0xBD,0xE4)
+local function encoded(value) return (value:gsub('.',function(c) return string.format('%02X',c:byte()) end)) end
+local function decimal(value) return type(value)=='number' and string.format('%.0f',value) or value end
+local function record(first,length,id,world,play,color)
+  return table.concat({decimal(first),decimal(length),color or 'FF00E526',decimal(id),decimal(world or 1000000),decimal(play or 500000)},',')
+end
+local function itemRow(id,name,world,play,color)
+  local object=itemOpening..'['..name..']'..itemClosing
+  return {id='item-row',channel=CHAT_TYPE_PARTY,who='',orig=encoded('buy '..object),zh=encoded('sell '..object),
+    objects=record(5,#object,id,world,play,color),translatedObjects=record(6,#object,id,world,play,color)},object
+end
+local function button(name) reactions.button_click{widget=w[name]} end
+local function reload()
+  local before=#logs
+  assert(loadfile(__BRIDGE__))()
+  for index=before+1,#logs do assert(logs[index]~='CBRETURN|RENDER_FAILED','equipment fixture caused a caught display render failure') end
+end
+local function fresh(rows,options)
+  options=options or {};sequence=sequence+1
+  saved={fontSize=22,showOriginal=options.original==true,showNickname=false,theme='native',displayVersion=3,
+    inlineVersion=1,clearedIds={},partX=0.02,partY=0.12}
+  converter={fullVirtualSizeX=1920,fullVirtualSizeY=1080,realSizeX=3840,realSizeY=2160}
+  CBReturnData={revision='items-'..sequence,capture=true,auto=options.auto==true,refreshSeconds=2,rowOrder='oldest-first',rows=rows}
+  created={};tooltips={};reload()
+end
+local function visibleLinks()
+  local result={}
+  for index=1,12 do
+    local line=w['Line'..index]
+    if line.visible then
+      for name in (line.format or ''):gmatch("<r name='([^']+)' parsing='no'/>") do
+        local object=line.values[name]
+        if type(object)=='table' and object.fixtureLink then result[#result+1]={object=object,widget=line,slot=name} end
+      end
+    end
+  end
+  return result
+end
+local function showCount() local count=0;for _,entry in ipairs(tooltips) do if entry.show then count=count+1 end end;return count end
+local function noOpen(fn,reason) local before=showCount();fn();assert(showCount()==before,reason) end
+local function hover(link,active) events.EVENT_VALUED_OBJECT_MOUSEOVER{object=link.object,widget=link.widget,isActive=active} end
+local function clicked(link,mouseButton) events.EVENT_VALUED_OBJECT_CLICKED{object=link.object,widget=link.widget,mouseButton=mouseButton or MOUSE_BUTTON_LEFT} end
+local function assertTooltip(link,id)
+  local last=tooltips[#tooltips]
+  assert(last and last.show and last.parameters.itemId==id,'equipment event opened the wrong native item instance')
+  local expected=link.widget:GetRealRect();local actual=last.parameters.rect
+  assert(actual.x1==expected.x1 and actual.y1==expected.y1 and actual.x2==expected.x2 and actual.y2==expected.y2,'tooltip rectangle does not belong to the visible text widget')
+end
+local function unlinked(row,reason,literal)
+  fresh({row});assert(#visibleLinks()==0,reason)
+  assert(type(w.Line1.values.value)=='string' and w.Line1.values.value:find(literal or '[Sword]',1,true),'safe equipment fallback lost literal chat text: '..reason)
+end
+addNative(4101,'Sword');addNative(4102,'[Sword]')
+do
+  fresh({(itemRow(4101,'Sword'))},{original=true})
+  local links=visibleLinks();assert(#links==2,'translation and original must both expose independent equipment runs')
+  assert(links[1].slot:match('^part') and links[2].slot:match('^originalPart'),'translated/original equipment binding slots were mixed')
+  assert(links[1].object~=links[2].object and links[1].object:GetText()=='[Sword]','equipment wrapper lost literal brackets or reused a fragment object')
+  for _,link in ipairs(links) do
+    hover(link,true);assertTooltip(link,4101);hover(link,false);assert(tooltips[#tooltips].show==false,'equipment mouse leave did not close its tooltip')
+    clicked(link);assertTooltip(link,4101);hover(link,false)
+  end
+  noOpen(function() clicked(links[1],MOUSE_BUTTON_LEFT+1) end,'non-left click opened equipment')
+  links[1].object.GetId=function(self) return copy(self.token) end
+  hover(links[1],true);assertTooltip(links[1],4101);clicked(links[1]);assertTooltip(links[1],4101);hover(links[1],false)
+  local object=itemOpening..'[Sword]'..itemClosing
+  fresh({{id='same-name-color',channel=77,who='',orig='',zh=encoded(object..object),
+    translatedObjects=record(1,#object,4101)..';'..record(#object+1,#object,4102)}})
+  links=visibleLinks();assert(#links==2,'adjacent same-name/same-quality equipment instances were merged')
+  clicked(links[1]);assertTooltip(links[1],4101);clicked(links[2]);assertTooltip(links[2],4102)
+end
+do
+  fresh({(itemRow(4101,'Sword'))});local link=visibleLinks()[1]
+  local fake={GetId=function() return link.object:GetId() end}
+  local unrelated={GetId=function() return {} end}
+  local hostile={GetId=function() error('fixture object unavailable') end}
+  for _,event in ipairs({{}, {object=link.object}, {widget=link.widget},
+    {object=fake,widget=link.widget}, {object=unrelated,widget=link.widget}, {object=hostile,widget=link.widget},
+    {object=link.object,widget=w.Title}, {object=17,widget=link.widget}}) do
+    event.isActive=true;event.mouseButton=MOUSE_BUTTON_LEFT
+    noOpen(function() events.EVENT_VALUED_OBJECT_MOUSEOVER(event);events.EVENT_VALUED_OBJECT_CLICKED(event) end,'unbound, forged or wrong-widget event opened equipment')
+  end
+  noOpen(function() events.EVENT_VALUED_OBJECT_MOUSEOVER(nil);events.EVENT_VALUED_OBJECT_CLICKED(false) end,'malformed equipment event opened a tooltip')
+  fresh({(itemRow(4101,'Sword'))},{original=true});local links=visibleLinks()
+  hover(links[1],true);hover(links[2],true);assertTooltip(links[2],4101)
+  local before=#tooltips;hover(links[1],false);assert(#tooltips==before,'stale mouse leave closed another equipment fragment tooltip')
+  hover(links[2],false);assert(tooltips[#tooltips].show==false,'active mouse leave failed to close equipment')
+end
+do
+  local row,object=itemRow(4101,'Sword')
+  row.translatedObjects='6,'..#object..',FF00E526';unlinked(row,'legacy color-only metadata became clickable')
+  row.translatedObjects=record(6,#object,0,'0','0');unlinked(row,'zero identity became clickable')
+  row.translatedObjects=nil;unlinked(row,'typed/legacy item text invented an item identity',object)
+  row=itemRow(4101,'Sword',nil,nil,'00000000');fresh({row});assert(#visibleLinks()==1,'valid unknown-quality item lost its native identity')
+  clicked(visibleLinks()[1]);assertTooltip(visibleLinks()[1],4101)
+  for _,id in ipairs({'-1','1.5','NaN','inf','1e3','04101','9007199254740992','9007199254740993'}) do
+    row,object=itemRow(id,'Sword');unlinked(row,'unsafe item identity accepted: '..id,object)
+  end
+  for _,times in ipairs({{'1000000','500000.5'},{'1000000','-1'},{'1000000','0500000'},
+    {'9007199254740992','500000'},{'1000000','9007199254740992'},{'499999','500000'},{'1e6','500000'}}) do
+    row,object=itemRow(4101,'Sword',times[1],times[2]);unlinked(row,'malformed captured clocks accepted',object)
+  end
+  row,object=itemRow(0,'Sword','1','0');unlinked(row,'zero item ID retained nonzero lifetime metadata',object)
+  local medal=string.char(0xA1,0xBE,0xD1,0xAB,0xD5,0xC2,0xA3,0xBA)..'[Sword]'..itemClosing
+  unlinked({id='medal',who='',orig='',zh=encoded(medal),translatedObjects=record(1,#medal,4101)},'medal became an equipment link',medal)
+  local maximum=9007199254740991;addNative(maximum,'Sword');fresh({(itemRow(maximum,'Sword'))})
+  local link=visibleLinks()[1];assert(link,'maximum safe native item ID was rounded or rejected');clicked(link);assertTooltip(link,maximum)
+end
+do
+  local row=itemRow(4101,'Sword')
+  for _,change in ipairs({
+    {common,'CreateValuedObject',false},{common,'CreateValuedObject',function() error('fixture create failure') end},
+    {common,'CreateValuedObject',function() return nil end},{common,'CallTooltip',false},
+    {itemLib,'IsItem',false},{itemLib,'IsItem',function() error('fixture IsItem failure') end},
+    {itemLib,'IsItem',function() return 1 end},{itemLib,'GetValuedObject',false},
+    {itemLib,'GetValuedObject',function() error('fixture item lookup failure') end},{itemLib,'GetValuedObject',function() return nil end},
+    {mission,'GetWorldTimeMs',false},{mission,'GetPlayTimeMs',false},
+    {mission,'GetWorldTimeMs',function() error('fixture world clock failure') end},
+    {mission,'GetPlayTimeMs',function() error('fixture play clock failure') end}}) do
+    local owner,key,replacement=change[1],change[2],change[3];local old=owner[key]
+    owner[key]=replacement or nil;unlinked(row,'missing/throwing native API did not degrade to literal equipment: '..key);owner[key]=old
+  end
+  local oldMission,oldItems=mission,itemLib
+  mission=nil;unlinked(row,'missing mission library accepted equipment');mission=oldMission
+  itemLib=nil;unlinked(row,'missing item library accepted equipment');itemLib=oldItems
+  for _,name in ipairs({'VAL_OBJ_TYPE_ITEM','MOUSE_BUTTON_LEFT','TOOLTIP_ITEM'}) do
+    local old=_G[name];_G[name]=nil;unlinked(row,'missing native symbol accepted equipment: '..name);_G[name]=old
+  end
+  local oldRegister=common.RegisterEventHandler
+  for _,missing in ipairs({'EVENT_VALUED_OBJECT_MOUSEOVER','EVENT_VALUED_OBJECT_CLICKED'}) do
+    common.RegisterEventHandler=function(fn,name) if name==missing then error('fixture unsupported item event') end;oldRegister(fn,name) end
+    unlinked(row,'partially unavailable native events left clickable equipment')
+  end
+  common.RegisterEventHandler=oldRegister
+  local object=nativeItems[4101]
+  for _,change in ipairs({{'kind',VAL_OBJ_TYPE_TABLE},{'id',4102},{'text','Another Sword'},{'text',17},
+    {'GetType',false},{'GetId',false},{'GetText',false},{'GetType',function() error('fixture native type failure') end},
+    {'GetId',function() error('fixture native ID failure') end},{'GetText',function() error('fixture native text failure') end}}) do
+    local key,replacement=change[1],change[2];local old=object[key];object[key]=replacement or nil
+    unlinked(row,'mismatched or unavailable native object accepted: '..key);object[key]=old
+  end
+  local oldFrom=userMods.FromWString;userMods.FromWString=function() error('fixture WString access failure') end
+  unlinked(row,'native name conversion failure hid safe fallback');userMods.FromWString=oldFrom
+end
+do
+  local row=itemRow(4101,'Sword')
+  for _,clock in ipairs({{1000001,500001},{1000000,500001},{1000001,500000}}) do
+    unlinked(itemRow(4101,'Sword',clock[1],clock[2]),'future captured clock became clickable')
+  end
+  worldMs,playMs=1010000,1000;unlinked(row,'cross-login item identity survived a changed session clock pair')
+  worldMs,playMs=1000000,500000
+  fresh({(itemRow(4101,'Sword',990000,488000))});assert(#visibleLinks()==1,'configured 2-second session tolerance was rejected')
+  unlinked(itemRow(4101,'Sword',990000,487999),'session difference outside 2-second tolerance was accepted')
+  for _,bad in ipairs({-1,0.5,9007199254740992,math.huge,0/0,'1000000'}) do
+    worldMs=bad;unlinked(row,'invalid live world clock became clickable');worldMs=1000000
+    playMs=bad;unlinked(row,'invalid live play clock became clickable');playMs=500000
+  end
+  worldMs,playMs=400000,500000;unlinked(row,'reversed live clocks became clickable')
+  worldMs,playMs=1000000+86400000,500000+86400000
+  fresh({row});local link=visibleLinks()[1];assert(link,'same-session history acquired an arbitrary age TTL');clicked(link);assertTooltip(link,4101)
+  worldMs,playMs=1000000,500000
+  for _,change in ipairs({{'text','Changed Sword'},{'kind',VAL_OBJ_TYPE_TABLE},{'id',4102},{'isItem',false}}) do
+    fresh({row});link=visibleLinks()[1];local object=nativeItems[4101];local key,value=change[1],change[2];local old=object[key]
+    object[key]=value;noOpen(function() hover(link,true);clicked(link) end,'item identity was not rechecked at interaction time: '..key);object[key]=old
+  end
+  fresh({row});link=visibleLinks()[1];worldMs,playMs=1010000,1000
+  noOpen(function() hover(link,true);clicked(link) end,'session was not rechecked at interaction time');worldMs,playMs=1000000,500000
+  fresh({row});link=visibleLinks()[1]
+  local getRect=link.widget.GetRealRect
+  for _,broken in ipairs({function() error('fixture rectangle unavailable') end,function() return false end}) do
+    link.widget.GetRealRect=broken;noOpen(function() hover(link,true);clicked(link) end,'unavailable widget rectangle opened equipment')
+  end
+  link.widget.GetRealRect=getRect
+  common.CallTooltip=function() error('fixture tooltip unavailable') end
+  noOpen(function() hover(link,true);clicked(link) end,'throwing tooltip API was reported as an open tooltip');common.CallTooltip=nativeTooltip
+end
+do
+  local name=string.rep(cjkName,240)..'LONG_ITEM_END';addNative(4103,name)
+  fresh({(itemRow(4103,name))},{original=true})
+  for index=1,100 do local before=w.Page.values.value;button('Previous');if before==w.Page.values.value then break end end
+  local translated,original={},{};local pages,fragments=0,0
+  for index=1,100 do
+    pages=pages+1;local links=visibleLinks();assert(#links>0,'long equipment name disappeared from a page')
+    for _,link in ipairs(links) do
+      fragments=fragments+1;local target=link.slot:match('^originalPart') and original or translated
+      target[#target+1]=link.object:GetText();hover(link,true);assertTooltip(link,4103);clicked(link);assertTooltip(link,4103)
+    end
+    local before=w.Page.values.value;local old=links[1];button('Next')
+    assert(tooltips[#tooltips].show==false,'pagination failed to hide the equipment tooltip')
+    noOpen(function() hover(old,true);clicked(old) end,'paged-out equipment fragment remained interactive')
+    if before==w.Page.values.value then break end
+    assert(index<100,'long equipment pagination did not terminate')
+  end
+  assert(pages>1 and fragments>4,'long name fixture did not exercise multiple pages and fragments')
+  assert(table.concat(translated)=='['..name..']','CP936 wrapping lost or duplicated translated equipment name bytes')
+  assert(table.concat(original)=='['..name..']','CP936 wrapping lost or duplicated original equipment name bytes')
+end
+do
+  local rows={};for index=1,30 do rows[index]=itemRow(4101,'Sword');rows[index].id='cleanup-'..index end
+  fresh(rows);local link=visibleLinks()[1];hover(link,true);button('Previous')
+  assert(tooltips[#tooltips].show==false,'page change retained equipment tooltip');noOpen(function() clicked(link) end,'page change retained an old item binding')
+  link=visibleLinks()[1];hover(link,true);button('Clear')
+  assert(tooltips[#tooltips].show==false and #visibleLinks()==0,'clear retained an item tooltip or binding');noOpen(function() clicked(link) end,'cleared equipment remained clickable')
+  fresh({(itemRow(4101,'Sword'))});link=visibleLinks()[1];hover(link,true);local before=reloads;button('Refresh')
+  assert(tooltips[#tooltips].show==false and reloads==before+1,'manual refresh failed to hide equipment and invoke native reload')
+  noOpen(function() clicked(link) end,'refresh retained old equipment bindings');reload();noOpen(function() clicked(link) end,'managed reload reused old equipment userdata')
+  fresh({(itemRow(4101,'Sword'))},{auto=true});link=visibleLinks()[1];hover(link,true);before=reloads
+  for tick=1,59 do events.EVENT_SECOND_TIMER();if tick==30 then hover(link,true) end end
+  assert(reloads==before and tooltips[#tooltips].show,'automatic reload interrupted equipment reading')
+  events.EVENT_SECOND_TIMER();assert(reloads==before+1 and tooltips[#tooltips].show==false,'60-second tooltip limit did not release automatic refresh')
+  fresh({(itemRow(4101,'Sword'))},{auto=true});link=visibleLinks()[1];hover(link,true);before=reloads
+  for tick=1,5 do events.EVENT_SECOND_TIMER() end;assert(reloads==before,'automatic refresh ignored active equipment tooltip')
+  hover(link,false);events.EVENT_SECOND_TIMER();assert(reloads==before+1,'automatic refresh did not resume after equipment mouse leave')
+  fresh({(itemRow(4101,'Sword'))},{auto=true});link=visibleLinks()[1];hover(link,true);before=reloads
+  nativeItems[4101].isItem=false;events.EVENT_SECOND_TIMER();events.EVENT_SECOND_TIMER()
+  assert(reloads==before+1 and tooltips[#tooltips].show==false,'invalidated native item blocked automatic refresh');nativeItems[4101].isItem=nil
+  fresh({(itemRow(4101,'Sword'))},{auto=true});link=visibleLinks()[1];before=reloads
+  common.CallTooltip=function() error('fixture tooltip failure') end;hover(link,true)
+  events.EVENT_SECOND_TIMER();events.EVENT_SECOND_TIMER();common.CallTooltip=nativeTooltip
+  assert(reloads==before+1,'failed native tooltip suppressed automatic refresh')
+end
+assert(common.CreateValuedObject==nativeCreate and common.CallTooltip==nativeTooltip,'equipment fixture leaked native UI overrides')
+assert(itemLib.IsItem==nativeIsItem and itemLib.GetValuedObject==nativeObject and mission.GetWorldTimeMs==nativeWorld and mission.GetPlayTimeMs==nativePlay,'equipment fixture leaked native identity overrides')
+print('PASS: native equipment hover/click IDs, distinct same-name instances, translated/original links, lossless long CP936 links across pages, forged/stale event rejection, legacy and invalid API/session/identity fallbacks, cleanup and bounded tooltip refresh suspension. Offline Lua fixture; live-game tooltips remain to confirm.')
+'''
+
+
 def main():
     source = HERE / 'Bridge.lua'
     source.read_text(encoding='ascii')
@@ -651,10 +923,26 @@ def main():
         test = directory / 'display.lua'
         test.write_text(text, encoding='ascii')
         subprocess.run([str(fixture.COMPILER), str(test)], check=True)
+        item_text = HARNESS.split("CBReturnData={revision='fixture'", 1)[0] + ITEM_HARNESS
+        item_text = item_text.replace('__FORM__', widget_expression(addon / 'MainForm.(WidgetForm).xdb'))
+        for key, value in values.items():
+            item_text = item_text.replace(key, value)
+        item_test = directory / 'display_items.lua'
+        item_test.write_text(item_text, encoding='ascii')
+        subprocess.run([str(fixture.COMPILER), str(item_test)], check=True)
         main_form = ET.parse(addon / 'MainForm.(WidgetForm).xdb').getroot()
         assert main_form.findtext('Name') == 'LB_Allods_ChatBridge'
         child_refs = {item.get('href') for item in main_form.findall('Children/Item')}
         assert 'ReaderPanel.(WidgetPanel).xdb' in child_refs, 'reader backdrop widget is missing'
+        lines = {'Line' + str(index) for index in range(1, 13)}
+        for name in lines:
+            line = ET.parse(addon / (name + '.(WidgetTextView).xdb')).getroot()
+            assert line.findtext('TransparentInput') == 'false', 'equipment reader does not receive valued-object input: ' + name
+            assert line.findtext('pickObjectsOnly') == 'true', 'reader intercepts ordinary text clicks: ' + name
+        for path in addon.glob('*.(WidgetTextView).xdb'):
+            text_view = ET.parse(path).getroot()
+            if text_view.findtext('Name') not in lines:
+                assert text_view.findtext('TransparentInput') == 'true', 'non-chat text became an input interceptor: ' + path.name
         reader = ET.parse(addon / 'ReaderPanel.(WidgetPanel).xdb').getroot()
         assert reader.findtext('Priority') == '10' and reader.findtext('TransparentInput') == 'true'
         assert reader.find('BackLayer').get('href') == 'SettingsBackground.(WidgetLayerTiledTexture).xdb'

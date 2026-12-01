@@ -78,7 +78,7 @@ local function records()
   for _,value in ipairs(logs) do
     local session,seq,channel,who,body=value:match('^CBRETURN|CHAT2|([^|]+)|(%d+)|(-?%d+)|(%x*)|(%x+)$')
     local spans=nil
-    if not session then session,seq,channel,who,body,spans=value:match('^CBRETURN|CHAT3|([^|]+)|(%d+)|(-?%d+)|(%x*)|(%x+)|([%dA-F,;]+)$') end
+    if not session then session,seq,channel,who,body,spans=value:match('^CBRETURN|CHAT4|([^|]+)|(%d+)|(-?%d+)|(%x*)|(%x+)|([%dA-F,;]+)$') end
     if session then result[#result+1]={session=session,seq=tonumber(seq),channel=tonumber(channel),who=who,body=body,spans=spans} end
   end
   return result
@@ -96,7 +96,7 @@ assert(saved.generation==1,'initial session generation incorrect')
 clear()
 plain('PRIVATE_FIXTURE_BODY',-2,'PRIVATE_FIXTURE_WHO')
 flush()
-assert(count('SEEN2')==1 and count('CHAT2')==0 and count('CHAT3')==0,'disabled capture emitted payload or lost reception statistic')
+assert(count('SEEN2')==1 and count('CHAT2')==0 and count('CHAT4')==0,'disabled capture emitted payload or lost reception statistic')
 for _,value in ipairs(logs) do
   assert(not value:find('PRIVATE_FIXTURE',1,true) and not value:find(hex('PRIVATE_FIXTURE_BODY'),1,true) and not value:find(hex('PRIVATE_FIXTURE_WHO'),1,true),'disabled capture leaked text/name')
 end
@@ -157,7 +157,7 @@ flush()
 all=records()
 local itemMedalBody=hex('prefix')..'A1BECEEFC6B7A3BA'..hex('[Item]')..'A1BF'..'A1BEB3C9BECDA3BA'..hex('[Medal]')..'A1BF'..hex('tail')
 assert(#all==1 and all[1].body==itemMedalBody,'zero-index/sparse parts, object order, or item/medal labels lost')
-assert(all[1].spans=='7,16,00000000;23,17,00000000','object byte spans or unknown-quality fallback incorrect')
+assert(all[1].spans=='7,16,00000000,0,0,0;23,17,00000000,0,0,0','object byte spans or unknown-quality fallback incorrect')
 clear()
 local expectedColors={'FF999999','FFDCDCDC','FF00E526','FF2080FF','FFC040FF','FFFF8000','FF00FFD2','FFE0FF40','FFFB5EAD'}
 local chinese=string.char(0xD6,0xD0)
@@ -173,7 +173,7 @@ end
 flush();all=records()
 assert(#all==#qualityEnums and qualityQueries==#qualityEnums,'documented quality lookup was not used once per item')
 for index,row in ipairs(all) do
-  assert(row.spans=='6,14,'..expectedColors[index],'official quality RGB or 1-based CP936 span damaged')
+  assert(row.spans=='6,14,'..expectedColors[index]..',0,0,0','official quality RGB or 1-based CP936 span damaged')
   assert(row.body==hex(chinese..'hi ')..'A1BECEEFC6B7A3BA'..hex(itemName)..'A1BF'..hex(' tail'),'quality capture changed visible text')
 end
 clear()
@@ -183,14 +183,14 @@ events.EVENT_CHAT_MESSAGE_WITH_OBJECTS{sender='QualityFixture',chatType=5,messag
   [2]={item={GetText=function() return 'same' end,GetId=function() return ITEM_QUALITY_RARE end}},
 }}
 flush();all=records()
-assert(#all==1 and all[1].spans=='1,14,FF00E526;18,14,FFC040FF','duplicate names with different real qualities conflated')
+assert(#all==1 and all[1].spans=='1,14,FF00E526,0,0,0;18,14,FFC040FF,0,0,0','duplicate names with different real qualities conflated')
 clear()
 local function fallbackItem(getId)
   events.EVENT_CHAT_MESSAGE_WITH_OBJECTS{sender='FallbackFixture',chatType=5,messages={
     [0]={text='hi guys '},[1]={item={GetText=function() return itemName end,GetId=getId}},
   }}
   flush();local rows=records()
-  assert(#rows==1 and rows[1].spans=='9,14,00000000','unavailable quality lost item or invented quality')
+  assert(#rows==1 and rows[1].spans=='9,14,00000000,0,0,0','unavailable quality lost item or invented quality')
   clear()
 end
 fallbackItem(function() return 999999 end) -- new/unknown quality
@@ -201,6 +201,60 @@ local savedGetQuality=itemLib.GetQuality;itemLib.GetQuality=function() error('qu
 fallbackItem(function() return ITEM_QUALITY_COMMON end);itemLib.GetQuality=savedGetQuality
 local savedCommon=ITEM_QUALITY_COMMON;ITEM_QUALITY_COMMON=nil
 fallbackItem(function() return savedCommon end);ITEM_QUALITY_COMMON=savedCommon
+-- Clickable metadata is emitted only for genuine runtime item objects with
+-- exact identities and game-session clocks. All other cases remain readable.
+VAL_OBJ_TYPE_ITEM=709
+local linkWorld,linkPlay=1800000000123,123456
+mission={GetWorldTimeMs=function() return linkWorld end,GetPlayTimeMs=function() return linkPlay end}
+local function linkedObject(id,kind,getId)
+  return {GetText=function() return 'same' end,GetType=function() return kind or VAL_OBJ_TYPE_ITEM end,
+    GetId=getId or function() return id end}
+end
+local function linkRecord(item)
+  clear()
+  events.EVENT_CHAT_MESSAGE_WITH_OBJECTS{sender='LinkFixture',chatType=5,messages={[0]={item=item}}}
+  flush();local rows=records();assert(#rows==1 and rows[1].body=='A1BECEEFC6B7A3BA'..hex('same')..'A1BF','link metadata changed item text')
+  assert(#rows[1].spans<=4096,'object metadata exceeds shared bound')
+  return rows[1].spans
+end
+assert(linkRecord(linkedObject(1001))=='1,14,00000000,1001,1800000000123,123456','genuine item identity/session clocks lost')
+assert(linkRecord(linkedObject(9007199254740991))=='1,14,00000000,9007199254740991,1800000000123,123456','safe maximum id lost decimal precision')
+clear()
+events.EVENT_CHAT_MESSAGE_WITH_OBJECTS{sender='LinkFixture',chatType=5,messages={
+  [0]={item=linkedObject(1001)},[1]={item=linkedObject(1002)},
+}}
+flush();all=records()
+assert(#all==1 and all[1].spans=='1,14,00000000,1001,1800000000123,123456;15,14,00000000,1002,1800000000123,123456','same-name item identities conflated')
+for _,id in ipairs({0,-1,0.5,9007199254740992,math.huge,-math.huge,'1001'}) do
+  assert(linkRecord(linkedObject(id))=='1,14,00000000,0,0,0','unsafe/non-integer object id became clickable')
+end
+assert(linkRecord(linkedObject(0/0))=='1,14,00000000,0,0,0','NaN object id became clickable')
+assert(linkRecord(linkedObject(1001,710))=='1,14,00000000,0,0,0','wrong native object type became an item link')
+assert(linkRecord(linkedObject(1001,nil,function() error('id unavailable') end))=='1,14,00000000,0,0,0','GetId failure lost colored fallback')
+local noType=linkedObject(1001);noType.GetType=nil
+assert(linkRecord(noType)=='1,14,00000000,0,0,0','older object without type became clickable')
+local savedType=VAL_OBJ_TYPE_ITEM;VAL_OBJ_TYPE_ITEM=nil
+assert(linkRecord(linkedObject(1001))=='1,14,00000000,0,0,0','missing runtime item type guessed');VAL_OBJ_TYPE_ITEM=savedType
+local savedMission=mission;mission=nil
+assert(linkRecord(linkedObject(1001))=='1,14,00000000,0,0,0','missing game clocks guessed');mission=savedMission
+local savedWorld=mission.GetWorldTimeMs
+mission.GetWorldTimeMs=nil
+assert(linkRecord(linkedObject(1001))=='1,14,00000000,0,0,0','missing world clock guessed')
+mission.GetWorldTimeMs=function() error('world clock unavailable') end
+assert(linkRecord(linkedObject(1001))=='1,14,00000000,0,0,0','clock failure lost readable fallback')
+mission.GetWorldTimeMs=savedWorld
+for _,sample in ipairs({{-1,0},{1800000000123,-1},{100,101},{1800000000123,1.5},{9007199254740992,1},{'1800000000123',1},{math.huge,1}}) do
+  linkWorld,linkPlay=sample[1],sample[2]
+  assert(linkRecord(linkedObject(1001))=='1,14,00000000,0,0,0','invalid game clocks accepted')
+end
+linkWorld,linkPlay=1800000000123,123456
+local savedPlay=mission.GetPlayTimeMs;mission.GetPlayTimeMs=nil
+assert(linkRecord(linkedObject(1001))=='1,14,00000000,0,0,0','missing play clock guessed');mission.GetPlayTimeMs=savedPlay
+clear()
+events.EVENT_CHAT_MESSAGE_WITH_OBJECTS{sender='LinkFixture',chatType=5,messages={[0]={medal=linkedObject(1001)}}}
+flush();all=records()
+assert(#all==1 and all[1].spans=='1,14,00000000,0,0,0','achievement became a clickable item')
+clear();mission=nil;VAL_OBJ_TYPE_ITEM=nil
 local many={}
 for index=0,39 do many[index]={item={GetText=function() return 'X' end,GetId=function() return ITEM_QUALITY_COMMON end}} end
 events.EVENT_CHAT_MESSAGE_WITH_OBJECTS{sender='BoundFixture',chatType=5,messages=many}
@@ -212,7 +266,7 @@ events.EVENT_CHAT_MESSAGE_WITH_OBJECTS{sender='PRIVATE_FIXTURE_WHO',chatType=5,m
   [0]={item={GetText=function() return 'PRIVATE_FIXTURE_BODY' end,GetId=function() return ITEM_QUALITY_COMMON end}},
 }}
 flush()
-assert(count('SEEN2')==1 and count('CHAT2')==0 and count('CHAT3')==0,'disabled rich capture leaked object data')
+assert(count('SEEN2')==1 and count('CHAT2')==0 and count('CHAT4')==0,'disabled rich capture leaked object data')
 for _,value in ipairs(logs) do assert(not value:find(hex('PRIVATE_FIXTURE_BODY'),1,true) and not value:find(hex('PRIVATE_FIXTURE_WHO'),1,true),'disabled rich capture leaked object name/sender') end
 CBReturnData.capture=true
 clear()
@@ -272,7 +326,7 @@ local second=records()[1]
 assert(first.session~=second.session,'plugin reload reused transport event ids')
 clear();localizedNpcEvents()
 if mode=='date' or mode=='throw' then assert(dateCalls>0,'documented date fallback not used') end
-print('PASS: capture '..mode..' clock, 2500 messages, privacy off, dynamic channels, paired source dedupe, legitimate repeats, zero/sparse object fragments, ordered item/medal labels, nine official quality colors, CP936 object spans, unavailable quality fallback, 32-object bound, emote/notice, localized NPC sources unsubscribed/no API reads, CP936 boundaries, visible errors, timer flush, session reload')
+print('PASS: capture '..mode..' clock, 2500 messages, privacy off, dynamic channels, paired source dedupe, legitimate repeats, zero/sparse object fragments, ordered item/medal labels, nine official quality colors, CP936 object spans, bounded CHAT4 exact item/session metadata and safe unclickable fallback, unavailable quality fallback, 32-object bound, emote/notice, localized NPC sources unsubscribed/no API reads, CP936 boundaries, visible errors, timer flush, session reload')
 '''
 
 

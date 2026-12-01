@@ -162,6 +162,7 @@ public sealed class App : Form {
         tips.Controls.Add(Label("已有旧插件，如何升级？"));tips.Controls.Add(Muted("先从托盘菜单选择“退出助手”，并退出游戏。打开新版 EXE，点击“开始翻译”或“安装并开始翻译”，等待安装完成，再启动游戏启用 LB_Allods_ChatBridge 和用户插件日志。单纯替换或打开 EXE 不会更新游戏里的插件；旧助手仍在后台时，双击新版可能只唤起旧窗口。"));
         tips.Controls.Add(Label("旧插件与译文会怎样？"));tips.Controls.Add(Muted("正常升级保留已有译文和旧文件备份，无需先卸载。有完整安装记录的 ChatBridgeReturn 会自动迁移，之后请重启游戏并启用新名称；更早的 ChatBridge 不会自动删除，请在游戏中停用，避免重复面板。"));
         tips.Controls.Add(Label("先开游戏还是先开助手？"));tips.Controls.Add(Muted("首次安装和升级建议先在新版 EXE 点开始，安装完成后再进游戏。以后日常两种顺序都可以：助手先开会等待游戏，游戏先开则在助手点开始后连接。两种情况都需要启用游戏插件与用户插件日志，并保持助手运行；程序不会自动启动或重启游戏。"));
+        tips.Controls.Add(Label("如何查看聊天里的装备属性？"));tips.Controls.Add(Muted("在游戏插件的原文或译文中，将鼠标移到彩色装备名上，或用鼠标左键点击，可查看游戏原生装备属性。旧消息、已失效装备或接口不可用时仍显示品质颜色和括号，可能无法点击；更新后请用新收到的装备消息测试。"));
         tips.Controls.Add(Label("调整位置与大小"));tips.Controls.Add(Muted("Alt ＋ 鼠标左键拖动标题移动，直接拖右下角调整大小；在游戏“设置”中调整字号和外观。"));
         tips.Controls.Add(Label("关闭后继续使用"));tips.Controls.Add(Muted("选择后台运行，双击托盘图标恢复窗口。真正退出会停止新的翻译与发言处理。"));
         var apiGuide=Expandable(body,"DeepSeek 密钥教程");
@@ -190,11 +191,13 @@ public sealed class App : Form {
         var links=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true,Margin=Padding.Empty};
         links.Controls.Add(ProjectLink("版本下载与完整记录 ↗",Distribution.ProjectUrl+"/releases","打开项目版本下载与更新记录"));links.Controls.Add(ProjectLink("反馈问题与建议 ↗",Distribution.ProjectUrl+"/issues","打开项目问题反馈"));project.Controls.Add(links);
         var changes=Card(body,"本次更新 · "+Distribution.Version);
-        changes.Controls.Add(Muted("游戏内版本：面板标题现在显示 LB_Allods_ChatBridge v"+Distribution.Version+"，版本随插件包一起安装，便于确认游戏实际加载的版本。"));
-        changes.Controls.Add(Muted("升级提示：退出旧助手和游戏，用新版 EXE 点击开始安装，再进入游戏查看标题。EXE 文件名和关于页继续显示版本。"));
+        changes.Controls.Add(Muted("装备属性：原文和译文中的装备名保留品质颜色与括号，支持鼠标悬停或左键点击，请求显示游戏原生装备属性。"));
+        changes.Controls.Add(Muted("失效降级：只对当前游戏会话中仍可确认身份与名称的装备开放交互；旧消息、失效装备或接口不可用时保留彩色文字，不会凭同名显示另一件装备。"));
+        changes.Controls.Add(Muted("刷新保护：查看装备属性时暂缓自动刷新；移开后恢复，单次最长保护 60 秒，避免长时间阻挡后续译文。"));
+        changes.Controls.Add(Muted("升级提示：先从托盘退出旧助手，并退出游戏。打开新版 EXE 点击开始，安装完成后再进游戏；旧消息可能只有品质颜色，请用新收到的装备消息测试。"));
         aboutHistory=Expandable(body,"历史更新记录");
-        string[] versions={"1.0.8 · 装备消息与品质颜色","1.0.7 · 全频道与阅读功能","1.0.3 · 关于项目","1.0.2 · 精简后台助手","1.0.1 · 游戏面板缩放","1.0.0 · 正式版界面"};
-        string[] notes={"装备消息：修复短英文带中文装备名时整条消息被过滤的问题；俄语、英语正文均与装备分开处理，带装备的聊天继续显示和翻译。 品质与括号：装备在原文和译文中显示为 [名称]，读取游戏返回的实际品质并采用官方品质颜色；读取不到品质时使用中性色。品质颜色优先于重点词高亮，并随换行和分页保留。 翻译处理：只翻译装备之间的外文正文，物品名称在本地按原名保留；只有物品或无需翻译的正文时直接展示，不为物品名称调用翻译服务。 显示范围：当前包含物品名称、括号和品质颜色，图标、可点击链接与悬停属性尚未接入。更新后请用新版 EXE 点开始安装，再重启游戏确认实际显示。","聊天与频道：每条消息展示发言频道；俄语和英语玩家聊天在所有频道自动翻译，无需等待频道出现或逐个选择，升级会忽略旧频道屏蔽偏好。阅读外观：七种主题通过下拉菜单切换，彩色主题加入半透明背景，所有主题保留游戏原生频道颜色。固定舒适行距，移除布局密度与宽度模式，直接拖边框调整大小。词库与排查：新增个人术语表、重点词高亮、队列状态、重复译文复用和脱敏诊断。内置 Allods 词句 "+GameGlossary.EntryCount+" 条；物品与成就按类别着色并保留括号。未保存的重点词编辑不影响翻译，超出 128 KB 的个人词表会在保存前提示。升级与使用：教程及常见问题补充旧插件迁移、托盘退出旧助手、点击开始才更新插件，以及首次升级和日常启动顺序。EXE 与 ZIP 内的程序文件名均带版本号。","新增「关于项目」，集中展示项目地址、制作初衷、当前版本及更新记录。","EXE 集中提供运行状态、服务设置和使用帮助；阅读、中文发言与外观设置在游戏内完成。","游戏面板支持拖拽缩放并记住尺寸，字体、按钮与内容布局同步调整。","整理界面与内置图文帮助，加入托盘后台、窗口恢复和关闭提醒。"};
+        string[] versions={"1.0.9 · 游戏内版本标识","1.0.8 · 装备消息与品质颜色","1.0.7 · 全频道与阅读功能","1.0.3 · 关于项目","1.0.2 · 精简后台助手","1.0.1 · 游戏面板缩放","1.0.0 · 正式版界面"};
+        string[] notes={"游戏内版本：面板标题现在显示 LB_Allods_ChatBridge v1.0.9，版本随插件包一起安装，便于确认游戏实际加载的版本。"+Environment.NewLine+Environment.NewLine+"升级提示：退出旧助手和游戏，用新版 EXE 点击开始安装，再进入游戏查看标题。EXE 文件名和关于页继续显示版本。","装备消息：修复短英文带中文装备名时整条消息被过滤的问题；俄语、英语正文均与装备分开处理，带装备的聊天继续显示和翻译。 品质与括号：装备在原文和译文中显示为 [名称]，读取游戏返回的实际品质并采用官方品质颜色；读取不到品质时使用中性色。品质颜色优先于重点词高亮，并随换行和分页保留。 翻译处理：只翻译装备之间的外文正文，物品名称在本地按原名保留；只有物品或无需翻译的正文时直接展示，不为物品名称调用翻译服务。 显示范围：当前包含物品名称、括号和品质颜色，图标、可点击链接与悬停属性尚未接入。更新后请用新版 EXE 点开始安装，再重启游戏确认实际显示。","聊天与频道：每条消息展示发言频道；俄语和英语玩家聊天在所有频道自动翻译，无需等待频道出现或逐个选择，升级会忽略旧频道屏蔽偏好。阅读外观：七种主题通过下拉菜单切换，彩色主题加入半透明背景，所有主题保留游戏原生频道颜色。固定舒适行距，移除布局密度与宽度模式，直接拖边框调整大小。词库与排查：新增个人术语表、重点词高亮、队列状态、重复译文复用和脱敏诊断。内置 Allods 词句 "+GameGlossary.EntryCount+" 条；物品与成就按类别着色并保留括号。未保存的重点词编辑不影响翻译，超出 128 KB 的个人词表会在保存前提示。升级与使用：教程及常见问题补充旧插件迁移、托盘退出旧助手、点击开始才更新插件，以及首次升级和日常启动顺序。EXE 与 ZIP 内的程序文件名均带版本号。","新增「关于项目」，集中展示项目地址、制作初衷、当前版本及更新记录。","EXE 集中提供运行状态、服务设置和使用帮助；阅读、中文发言与外观设置在游戏内完成。","游戏面板支持拖拽缩放并记住尺寸，字体、按钮与内容布局同步调整。","整理界面与内置图文帮助，加入托盘后台、窗口恢复和关闭提醒。"};
         for(int i=0;i<versions.Length;i++) {var title=Label(versions[i]);title.Font=new Font(Font.FontFamily,11,FontStyle.Bold);title.Margin=new Padding(0,i==0?0:8,0,4);aboutHistory.Controls.Add(title);aboutHistory.Controls.Add(Muted(notes[i]));}
     }
     LinkLabel ProjectLink(string text,string url,string accessibleName) {
@@ -764,26 +767,31 @@ public sealed class App : Form {
     }
     void ObjectFixture(string log,string root) {
         const string item="【物品：印戒 战争遗产】",green="FF00E526",blue="FF2080FF";
+        long maximum=ChatObjects.MaximumSafeInteger,world=ChatObjects.MaximumSafeInteger-1000,play=ChatObjects.MaximumSafeInteger-2000;
         var previousRows=new List<Row>(rows);DateTime previousNext=next;long before=buffer.Translated,hitsBefore=cacheHits;
         translationCache.Store(Provider,"hi guys","你们好");next=DateTime.UtcNow.AddSeconds(46);DateTime cooldown=next;
         buffer.Observe(new CaptureEvent{Id="object-remote",Channel=2,Row=new Row{original="Uncached synthetic object fixture sentence"}},true);
-        string[] originals={"hi guys "+item,item,item+" "+item+" 100g"};
+        string[] originals={"hi guys "+item,item,item+" "+item+" 100g",item};var sourceMetadata=new List<string>();
         for(int i=0;i<originals.Length;i++) {
-            string text=originals[i];var spans=new List<ChatObjectSpan>{new ChatObjectSpan{Start=text.IndexOf(item,StringComparison.Ordinal),Length=item.Length,Color=green}};
-            if(i==2)spans.Add(new ChatObjectSpan{Start=item.Length+1,Length=item.Length,Color=blue});
-            string metadata=ChatObjects.Encode(text,spans);
-            File.AppendAllText(log,"CBRETURN|CHAT3|"+publishedRevision+"-1|"+(90+i)+"|-17|"+Bridge.Hex("Fixture")+"|"+Bridge.Hex(text)+"|"+metadata+"\n");
+            string text=originals[i];bool legacy=i==3;var spans=new List<ChatObjectSpan>();int count=i==2?2:1,after=0;
+            for(int j=0;j<count;j++) {int at=text.IndexOf(item,after,StringComparison.Ordinal);spans.Add(new ChatObjectSpan{Start=at,Length=item.Length,Color=legacy?blue:green,ItemId=legacy?0:maximum-i*2-j,CapturedWorldMs=legacy?0:world,CapturedPlayMs=legacy?0:play,HasInteractionMetadata=!legacy});after=at+item.Length;}
+            string metadata=ChatObjects.Encode(text,spans);sourceMetadata.Add(metadata);
+            File.AppendAllText(log,"CBRETURN|"+(legacy?"CHAT3":"CHAT4")+"|"+publishedRevision+"-1|"+(90+i)+"|-17|"+Bridge.Hex("Fixture")+"|"+Bridge.Hex(text)+"|"+metadata+"\n");
         }
         for(int i=0;i<originals.Length;i++)Tick().GetAwaiter().GetResult();
-        if(buffer.Count!=1||buffer.Translated!=before+3||cacheHits!=hitsBefore+1||next!=cooldown)throw new InvalidOperationException("Object chat did not finish locally during provider cooldown.");
-        var saved=Bridge.ReadRows(root);int start=saved.Count-3;
-        if(start<0||saved[start].chinese!="你们好 "+item||saved[start+1].chinese!=item||saved[start+2].chinese!=originals[2])throw new InvalidOperationException("English with Chinese equipment or object-only chat disappeared in Process/publication.");
-        for(int i=0;i<3;i++) {
-            var output=saved[start+i];var spans=ChatObjects.Read(output.chinese,output.translatedObjects);
-            if(output.channel!=-17||output.who!="Fixture"||String.IsNullOrEmpty(output.objects)||spans.Count!=(i==2?2:1)||spans[0].Color!=green||(i==2&&spans[1].Color!=blue))throw new InvalidOperationException("Object publication/history lost ranges, quality, sender or channel.");
+        if(buffer.Count!=1||buffer.Translated!=before+originals.Length||cacheHits!=hitsBefore+1||next!=cooldown)throw new InvalidOperationException("Object chat did not finish locally during provider cooldown.");
+        var saved=Bridge.ReadRows(root);int start=saved.Count-originals.Length;
+        if(start<0||saved[start].chinese!="你们好 "+item||saved[start+1].chinese!=item||saved[start+2].chinese!=originals[2]||saved[start+3].chinese!=item)throw new InvalidOperationException("English with Chinese equipment or object-only chat disappeared in Process/publication.");
+        for(int i=0;i<originals.Length;i++) {
+            var output=saved[start+i];bool legacy=i==3;var originalSpans=ChatObjects.Read(output.original,output.objects);var translatedSpans=ChatObjects.Read(output.chinese,output.translatedObjects);int count=i==2?2:1;
+            if(output.channel!=-17||output.who!="Fixture"||output.original!=originals[i]||output.objects!=sourceMetadata[i]||originalSpans.Count!=count||translatedSpans.Count!=count)throw new InvalidOperationException("Object publication/history lost source ranges, sender or channel.");
+            for(int j=0;j<count;j++)foreach(var span in new[]{originalSpans[j],translatedSpans[j]}) {
+                if(span.Value!=item||span.Color!=(legacy?blue:green)||span.HasInteractionMetadata==legacy||span.ItemId!=(legacy?0:maximum-i*2-j)||span.CapturedWorldMs!=(legacy?0:world)||span.CapturedPlayMs!=(legacy?0:play))throw new InvalidOperationException("CHAT4 exact item identity/clocks or CHAT3 display-only compatibility changed in actual App Process/history.");
+            }
+            if(count==2&&(originalSpans[0].ItemId==originalSpans[1].ItemId||translatedSpans[0].ItemId==translatedSpans[1].ItemId||translatedSpans[0].Color!=translatedSpans[1].Color))throw new InvalidOperationException("Same-name/same-color item instances merged in actual App Process/history.");
         }
         buffer.ClearQueue();translationCache.Clear();next=previousNext;rows.Clear();rows.AddRange(previousRows);RecordRevision(PublishRows(root,rows,true),false);
-        Console.WriteLine("PASS: CHAT3 log to actual App queue/Process/publication/history, short English plus Chinese equipment, object-only/count display without network or cooldown wait, per-item quality and channel attribution");
+        Console.WriteLine("PASS: CHAT4 and legacy CHAT3 log through actual App queue/Process/publication/history, exact 16-digit item/clock identity in original/translation, same-name/color distinct instances, prose-only local cache without network/cooldown wait and channel attribution; synthetic fixture, no real game tooltip asserted");
     }
     void AllChannelFixture(string log,string root) {
         if(buffer.Count!=0||!capture.Checked||currentRoot!=root)throw new InvalidOperationException("All-channel fixture requires a connected idle capture.");

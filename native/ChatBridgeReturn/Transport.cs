@@ -45,14 +45,15 @@ public sealed class ComposeRequest {
 }
 public static class CaptureProtocol {
     static readonly Regex Current = new Regex(@"CBRETURN\|(?<kind>CHAT2|SEEN2)\|(?<session>[A-Za-z0-9_-]{1,80})\|(?<seq>\d{1,12})\|(?<channel>-?\d{1,9})(?:\|(?<who>[A-Fa-f0-9]{0,480})\|(?<text>[A-Fa-f0-9]{2,16000}))?\s*$", RegexOptions.Compiled);
-    static readonly Regex Objects = new Regex(@"CBRETURN\|CHAT3\|(?<session>[A-Za-z0-9_-]{1,80})\|(?<seq>\d{1,12})\|(?<channel>-?\d{1,9})\|(?<who>[A-Fa-f0-9]{0,480})\|(?<text>[A-Fa-f0-9]{2,16000})\|(?<objects>[0-9A-Fa-f,;]{1,1024})[ \t\r]*$",RegexOptions.Compiled);
+    static readonly Regex Objects = new Regex(@"CBRETURN\|(?<kind>CHAT3|CHAT4)\|(?<session>[A-Za-z0-9_-]{1,80})\|(?<seq>\d{1,12})\|(?<channel>-?\d{1,9})\|(?<who>[A-Fa-f0-9]{0,480})\|(?<text>[A-Fa-f0-9]{2,16000})\|(?<objects>[0-9A-Fa-f,;]{1,4096})[ \t\r]*$",RegexOptions.Compiled);
     static readonly Regex Legacy = new Regex(@"CBRETURN\|CHAT\|(-?\d{1,9})\|([A-Fa-f0-9]{0,480})\|([A-Fa-f0-9]{2,16000})\s*$", RegexOptions.Compiled);
     public static bool TryRead(string line, out CaptureEvent result) {
-        result=null;if(line==null||line.Length>18000)return false;int channel;var rich=Objects.Match(line);
+        result=null;if(line==null||line.Length>22000)return false;int channel;var rich=Objects.Match(line);
         if(rich.Success&&Int32.TryParse(rich.Groups["channel"].Value,out channel)) {
             try {
                 var row=new Row{channel=channel,who=Bridge.Unhex(rich.Groups["who"].Value),original=Bridge.Unhex(rich.Groups["text"].Value),objects=rich.Groups["objects"].Value,automatic=true};
                 List<ChatObjectSpan> spans;if(!ChatObjects.TryRead(row.original,row.objects,out spans)||spans.Count==0)return false;
+                bool interactiveFormat=rich.Groups["kind"].Value=="CHAT4";foreach(var span in spans)if(span.HasInteractionMetadata!=interactiveFormat)return false;
                 result=new CaptureEvent{Channel=channel,Id=rich.Groups["session"].Value+":"+rich.Groups["seq"].Value,Row=row};return true;
             }catch(FormatException) {return false;}
         }

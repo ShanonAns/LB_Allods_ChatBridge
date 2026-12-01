@@ -447,11 +447,99 @@ end
 local itemOpen=bytes("A1BECEEFC6B7A3BA")
 local medalOpen=bytes("A1BEB3C9BECDA3BA")
 local objectClose=bytes("A1BF")
+-- Links contain captured item identities, never persisted userdata or names.
+local MAX_SAFE_INTEGER=9007199254740991
+local itemBindings={}
+local itemEventsAvailable=false
+local tooltipBinding=nil
+local tooltipUntil=0
+local function safeInteger(value,minimum)
+  return type(value)=="number" and value==value and value>=minimum
+    and value<=MAX_SAFE_INTEGER and value%1==0
+end
+local function decimalInteger(value,minimum)
+  if type(value)~="string" or not value:match("^%d+$")
+    or (#value>1 and value:sub(1,1)=="0") then return nil end
+  local number=tonumber(value)
+  if not safeInteger(number,minimum) or string.format("%.0f",number)~=value then return nil end
+  return number
+end
+local function unbracket(value)
+  if value:sub(1,1)=="[" and value:sub(-1)=="]" then return value:sub(2,-2) end
+  return value
+end
+local function nativeItem(link)
+  if not link or type(mission)~="table" or type(itemLib)~="table"
+    or type(mission.GetWorldTimeMs)~="function" or type(mission.GetPlayTimeMs)~="function"
+    or type(itemLib.IsItem)~="function" or type(itemLib.GetValuedObject)~="function"
+    or type(VAL_OBJ_TYPE_ITEM)~="number" then return false end
+  local worldOk,world=pcall(mission.GetWorldTimeMs)
+  local playOk,play=pcall(mission.GetPlayTimeMs)
+  -- The clock pair survives managed-addon reloads. A new login or a clock
+  -- discontinuity invalidates stale instance IDs conservatively.
+  if not worldOk or not playOk or not safeInteger(world,0) or not safeInteger(play,0)
+    or world<play or world<link.world or play<link.play
+    or math.abs((world-play)-(link.world-link.play))>2000 then return false end
+  local itemOk,isItem=pcall(itemLib.IsItem,link.id)
+  if not itemOk or isItem~=true then return false end
+  local objectOk,object=pcall(itemLib.GetValuedObject,link.id)
+  if not objectOk or not object then return false end
+  local readOk,kind,id,name=pcall(function()
+    return object:GetType(),object:GetId(),userMods.FromWString(object:GetText())
+  end)
+  return readOk and kind==VAL_OBJ_TYPE_ITEM and id==link.id
+    and type(name)=="string" and unbracket(name)==link.name
+end
+local function hideItemTooltip()
+  if tooltipBinding and type(common.CallTooltip)=="function" then pcall(common.CallTooltip,false) end
+  tooltipBinding=nil;tooltipUntil=0
+end
+local function clearItemBindings()
+  hideItemTooltip();itemBindings={}
+end
+local function bindItemRun(widget,run)
+  local value=ws(run.text)
+  if not itemEventsAvailable or not run.link or type(common.CreateValuedObject)~="function"
+    or type(common.CallTooltip)~="function" or type(TOOLTIP_ITEM)~="number"
+    or not safeInteger(MOUSE_BUTTON_LEFT,1) or not nativeItem(run.link) then return value end
+  local token={}
+  -- API: (text, private table ID, click mask, double-click mask). Wrapping
+  -- each fragment preserves identity across CP936 wrapping and pagination.
+  local ok,object=pcall(common.CreateValuedObject,value,token,MOUSE_BUTTON_LEFT,0)
+  if not ok or (type(object)~="userdata" and type(object)~="table") then return value end
+  itemBindings[object]={widget=widget,link=run.link,object=object}
+  return object
+end
+local function eventItemBinding(event)
+  if type(event)~="table" or not event.widget or not event.object then return nil end
+  local binding=itemBindings[event.object]
+  if binding and binding.object==event.object and binding.widget==event.widget then return binding end
+  return nil
+end
+local function showItemTooltip(binding)
+  if not nativeItem(binding.link) or type(common.CallTooltip)~="function"
+    or type(TOOLTIP_ITEM)~="number" then hideItemTooltip();return end
+  local rectOk,rect=pcall(function() return binding.widget:GetRealRect() end)
+  if not rectOk or type(rect)~="table" then hideItemTooltip();return end
+  hideItemTooltip()
+  local ok=pcall(common.CallTooltip,true,{tooltip=TOOLTIP_ITEM,itemId=binding.link.id,rect=rect,tooltipLocker=true})
+  if ok then tooltipBinding=binding;tooltipUntil=ticks+60 end
+end
+local function itemMouseover(event)
+  local binding=eventItemBinding(event)
+  if not binding then return end
+  if event.isActive==true and tooltipBinding~=binding then showItemTooltip(binding)
+  elseif event.isActive==false and tooltipBinding==binding then hideItemTooltip() end
+end
+local function itemClicked(event)
+  local binding=eventItemBinding(event)
+  if binding and event.mouseButton==MOUSE_BUTTON_LEFT then showItemTooltip(binding) end
+end
 -- Metadata describes only actual captured objects. Never infer a quality from
 -- typed brackets, an item name, the channel, or the active theme.
 local function translatedSpans(value,metadata)
   if type(metadata)~="string" or metadata=="" then return {{value=value}} end
-  if #metadata>1024 then return {{value=value}} end
+  if #metadata>4096 then return {{value=value}} end
   local boundaries,index={[1]=true},1
   while index<=#value do
     local lead,trail=value:byte(index),value:byte(index+1)
@@ -461,10 +549,18 @@ local function translatedSpans(value,metadata)
   end
   local spans,at,count={},1,0
   for record in (metadata..";"):gmatch("([^;]*);") do
-    local first,length,color=record:match("^(%d+),(%d+),([A-Fa-f0-9]+)$")
-    first,length=tonumber(first),tonumber(length)
+    local first,length,color,itemId,world,play=record:match("^(%d+),(%d+),([A-Fa-f0-9]+),(%d+),(%d+),(%d+)$")
+    if not first then first,length,color=record:match("^(%d+),(%d+),([A-Fa-f0-9]+)$") end
+    first,length=decimalInteger(first,1),decimalInteger(length,1)
     count=count+1
-    if not first or not length or count>32 or #color~=8 then return {{value=value}} end
+    if not first or not length or count>32 or not color or #color~=8 then return {{value=value}} end
+    local identity=nil
+    if itemId then
+      itemId,world,play=decimalInteger(itemId,0),decimalInteger(world,0),decimalInteger(play,0)
+      if not itemId or not world or not play or world<play
+        or (itemId==0 and (world~=0 or play~=0)) then return {{value=value}} end
+      if itemId>0 then identity={id=itemId,world=world,play=play} end
+    end
     local last=first+length-1
     color=color:upper()
     if first<at or length<10 or last>#value or not boundaries[first] or not boundaries[last+1]
@@ -473,22 +569,23 @@ local function translatedSpans(value,metadata)
     local opening=object:sub(1,#itemOpen)==itemOpen and itemOpen or object:sub(1,#medalOpen)==medalOpen and medalOpen or nil
     if not opening or object:sub(-#objectClose)~=objectClose then return {{value=value}} end
     local label=object:sub(#opening+1,-#objectClose-1)
-    if label=="" then return {{value=value}} end
+    if label=="" or (identity and opening~=itemOpen) then return {{value=value}} end
+    if identity then identity.name=unbracket(label) end
     if label:sub(1,1)~="[" or label:sub(-1)~="]" then label="["..label.."]" end
     if first>at then spans[#spans+1]={value=value:sub(at,first-1)} end
-    spans[#spans+1]={value=label,color=color~="00000000" and ("0x"..color) or nil,noHighlight=true}
+    spans[#spans+1]={value=label,color=color~="00000000" and ("0x"..color) or nil,noHighlight=true,link=identity}
     at=last+1
   end
   if count==0 then return {{value=value}} end
   if at<=#value then spans[#spans+1]={value=value:sub(at)} end
   return spans
 end
-local function appendRun(piece,text,color,original)
+local function appendRun(piece,text,color,original,link)
   local runs=original and piece.originalRuns or piece.runs
   local run=runs[#runs]
-  if run and run.color==color then run.text=run.text..text
-  else runs[#runs+1]={text=text,color=color} end
-  if color then
+  if run and run.color==color and run.link==link then run.text=run.text..text
+  else runs[#runs+1]={text=text,color=color,link=link} end
+  if color or link then
     if original then piece.hasOriginalColor=true else piece.hasTranslationColor=true end
   end
 end
@@ -606,7 +703,7 @@ local function entryPieces(translation,original,columns,color,style,prefix,trans
         local text=value:sub(i,i+length-1)
         local field=span.original and "originalText" or "text"
         current[field]=current[field]..text
-        appendRun(current,text,span.color,span.original)
+        appendRun(current,text,span.color,span.original,span.link)
         used=used+units;i=i+length
       end
     end
@@ -709,8 +806,8 @@ local function chatLine(name,piece,size)
   end
   pcall(function() w:SetMultiline(true);w:SetWrapText(true);w:SetEllipsis(false) end)
   w:SetVal("value",ws(piece.text));w:SetVal("original",ws(piece.originalText))
-  if piece.hasTranslationColor then for index,run in ipairs(piece.runs) do w:SetVal("part"..index,ws(run.text)) end end
-  if piece.hasOriginalColor then for index,run in ipairs(piece.originalRuns) do w:SetVal("originalPart"..index,ws(run.text)) end end
+  if piece.hasTranslationColor then for index,run in ipairs(piece.runs) do w:SetVal("part"..index,bindItemRun(w,run)) end end
+  if piece.hasOriginalColor then for index,run in ipairs(piece.originalRuns) do w:SetVal("originalPart"..index,bindItemRun(w,run)) end end
   w:Show(true)
 end
 local function npc(channel) return channel==-10003 or channel==-10004 end
@@ -726,6 +823,7 @@ local function filterName()
   return bytes("CDE6BCD2C1C4CCEC")
 end
 local function render()
+  clearItemBindings()
   local space=screen()
   local customSize=settings.windowWidth~=nil and settings.windowHeight~=nil
   local availableWidth=math.max(1,space.fullVirtualSizeX-12)
@@ -964,6 +1062,7 @@ end
 local busy=false
 local function refresh()
   if busy then return end
+  clearItemBindings()
   busy=true
   local ok=pcall(function()
     if CBReturnFlushCapture then CBReturnFlushCapture() end
@@ -1135,6 +1234,7 @@ local function timer()
   if CBReturnCaptureTick then CBReturnCaptureTick() end
   applyDraft()
   ticks=ticks+1;refreshElapsed=refreshElapsed+1
+  if tooltipBinding and (ticks>=tooltipUntil or not nativeItem(tooltipBinding.link)) then hideItemTooltip() end
   if actionFeedback and ticks>=actionFeedbackUntil then actionFeedback=nil;render() end
   if compose.pendingId then
     if compose.elapsed<360 then
@@ -1144,8 +1244,11 @@ local function timer()
   end
   if ticks%5==0 then log("HEARTBEAT|"..tostring(data.revision).."|"..(data.capture and "1" or "0")) end
   -- Do not interrupt reading, changing settings, or dragging the window.
-  if data.auto and refreshElapsed>=refreshSeconds and page==totalPages and not settingsOpen and (not compose.open or compose.pendingId~=nil) and not draftAttempt and not drag then refreshElapsed=0;if compose.pendingId then saveCompose() end;refresh() end
+  if data.auto and refreshElapsed>=refreshSeconds and page==totalPages and not settingsOpen and (not compose.open or compose.pendingId~=nil) and not draftAttempt and not drag and not tooltipBinding then refreshElapsed=0;if compose.pendingId then saveCompose() end;refresh() end
 end
+local hoverOk=pcall(common.RegisterEventHandler,itemMouseover,"EVENT_VALUED_OBJECT_MOUSEOVER")
+local clickOk=pcall(common.RegisterEventHandler,itemClicked,"EVENT_VALUED_OBJECT_CLICKED")
+itemEventsAvailable=hoverOk and clickOk
 common.RegisterReactionHandler(click,"button_click")
 common.RegisterReactionHandler(composeChanged,"compose_changed")
 common.RegisterReactionHandler(composeEnter,"compose_enter")
