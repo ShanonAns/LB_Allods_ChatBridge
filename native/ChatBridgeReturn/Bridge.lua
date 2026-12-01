@@ -1,5 +1,6 @@
 -- Official addon APIs only. Display text arrives as hexadecimal CP936.
 -- DND signatures and event payloads follow the game's ModdingDocuments.
+local ADDON_VERSION="__ADDON_VERSION__"
 local data = CBReturnData or {revision="empty",rows={},capture=false,auto=false,channelRevision=0,observedChannels={},hiddenChannels={}}
 local function bytes(hex)
   if type(hex)~="string" or #hex>16000 or #hex%2~=0 or hex:find("[^%x]") then return "" end
@@ -844,7 +845,7 @@ local function render()
   themedPanels("ReaderPanel",0,0,width,height,true)
   place(child("DragHandle"),8,4,width-328,32)
   local colors=uiColors()
-  label("Title","LB_Allods_ChatBridge",16,colors.accent)
+  label("Title","LB_Allods_ChatBridge v"..ADDON_VERSION,16,colors.accent)
   place(child("Title"),12,5,width-344,28)
   place(child("Compose"),width-310,4,112,30)
   button("Compose",(compose.open and "[-] " or "")..bytes(compose.open and "CAD5C6F0B7A2D1D4" or "D6D0CEC4B7A2D1D4"),true)

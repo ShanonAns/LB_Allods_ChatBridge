@@ -119,7 +119,8 @@ local function assertSelected(names,selected)
   end
 end
 assert(w.Compose.variantResets and w.Settings.variantResets,'button fixtures did not apply static variant labels')
-assert(w.Title.values.value=='LB_Allods_ChatBridge','public brand differs')
+assert(w.Title.values.value==__TITLE__,'display title must include the installed addon version')
+assert(w.Title.placement.posX+w.Title.placement.sizeX<=w.Compose.placement.posX,'versioned title overlaps compose button')
 assert(w.Line1.format:find("fontsize='22'",1,true),'default readable font missing')
 assert(w.Line1.multiline and w.Line1.wrap,'multiline/wrap disabled')
 assert(logs[1]=='CBRETURN|CHANNEL_COLORS|13','runtime color availability diagnostic missing or incorrect')
@@ -611,6 +612,8 @@ for i=1,12 do assert(not w['Line'..i].visible,'low-screen card overlaps reading 
 assert(not w.Page.visible and not w.Previous.visible and not w.Next.visible,'low-screen pagination overlaps settings card')
 click('Settings')
 assert(not w.SettingsPanel.visible and w.Line1.visible and w.Line1.placement.posY==60 and mainForm.placement.sizeY<=320,'low-screen reading did not resume')
+assert(w.Title.values.value==__TITLE__ and w.Title.placement.sizeX>0,'narrow-screen title lost its version')
+assert(w.Title.placement.posX+w.Title.placement.sizeX<=w.Compose.placement.posX,'narrow-screen versioned title overlaps compose button')
 print('PASS: chronological chat and legacy order, persistent clear with new same-text records, safe bracketed inline originals, native ChatLog CSS/default/custom colors with lazy constants and denied-access fallbacks, player-configurable font/nickname/seven transparent themes with a collapsible dropdown, fixed comfortable spacing, persistent settings and migration, fixed player chat with unknown channels, compact transparent reading, low-screen layout, transparent compact UI, Alt-only official scaled drag/drop/cancel/persistence, remote font revision, historical NPC display filtering, lossless CP936 pagination, configurable 2..60s safe auto-refresh')
 '''
 
@@ -624,7 +627,10 @@ def main():
         directory = Path(directory)
         addon = build_package.generate_addon(directory / 'Addon')
         text = HARNESS.replace('__FORM__', widget_expression(addon / 'MainForm.(WidgetForm).xdb'))
-        values = {'__BRIDGE__': fixture.literal((addon / 'Bridge.lua').as_posix()),
+        bridge = (addon / 'Bridge.lua').read_text(encoding='ascii')
+        assert '__ADDON_VERSION__' not in bridge, 'unexpanded build version in generated Lua'
+        values = {'__TITLE__': fixture.literal('LB_Allods_ChatBridge v' + build_package.VERSION),
+                  '__BRIDGE__': fixture.literal((addon / 'Bridge.lua').as_posix()),
                   '__CHINESE__': fixture.lua_bytes(chinese.encode('gbk')),
                   '__ORIGINAL__': fixture.lua_bytes(original.encode('gbk')),
                   '__CHINESE_HEX__': fixture.literal(chinese.encode('gbk').hex().upper()),

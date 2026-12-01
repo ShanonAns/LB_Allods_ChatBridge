@@ -17,7 +17,7 @@ import theme_art
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-VERSION = '1.0.8'
+VERSION = '1.0.9'
 EXE_NAME = 'LB_Allods_ChatBridge-v' + VERSION + '.exe'
 PACKAGE = ROOT / ('build/LB_Allods_ChatBridge-v' + VERSION)
 ADDON = HERE / 'Addon'
@@ -166,7 +166,10 @@ def generate_addon(destination):
     write('AddonDescription.txt', '玩家聊天中文翻译与中文发言草稿。Alt＋鼠标拖动标题移动，拖动右下角调整窗口大小，点设置调整阅读外观；发言需在游戏中手动确认。翻译服务由外部助手提供。', 'utf-16')
     write('cbreturn-owned.txt', 'LB_Allods_ChatBridge ' + VERSION + ' official Lua file bridge; no native module.\n')
     write('Initial.lua', 'Global("CBReturnData",{revision="empty",capture=false,auto=false,refreshSeconds=3,settingsRevision=0,channelRevision=0,observedChannels={},hiddenChannels={},rows={}})\n')
-    write('Bridge.lua', (HERE / 'Bridge.lua').read_text(encoding='ascii'), 'ascii')
+    bridge = (HERE / 'Bridge.lua').read_text(encoding='ascii')
+    if bridge.count('__ADDON_VERSION__') != 1:
+        raise RuntimeError('Display Lua must contain exactly one build-version placeholder.')
+    write('Bridge.lua', bridge.replace('__ADDON_VERSION__', VERSION), 'ascii')
     write('ChatCapture.lua', (HERE / 'ChatCapture.lua').read_text(encoding='ascii'), 'ascii')
     def themed_panels(suffix):
         return {suffix: None, **{theme[0] + suffix: theme[0] for theme in THEMES}}

@@ -190,13 +190,11 @@ public sealed class App : Form {
         var links=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true,Margin=Padding.Empty};
         links.Controls.Add(ProjectLink("版本下载与完整记录 ↗",Distribution.ProjectUrl+"/releases","打开项目版本下载与更新记录"));links.Controls.Add(ProjectLink("反馈问题与建议 ↗",Distribution.ProjectUrl+"/issues","打开项目问题反馈"));project.Controls.Add(links);
         var changes=Card(body,"本次更新 · "+Distribution.Version);
-        changes.Controls.Add(Muted("装备消息：修复短英文带中文装备名时整条消息被过滤的问题；俄语、英语正文均与装备分开处理，带装备的聊天继续显示和翻译。"));
-        changes.Controls.Add(Muted("品质与括号：装备在原文和译文中显示为 [名称]，读取游戏返回的实际品质并采用官方品质颜色；读取不到品质时使用中性色。品质颜色优先于重点词高亮，并随换行和分页保留。"));
-        changes.Controls.Add(Muted("翻译处理：只翻译装备之间的外文正文，物品名称在本地按原名保留；只有物品或无需翻译的正文时直接展示，不为物品名称调用翻译服务。"));
-        changes.Controls.Add(Muted("显示范围：当前包含物品名称、括号和品质颜色，图标、可点击链接与悬停属性尚未接入。更新后请用新版 EXE 点开始安装，再重启游戏确认实际显示。"));
+        changes.Controls.Add(Muted("游戏内版本：面板标题现在显示 LB_Allods_ChatBridge v"+Distribution.Version+"，版本随插件包一起安装，便于确认游戏实际加载的版本。"));
+        changes.Controls.Add(Muted("升级提示：退出旧助手和游戏，用新版 EXE 点击开始安装，再进入游戏查看标题。EXE 文件名和关于页继续显示版本。"));
         aboutHistory=Expandable(body,"历史更新记录");
-        string[] versions={"1.0.7 · 全频道与阅读功能","1.0.3 · 关于项目","1.0.2 · 精简后台助手","1.0.1 · 游戏面板缩放","1.0.0 · 正式版界面"};
-        string[] notes={"聊天与频道：每条消息展示发言频道；俄语和英语玩家聊天在所有频道自动翻译，无需等待频道出现或逐个选择，升级会忽略旧频道屏蔽偏好。阅读外观：七种主题通过下拉菜单切换，彩色主题加入半透明背景，所有主题保留游戏原生频道颜色。固定舒适行距，移除布局密度与宽度模式，直接拖边框调整大小。词库与排查：新增个人术语表、重点词高亮、队列状态、重复译文复用和脱敏诊断。内置 Allods 词句 "+GameGlossary.EntryCount+" 条；物品与成就按类别着色并保留括号。未保存的重点词编辑不影响翻译，超出 128 KB 的个人词表会在保存前提示。升级与使用：教程及常见问题补充旧插件迁移、托盘退出旧助手、点击开始才更新插件，以及首次升级和日常启动顺序。EXE 与 ZIP 内的程序文件名均带版本号。","新增「关于项目」，集中展示项目地址、制作初衷、当前版本及更新记录。","EXE 集中提供运行状态、服务设置和使用帮助；阅读、中文发言与外观设置在游戏内完成。","游戏面板支持拖拽缩放并记住尺寸，字体、按钮与内容布局同步调整。","整理界面与内置图文帮助，加入托盘后台、窗口恢复和关闭提醒。"};
+        string[] versions={"1.0.8 · 装备消息与品质颜色","1.0.7 · 全频道与阅读功能","1.0.3 · 关于项目","1.0.2 · 精简后台助手","1.0.1 · 游戏面板缩放","1.0.0 · 正式版界面"};
+        string[] notes={"装备消息：修复短英文带中文装备名时整条消息被过滤的问题；俄语、英语正文均与装备分开处理，带装备的聊天继续显示和翻译。 品质与括号：装备在原文和译文中显示为 [名称]，读取游戏返回的实际品质并采用官方品质颜色；读取不到品质时使用中性色。品质颜色优先于重点词高亮，并随换行和分页保留。 翻译处理：只翻译装备之间的外文正文，物品名称在本地按原名保留；只有物品或无需翻译的正文时直接展示，不为物品名称调用翻译服务。 显示范围：当前包含物品名称、括号和品质颜色，图标、可点击链接与悬停属性尚未接入。更新后请用新版 EXE 点开始安装，再重启游戏确认实际显示。","聊天与频道：每条消息展示发言频道；俄语和英语玩家聊天在所有频道自动翻译，无需等待频道出现或逐个选择，升级会忽略旧频道屏蔽偏好。阅读外观：七种主题通过下拉菜单切换，彩色主题加入半透明背景，所有主题保留游戏原生频道颜色。固定舒适行距，移除布局密度与宽度模式，直接拖边框调整大小。词库与排查：新增个人术语表、重点词高亮、队列状态、重复译文复用和脱敏诊断。内置 Allods 词句 "+GameGlossary.EntryCount+" 条；物品与成就按类别着色并保留括号。未保存的重点词编辑不影响翻译，超出 128 KB 的个人词表会在保存前提示。升级与使用：教程及常见问题补充旧插件迁移、托盘退出旧助手、点击开始才更新插件，以及首次升级和日常启动顺序。EXE 与 ZIP 内的程序文件名均带版本号。","新增「关于项目」，集中展示项目地址、制作初衷、当前版本及更新记录。","EXE 集中提供运行状态、服务设置和使用帮助；阅读、中文发言与外观设置在游戏内完成。","游戏面板支持拖拽缩放并记住尺寸，字体、按钮与内容布局同步调整。","整理界面与内置图文帮助，加入托盘后台、窗口恢复和关闭提醒。"};
         for(int i=0;i<versions.Length;i++) {var title=Label(versions[i]);title.Font=new Font(Font.FontFamily,11,FontStyle.Bold);title.Margin=new Padding(0,i==0?0:8,0,4);aboutHistory.Controls.Add(title);aboutHistory.Controls.Add(Muted(notes[i]));}
     }
     LinkLabel ProjectLink(string text,string url,string accessibleName) {

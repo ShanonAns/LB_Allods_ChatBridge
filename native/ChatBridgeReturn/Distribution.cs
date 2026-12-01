@@ -15,7 +15,7 @@ namespace ChatBridgeReturn {
 // The executable carries its own clean addon templates. Adjacent files and
 // previous installations are never used as a source for a player's new setup.
 public static class Distribution {
-    public const string Version="1.0.8";
+    public const string Version="1.0.9";
     public const string ProjectUrl="https://github.com/ShanonAns/LB_Allods_ChatBridge";
     public const string ResourcePrefix="ChatBridgeReturn.Addon.";
     static readonly string[] Required={"AddonDesc.(UIAddon).xdb","Initial.lua","ChatCapture.lua","Bridge.lua","MainForm.(WidgetForm).xdb","cbreturn-owned.txt"};
@@ -66,6 +66,9 @@ public static class Distribution {
                 }
             }
         }
+        string bridge=Encoding.ASCII.GetString(files["Bridge.lua"]);
+        if(bridge.IndexOf("local ADDON_VERSION=\""+Version+"\"",StringComparison.Ordinal)<0||bridge.Contains("__ADDON_VERSION__"))
+            throw new Exception("Embedded display version mismatch.");
         string description=Encoding.UTF8.GetString(files["AddonDesc.(UIAddon).xdb"]);
         if(description.IndexOf("<version>"+Version+"</version>",StringComparison.Ordinal)<0)
             throw new Exception("Embedded descriptor version mismatch.");
