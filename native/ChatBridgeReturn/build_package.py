@@ -2,6 +2,9 @@
 from pathlib import Path
 from datetime import datetime
 import os
+import hashlib
+import json
+import sys
 import subprocess
 import shutil
 import uuid
@@ -10,24 +13,112 @@ import tempfile
 import zipfile
 import struct
 import zlib
+import theme_art
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-VERSION = '1.0.3'
+VERSION = '1.0.7'
+EXE_NAME = 'LB_Allods_ChatBridge-v' + VERSION + '.exe'
 PACKAGE = ROOT / ('build/LB_Allods_ChatBridge-v' + VERSION)
 ADDON = HERE / 'Addon'
 SHARE = ROOT / ('build/LB_Allods_ChatBridge-v' + VERSION + '.zip')
 RESOURCE_PREFIX = 'ChatBridgeReturn.Addon.'
+BUILD_MANIFEST = PACKAGE / 'build-manifest.json'
+SOURCE_NAMES = ('Program.cs', 'Companion.cs', 'AppLifetime.cs', 'Transport.cs',
+                'Distribution.cs', 'GameDiscovery.cs', 'UiTheme.cs',
+                'DeepSeekSettings.cs', 'TranslationServices.cs', 'TranslationCache.cs',
+                'GameGlossary.cs', 'RuntimeDiagnostics.cs')
 BUTTONS = {
     'Compose': '中文发言', 'ComposeRu': '俄语', 'ComposeEn': '英语',
     'ComposeTranslate': '翻译并填入', 'ComposeCancel': '取消等待',
     'Settings': '设置', 'Clear': '清屏', 'FontNormal': '标准', 'FontLarge': '大字', 'FontHuge': '特大',
     'Original': '译文＋原文', 'Nickname': '显示昵称',
-    'ThemeNative': '原生频道色', 'ThemeWarm': '暖金主题', 'ThemeIce': '冰蓝主题',
-    'DensitySpacious': '舒展布局', 'DensityCompact': '紧凑布局', 'Width': '标准宽度',
+    'ThemeSelect': '原版主题  v',
+    'ThemeNative': '原版主题', 'ThemeWarm': '暖金主题', 'ThemeIce': '冰蓝主题',
+    'ThemeForest': '森林绿', 'ThemeViolet': '紫罗兰', 'ThemeWine': '暮色酒红', 'ThemeGraphite': '石墨灰',
     'Restore': '恢复默认', 'Refresh': '刷新译文', 'Previous': '上一页', 'Next': '下一页',
 }
+THEMES = (
+    ('Warm', '0x88392D23', '0xC0FFD18A', '0xC848362A', '0xD0241E19'),
+    ('Ice', '0x881C2B3D', '0xC088C7FF', '0xC8273B50', '0xD0131E2C'),
+    ('Forest', '0x8817352C', '0xD070D5A4', '0xC823483B', '0xD010261F'),
+    ('Violet', '0x8830243D', '0xD0C7A1F2', '0xC841304F', '0xD021192C'),
+    ('Wine', '0x882A1D24', '0xD0A97187', '0xC83D2832', '0xD021171D'),
+    ('Graphite', '0x88242A33', '0xD0B4C3D8', '0xC8343C48', '0xD0181D25'),
+)
+BUTTON_COLORS = {
+    'Warm': ('0xFFEAC18A', '0xFFC89D67', '0xFFF3D4A6'),
+    'Ice': ('0xFFA6CCE9', '0xFF85ABC9', '0xFFC1DEF4'),
+    'Forest': ('0xFFA4D9BD', '0xFF83B99B', '0xFFC1E8D2'),
+    'Violet': ('0xFFCDB2E4', '0xFFAD91C4', '0xFFDFC8F0'),
+    'Wine': ('0xFFDEADBF', '0xFFC18FA3', '0xFFEAC4D2'),
+    'Graphite': ('0xFFBDCADA', '0xFF9DADBF', '0xFFD4DFEB'),
+}
 BACKUP = HERE / 'backups' / ('build-' + datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + uuid.uuid4().hex[:6])
+
+
+def build_dependencies():
+    """Only actual public build inputs, never installed addon/player state."""
+    paths = [HERE / name for name in SOURCE_NAMES]
+    paths += [HERE / name for name in ('BuildArtwork.cs', 'Bridge.lua',
+                                      'ChatCapture.lua', 'build_package.py', 'theme_art.py')]
+    paths.append(ROOT / 'wizard_ru2.png')
+    paths += sorted((HERE / 'GameArt').glob('*.bin'))
+    paths += sorted((HERE / 'GameArt').glob('*.xdb'))
+    return paths
+
+
+def build_artifacts():
+    return [PACKAGE / EXE_NAME,
+            HERE / 'ChatBridgeReturn.TestHost.exe', SHARE]
+
+
+def fingerprints(paths, root):
+    """Relative names, sizes and SHA256 only; no text or local absolute paths."""
+    root = Path(root).resolve()
+    result = {}
+    for path in paths:
+        path = Path(path)
+        name = path.resolve().relative_to(root).as_posix()
+        content = path.read_bytes()
+        result[name] = {'bytes': len(content), 'sha256': hashlib.sha256(content).hexdigest()}
+    return dict(sorted(result.items()))
+
+
+def build_manifest_state(dependencies, artifacts, root, version):
+    return {'schema': 1, 'version': version,
+            'inputs': fingerprints(dependencies, root),
+            'outputs': fingerprints(artifacts, root)}
+
+
+def verify_build_manifest(manifest=None, dependencies=None, artifacts=None,
+                          root=None, version=None):
+    """Fail closed when a source or either executable differs from a good build."""
+    manifest = Path(manifest if manifest is not None else BUILD_MANIFEST)
+    dependencies = build_dependencies() if dependencies is None else dependencies
+    artifacts = build_artifacts() if artifacts is None else artifacts
+    root = ROOT if root is None else root
+    version = VERSION if version is None else version
+    try:
+        if manifest.stat().st_size > 1048576:
+            raise ValueError('oversized manifest')
+        saved = json.loads(manifest.read_text(encoding='utf-8'))
+        current = build_manifest_state(dependencies, artifacts, root, version)
+        if saved != current:
+            raise ValueError('source/artifact fingerprint mismatch')
+    except (OSError, ValueError, TypeError) as error:
+        raise RuntimeError('Build is missing or stale; run run_tests.py without --no-build. '
+                           '(' + type(error).__name__ + ')') from error
+    return current
+
+
+def record_successful_build(input_snapshot):
+    """A changed input during compilation must not receive a success manifest."""
+    current = build_manifest_state(build_dependencies(), build_artifacts(), ROOT, VERSION)
+    if current['inputs'] != input_snapshot:
+        raise RuntimeError('Build inputs changed during compilation; rebuild before testing.')
+    atomic_write(BUILD_MANIFEST, json.dumps(current, ensure_ascii=True, sort_keys=True,
+                                          indent=2) + '\n')
 
 
 def compiler():
@@ -74,15 +165,33 @@ def generate_addon(destination):
     write('AddonName.txt', 'LB_Allods_ChatBridge', 'utf-16')
     write('AddonDescription.txt', '玩家聊天中文翻译与中文发言草稿。Alt＋鼠标拖动标题移动，拖动右下角调整窗口大小，点设置调整阅读外观；发言需在游戏中手动确认。翻译服务由外部助手提供。', 'utf-16')
     write('cbreturn-owned.txt', 'LB_Allods_ChatBridge ' + VERSION + ' official Lua file bridge; no native module.\n')
-    write('Initial.lua', 'Global("CBReturnData",{revision="empty",capture=false,auto=false,refreshSeconds=3,settingsRevision=0,rows={}})\n')
+    write('Initial.lua', 'Global("CBReturnData",{revision="empty",capture=false,auto=false,refreshSeconds=3,settingsRevision=0,channelRevision=0,observedChannels={},hiddenChannels={},rows={}})\n')
     write('Bridge.lua', (HERE / 'Bridge.lua').read_text(encoding='ascii'), 'ascii')
     write('ChatCapture.lua', (HERE / 'ChatCapture.lua').read_text(encoding='ascii'), 'ascii')
-    reader_panels = {'ReaderPanel': None, 'WarmReaderPanel': 'Warm', 'IceReaderPanel': 'Ice'}
-    settings_panels = {'SettingsPanel': None, 'WarmSettingsPanel': 'Warm', 'IceSettingsPanel': 'Ice'}
-    compose_panels = {'ComposePanel': None, 'WarmComposePanel': 'Warm', 'IceComposePanel': 'Ice'}
-    children = list(reader_panels) + list(settings_panels) + list(compose_panels) + ['ComposeTitle', 'ComposeState', 'ComposeFooter', 'ComposeInput'] + [ 'DragHandle', 'ResizeHandle', 'ResizeGrip', 'Title', 'Status', 'Page', 'SettingsTitle', 'SettingsHint', 'FontLabel', 'DisplayLabel', 'ThemeLabel', 'DensityLabel', 'SettingsFooter'] + ['Line' + str(i) for i in range(1, 13)] + list(BUTTONS)
+    def themed_panels(suffix):
+        return {suffix: None, **{theme[0] + suffix: theme[0] for theme in THEMES}}
+    reader_panels = themed_panels('ReaderPanel')
+    settings_panels = themed_panels('SettingsPanel')
+    compose_panels = themed_panels('ComposePanel')
+    input_panels = themed_panels('ComposeInputPanel')
+    resize_panels = themed_panels('ResizePanel')
+    menu_panels = themed_panels('ThemeMenuPanel')
+    # Designer baseline for a 700 x 390 frame. Lua anchors the whole card to
+    # the actual bottom and grows the full-width explanation row when needed.
+    compose_y = 196
+    compose_layout = {
+        'ComposeTitle': (28, compose_y + 8, 376, 26),
+        'ComposeRu': (426, compose_y + 6, 116, 30),
+        'ComposeEn': (550, compose_y + 6, 122, 30),
+        'ComposeInput': (28, compose_y + 42, 644, 36),
+        'ComposeTranslate': (28, compose_y + 88, 178, 32),
+        'ComposeCancel': (214, compose_y + 88, 124, 32),
+        'ComposeState': (28, compose_y + 128, 644, 20),
+        'ComposeFooter': (28, compose_y + 156, 644, 20),
+    }
+    children = list(reader_panels) + list(settings_panels) + list(compose_panels) + list(input_panels) + list(resize_panels) + list(menu_panels) + ['ServiceAlert', 'ComposeTitle', 'ComposeState', 'ComposeFooter', 'ComposeInput'] + [ 'DragHandle', 'ResizeHandle', 'ResizeGrip', 'Title', 'Status', 'Page', 'SettingsTitle', 'SettingsHint', 'FontLabel', 'DisplayLabel', 'ThemeLabel', 'SettingsFooter'] + ['Line' + str(i) for i in range(1, 13)] + list(BUTTONS)
     def resource(name):
-        return name + ('.(WidgetPanel).xdb' if name in ('DragHandle', 'ResizeHandle') or name in reader_panels or name in settings_panels or name in compose_panels else '.(WidgetEditLine).xdb' if name == 'ComposeInput' else '.(WidgetButton).xdb' if name in BUTTONS else '.(WidgetTextView).xdb')
+        return name + ('.(WidgetPanel).xdb' if name in ('DragHandle', 'ResizeHandle') or name in reader_panels or name in settings_panels or name in compose_panels or name in input_panels or name in resize_panels or name in menu_panels else '.(WidgetEditLine).xdb' if name == 'ComposeInput' else '.(WidgetButton).xdb' if name in BUTTONS else '.(WidgetTextView).xdb')
     refs = ''.join('<Item href="' + resource(name) + '"/>' for name in children)
     write('MainForm.(WidgetForm).xdb', '''<?xml version="1.0" encoding="UTF-8"?>
 <WidgetForm><Name>LB_Allods_ChatBridge</Name><Priority>1000</Priority><Children>''' + refs + '''</Children>
@@ -111,53 +220,107 @@ def generate_addon(destination):
     atomic_bytes(destination / 'ThemeFill.(UITexture).bin', tile)
     write('ThemeFill.(UITexture).xdb', '<?xml version="1.0" encoding="UTF-8"?><UITexture><mipSW>-1</mipSW><mipsNumber>1</mipsNumber><generateMipChain>false</generateMipChain><type>DXT5</type><width>32</width><height>32</height><realWidth>32</realWidth><realHeight>32</realHeight><disableLODControl>false</disableLODControl><alphaTex>true</alphaTex><binaryFileSize>' + str(len(tile)) + '</binaryFileSize><binaryFile href="ThemeFill.(UITexture).bin"/><wrap>false</wrap></UITexture>')
     write('ThemeFill.(UISingleTexture).xdb', '<?xml version="1.0" encoding="UTF-8"?><UISingleTexture><singleTexture href="ThemeFill.(UITexture).xdb"/></UISingleTexture>')
-    for theme, surface, border in (('Warm', '0xFF7A4926', '0xC0FFD18A'), ('Ice', '0xFF2F6B9A', '0xC088C7FF')):
-        write(theme + 'Surface.(WidgetLayerSimpleTexture).xdb', '<?xml version="1.0" encoding="UTF-8"?><WidgetLayerSimpleTexture><Color>' + surface + '</Color><BlendEffect>BLEND_EFFECT_ALPHABLND</BlendEffect><Scaling>true</Scaling><textureItem href="ThemeFill.(UISingleTexture).xdb"/></WidgetLayerSimpleTexture>')
-        frame = ET.fromstring((destination / 'SettingsBackground.(WidgetLayerTiledTexture).xdb').read_bytes())
-        frame.find('Color').text = border
-        write(theme + 'Background.(WidgetLayerTiledTexture).xdb', ET.tostring(frame, encoding='unicode'))
+    theme_art.generate_modern_art(destination, atomic_bytes, atomic_write)
+    def rounded_layer(texture, color):
+        # The game's TiledTexture fast path requires a power-of-two middle
+        # of at least 32px. AOUIEditor previews ignore these two fields.
+        # Keep the 8px corners and use the valid 64px center from theme_art.
+        return ('<?xml version="1.0" encoding="UTF-8"?><WidgetLayerTiledTexture><Color>' + color +
+                '</Color><BlendEffect>BLEND_EFFECT_ALPHABLND</BlendEffect><textureItem href="' + texture +
+                '.(UISingleTexture).xdb"/><Layout><LeftX>8</LeftX><MiddleX>64</MiddleX>'
+                '<RightX>8</RightX><TopY>8</TopY><MiddleY>64</MiddleY><BottomY>8</BottomY>'
+                '</Layout></WidgetLayerTiledTexture>')
+    for theme, surface, border, card, input_color in THEMES:
+        # Preserve the six-pixel corner radius when panels stretch: scaling a
+        # plain rectangular fill behind the rim would cover its transparent
+        # corners, while scaling the whole rounded tile distorts the radius.
+        for suffix, color in (('Surface', surface), ('CardSurface', card), ('InputSurface', input_color)):
+            write(theme + suffix + '.(WidgetLayerTiledTexture).xdb', rounded_layer('ModernFill', color))
+        write(theme + 'Background.(WidgetLayerTiledTexture).xdb', rounded_layer('ModernFrame', border))
+        # The transient menu needs its own readable overlay. Reading surfaces
+        # remain translucent; opening this menu does not darken the whole frame.
+        write(theme + 'MenuSurface.(WidgetLayerTiledTexture).xdb', rounded_layer('ModernFill', '0xEE' + card[4:]))
+    write('ThemeMenuSurface.(WidgetLayerTiledTexture).xdb', rounded_layer('ModernFill', '0xEE242A33'))
     for state in ('Normal', 'Pressed', 'Highlighted'):
         write('SettingsButton' + state + '.(WidgetLayerTiledTexture).xdb', '''<?xml version="1.0" encoding="UTF-8"?>
 <WidgetLayerTiledTexture><Color>0xFFFFFFFF</Color><BlendEffect>BLEND_EFFECT_ALPHABLND</BlendEffect><textureItem href="ButtonRegular''' + state + '''.(UISingleTexture).xdb"/><Layout><LeftX>32</LeftX><MiddleX>64</MiddleX><RightX>32</RightX><TopY>30</TopY><MiddleY>0</MiddleY><BottomY>0</BottomY></Layout></WidgetLayerTiledTexture>''')
+    for theme, surface, border, card, input_color in THEMES:
+        for state, tint in zip(('Normal', 'Pressed', 'Highlighted'), BUTTON_COLORS[theme]):
+            # Neutral white ModernFill keeps the actual selected color, unlike
+            # the shaded button tile which would darken pastel pink to brown.
+            write(theme + 'Button' + state + '.(WidgetLayerTiledTexture).xdb', rounded_layer('ModernFill', tint))
     write('ButtonFormat.txt', "<header color='0xFFE6D3A0' alignx='center' fontsize='15' shadow='1'><r name='button_label'/></header>", 'utf-16')
     write('ButtonPressedFormat.txt', "<header color='0xFFFFFFFF' alignx='center' fontsize='15' shadow='1'><r name='button_label'/></header>", 'utf-16')
+    write('ModernButtonFormat.txt', "<header color='0xFF2A1D24' alignx='center' fontsize='15' shadow='0'><r name='button_label'/></header>", 'utf-16')
     # Public EditLine schema: complete local cursor/selection layers prevent
     # a blank cursor reference from making the edit control unusable.
     for name, color in (('ComposeCursor', '0xFFFFFFFF'), ('ComposeCursorHidden', '0x00FFFFFF'), ('ComposeSelection', '0xFF3266B8'), ('ComposeInputBackground', '0xFF15202E')):
         write(name + '.(WidgetLayerSimpleTexture).xdb', '<?xml version="1.0" encoding="UTF-8"?><WidgetLayerSimpleTexture><Color>' + color + '</Color><BlendEffect>BLEND_EFFECT_ALPHABLND</BlendEffect><Scaling>true</Scaling><textureItem href="ThemeFill.(UISingleTexture).xdb"/></WidgetLayerSimpleTexture>')
     for name in children:
-        if name in reader_panels or name in settings_panels or name in compose_panels:
+        if name in menu_panels:
+            theme = menu_panels[name]
+            surface = (theme + 'MenuSurface' if theme else 'ThemeMenuSurface') + '.(WidgetLayerTiledTexture).xdb'
+            layers = '<BackLayer href="' + surface + '"/>'
+            if theme:
+                layers += '<FrontLayer href="' + theme + 'Background.(WidgetLayerTiledTexture).xdb"/>'
+            write(resource(name), '<?xml version="1.0" encoding="UTF-8"?><WidgetPanel><Name>' + name + '</Name><Priority>400</Priority>' + layers + '<Placement><X><Pos>152</Pos><Size>524</Size></X><Y><Pos>201</Pos><Size>225</Size></Y></Placement><Visible>false</Visible><TransparentInput>false</TransparentInput><PickChildrenOnly>false</PickChildrenOnly></WidgetPanel>')
+        elif name in resize_panels:
+            # Decoration follows the active theme; the separate transparent
+            # ResizeHandle above it remains the single DND input target.
+            theme = resize_panels[name]
+            layers = ('<BackLayer href="SettingsButtonNormal.(WidgetLayerTiledTexture).xdb"/>' if theme is None
+                      else '<BackLayer href="' + theme + 'CardSurface.(WidgetLayerTiledTexture).xdb"/><FrontLayer href="' + theme + 'Background.(WidgetLayerTiledTexture).xdb"/>')
+            write(resource(name), '<?xml version="1.0" encoding="UTF-8"?><WidgetPanel><Name>' + name + '</Name><Priority>290</Priority>' + layers + '<Placement><X><Pos>668</Pos><Size>24</Size></X><Y><Pos>358</Pos><Size>24</Size></Y></Placement><Visible>' + ('true' if theme is None else 'false') + '</Visible><TransparentInput>true</TransparentInput><PickChildrenOnly>true</PickChildrenOnly></WidgetPanel>')
+        elif name in reader_panels or name in settings_panels or name in compose_panels or name in input_panels:
             reader = name in reader_panels
             composing = name in compose_panels
-            theme = (reader_panels if reader else compose_panels if composing else settings_panels)[name]
-            layers = '<BackLayer href="SettingsBackground.(WidgetLayerTiledTexture).xdb"/>' if theme is None else '<BackLayer href="' + theme + 'Surface.(WidgetLayerSimpleTexture).xdb"/><FrontLayer href="' + theme + 'Background.(WidgetLayerTiledTexture).xdb"/>'
-            x, y, width, height = (0, 0, 700, 200) if reader else (8, 56, 684, 176) if composing else (8, 56, 684, 260)
-            write(resource(name), '<?xml version="1.0" encoding="UTF-8"?><WidgetPanel><Name>' + name + '</Name><Priority>' + ('10' if reader else '100') + '</Priority>' + layers + '<Placement><X><Pos>' + str(x) + '</Pos><Size>' + str(width) + '</Size></X><Y><Pos>' + str(y) + '</Pos><Size>' + str(height) + '</Size></Y></Placement><Visible>' + ('true' if name == 'ReaderPanel' else 'false') + '</Visible><TransparentInput>' + ('true' if reader else 'false') + '</TransparentInput><PickChildrenOnly>' + ('true' if reader else 'false') + '</PickChildrenOnly></WidgetPanel>')
+            editing = name in input_panels
+            theme = (reader_panels if reader else input_panels if editing else compose_panels if composing else settings_panels)[name]
+            native_layer = 'ComposeInputBackground.(WidgetLayerSimpleTexture).xdb' if editing else 'SettingsBackground.(WidgetLayerTiledTexture).xdb'
+            surface_suffix = 'InputSurface' if editing else 'Surface' if reader else 'CardSurface'
+            layers = '<BackLayer href="' + native_layer + '"/>' if theme is None else '<BackLayer href="' + theme + surface_suffix + '.(WidgetLayerTiledTexture).xdb"/><FrontLayer href="' + theme + 'Background.(WidgetLayerTiledTexture).xdb"/>'
+            x, y, width, height = (0, 0, 700, 200) if reader else (28, compose_y + 42, 644, 36) if editing else (8, compose_y, 684, 186) if composing else (8, 56, 684, 218)
+            write(resource(name), '<?xml version="1.0" encoding="UTF-8"?><WidgetPanel><Name>' + name + '</Name><Priority>' + ('10' if reader else '210' if editing else '100') + '</Priority>' + layers + '<Placement><X><Pos>' + str(x) + '</Pos><Size>' + str(width) + '</Size></X><Y><Pos>' + str(y) + '</Pos><Size>' + str(height) + '</Size></Y></Placement><Visible>' + ('true' if name == 'ReaderPanel' else 'false') + '</Visible><TransparentInput>' + ('true' if reader or editing else 'false') + '</TransparentInput><PickChildrenOnly>' + ('true' if reader or editing else 'false') + '</PickChildrenOnly></WidgetPanel>')
         elif name == 'ComposeInput':
             write(resource(name), '''<?xml version="1.0" encoding="UTF-8"?>
-<WidgetEditLine><Name>ComposeInput</Name><Priority>250</Priority><BackLayer href="ComposeInputBackground.(WidgetLayerSimpleTexture).xdb"/><Placement><X><Pos>28</Pos><Size>644</Size></X><Y><Pos>98</Pos><Size>36</Size></Y></Placement><Visible>false</Visible><Enabled>true</Enabled><TabOrder>1</TabOrder><TransparentInput>false</TransparentInput><Cursor1Layer href="ComposeCursor.(WidgetLayerSimpleTexture).xdb"/><Cursor2Layer href="ComposeCursorHidden.(WidgetLayerSimpleTexture).xdb"/><CursorWidth>2</CursorWidth><CursorChangeTimeMs>500</CursorChangeTimeMs><ReactionEsc>compose_escape</ReactionEsc><ReactionEnter>compose_enter</ReactionEnter><ReactionChanged>compose_changed</ReactionChanged><reactionPaste>compose_changed</reactionPaste><TextStyle><multiline>false</multiline><wrapText>false</wrapText><ellipsis>false</ellipsis><Align>ALIGNY_MIDDLE</Align></TextStyle><isPassword>false</isPassword><maxSymbolsCount>1500</maxSymbolsCount><canPaste>true</canPaste><filterAlias/><globalClassName>EditLineGlobal</globalClassName><selectionClassName>EditLineSelection</selectionClassName><selectionLayer href="ComposeSelection.(WidgetLayerSimpleTexture).xdb"/></WidgetEditLine>''')
+<WidgetEditLine><Name>ComposeInput</Name><Priority>250</Priority><BackLayer href="ComposeCursorHidden.(WidgetLayerSimpleTexture).xdb"/><Placement><X><Pos>28</Pos><Size>644</Size></X><Y><Pos>238</Pos><Size>36</Size></Y></Placement><Visible>false</Visible><Enabled>true</Enabled><TabOrder>1</TabOrder><TransparentInput>false</TransparentInput><Cursor1Layer href="ComposeCursor.(WidgetLayerSimpleTexture).xdb"/><Cursor2Layer href="ComposeCursorHidden.(WidgetLayerSimpleTexture).xdb"/><CursorWidth>2</CursorWidth><CursorChangeTimeMs>500</CursorChangeTimeMs><ReactionEsc>compose_escape</ReactionEsc><ReactionEnter>compose_enter</ReactionEnter><ReactionChanged>compose_changed</ReactionChanged><reactionPaste>compose_changed</reactionPaste><TextStyle><multiline>false</multiline><wrapText>false</wrapText><ellipsis>false</ellipsis><Align>ALIGNY_MIDDLE</Align></TextStyle><isPassword>false</isPassword><maxSymbolsCount>1500</maxSymbolsCount><canPaste>true</canPaste><filterAlias/><globalClassName>EditLineGlobal</globalClassName><selectionClassName>EditLineSelection</selectionClassName><selectionLayer href="ComposeSelection.(WidgetLayerSimpleTexture).xdb"/></WidgetEditLine>''')
         elif name == 'DragHandle':
             write(resource(name), '''<?xml version="1.0" encoding="UTF-8"?>
 <WidgetPanel><Name>DragHandle</Name><Priority>200</Priority><Placement><X><Pos>12</Pos><Size>448</Size></X><Y><Pos>8</Pos><Size>32</Size></Y></Placement><TransparentInput>false</TransparentInput><PickChildrenOnly>false</PickChildrenOnly></WidgetPanel>''')
         elif name == 'ResizeHandle':
             write(resource(name), '''<?xml version="1.0" encoding="UTF-8"?>
-<WidgetPanel><Name>ResizeHandle</Name><Priority>300</Priority><BackLayer href="SettingsButtonNormal.(WidgetLayerTiledTexture).xdb"/><Placement><X><Pos>668</Pos><Size>24</Size></X><Y><Pos>358</Pos><Size>24</Size></Y></Placement><Visible>true</Visible><TransparentInput>false</TransparentInput><PickChildrenOnly>false</PickChildrenOnly></WidgetPanel>''')
+<WidgetPanel><Name>ResizeHandle</Name><Priority>300</Priority><Placement><X><Pos>668</Pos><Size>24</Size></X><Y><Pos>358</Pos><Size>24</Size></Y></Placement><Visible>true</Visible><TransparentInput>false</TransparentInput><PickChildrenOnly>false</PickChildrenOnly></WidgetPanel>''')
         elif name == 'ResizeGrip':
             write(resource(name), '''<?xml version="1.0" encoding="UTF-8"?>
 <WidgetTextView><Name>ResizeGrip</Name><Priority>310</Priority><Placement><X><Pos>668</Pos><Size>24</Size></X><Y><Pos>358</Pos><Size>24</Size></Y></Placement><Visible>true</Visible><TransparentInput>true</TransparentInput></WidgetTextView>''')
         elif name in BUTTONS:
             x, y, width, height = (604, 4, 88, 30) if name == 'Settings' else (510, 4, 88, 30) if name == 'Clear' else (12, 78, 84, 26)
+            x, y, width, height = compose_layout.get(name, (x, y, width, height))
+            theme_option = name.startswith('Theme') and name != 'ThemeSelect'
+            priority = 410 if theme_option else 300 if name == 'ThemeSelect' else 250
+            if name == 'ThemeSelect':
+                x, y, width, height = 156, 165, 516, 32
+            elif theme_option:
+                index = ['ThemeNative'] + ['Theme' + theme[0] for theme in THEMES]
+                x, y, width, height = 156, 205 + index.index(name) * 31, 516, 29
             write(name + '.txt', BUTTONS[name], 'utf-16')
             skinned = name not in ('Previous', 'Next')
             highlight = '<LayerHighlight href="SettingsButtonHighlighted.(WidgetLayerTiledTexture).xdb"/>' if skinned else ''
             normal = '<LayerMain href="SettingsButtonNormal.(WidgetLayerTiledTexture).xdb"/>' if skinned else ''
             pressed = '<LayerMain href="SettingsButtonPressed.(WidgetLayerTiledTexture).xdb"/>' if skinned else ''
+            def variant(prefix):
+                h = '<LayerHighlight href="' + prefix + 'Highlighted.(WidgetLayerTiledTexture).xdb"/>'
+                n = '<LayerMain href="' + prefix + 'Normal.(WidgetLayerTiledTexture).xdb"/>'
+                p = '<LayerMain href="' + prefix + 'Pressed.(WidgetLayerTiledTexture).xdb"/>'
+                return '<Item><TextFileRef href="' + name + '.txt"/>' + h + '<StateNormal>' + n + '<FormatFileRef href="ModernButtonFormat.txt"/></StateNormal><StatePushed>' + p + '<FormatFileRef href="ModernButtonFormat.txt"/></StatePushed><ReactionOnUp>true</ReactionOnUp><Reaction>button_click</Reaction></Item>'
+            modern_variants = ''.join(variant(theme[0] + 'Button') for theme in THEMES)
             write(name + '.(WidgetButton).xdb', '''<?xml version="1.0" encoding="UTF-8"?>
-<WidgetButton><Name>''' + name + '''</Name><Priority>250</Priority><Placement><X><Pos>''' + str(x) + '''</Pos><Size>''' + str(width) + '''</Size></X><Y><Pos>''' + str(y) + '''</Pos><Size>''' + str(height) + '''</Size></Y></Placement><Visible>''' + ('true' if name in ('Settings', 'Clear', 'Compose') else 'false') + '''</Visible><IgnoreDblClick>true</IgnoreDblClick><TextTag>button_label</TextTag><Variants><Item><TextFileRef href="''' + name + '''.txt"/>''' + highlight + '''<StateNormal>''' + normal + '''<FormatFileRef href="ButtonFormat.txt"/></StateNormal><StatePushed>''' + pressed + '''<FormatFileRef href="ButtonPressedFormat.txt"/></StatePushed><ReactionOnUp>true</ReactionOnUp><Reaction>button_click</Reaction></Item></Variants><TextStyle><Align>ALIGNY_MIDDLE</Align></TextStyle></WidgetButton>''')
+<WidgetButton><Name>''' + name + '''</Name><Priority>''' + str(priority) + '''</Priority><Placement><X><Pos>''' + str(x) + '''</Pos><Size>''' + str(width) + '''</Size></X><Y><Pos>''' + str(y) + '''</Pos><Size>''' + str(height) + '''</Size></Y></Placement><Visible>''' + ('true' if name in ('Settings', 'Clear', 'Compose') else 'false') + '''</Visible><IgnoreDblClick>true</IgnoreDblClick><TextTag>button_label</TextTag><Variants><Item><TextFileRef href="''' + name + '''.txt"/>''' + highlight + '''<StateNormal>''' + normal + '''<FormatFileRef href="ButtonFormat.txt"/></StateNormal><StatePushed>''' + pressed + '''<FormatFileRef href="ButtonPressedFormat.txt"/></StatePushed><ReactionOnUp>true</ReactionOnUp><Reaction>button_click</Reaction></Item>''' + modern_variants + '''</Variants><TextStyle><Align>ALIGNY_MIDDLE</Align></TextStyle></WidgetButton>''')
         else:
             y, height = (12, 30) if name == 'Title' else (40, 24) if name == 'Status' else (70, 28) if name in ('SettingsTitle', 'SettingsHint', 'FontLabel', 'DisplayLabel', 'SettingsFooter') else (64 + (int(name[4:]) - 1) * 24, 24) if name.startswith('Line') else (274, 24)
+            x, y, width, height = compose_layout.get(name, (18, y, 864, height))
             write(name + '.(WidgetTextView).xdb', '''<?xml version="1.0" encoding="UTF-8"?>
-<WidgetTextView><Name>''' + name + '''</Name><Priority>220</Priority><Placement><X><Pos>18</Pos><Size>864</Size></X><Y><Pos>''' + str(y) + '''</Pos><Size>''' + str(height) + '''</Size></Y></Placement><TransparentInput>true</TransparentInput></WidgetTextView>''')
+<WidgetTextView><Name>''' + name + '''</Name><Priority>220</Priority><Placement><X><Pos>''' + str(x) + '''</Pos><Size>''' + str(width) + '''</Size></X><Y><Pos>''' + str(y) + '''</Pos><Size>''' + str(height) + '''</Size></Y></Placement><TransparentInput>true</TransparentInput></WidgetTextView>''')
     for path in destination.glob('*.xdb'):
         for node in ET.parse(path).iter():
             ref = node.get('href')
@@ -181,6 +344,9 @@ def make_icon(path):
 
 
 def main():
+    if sys.flags.optimize:
+        raise RuntimeError("Build validation requires Python assertions; do not use -O/PYTHONOPTIMIZE.")
+    input_snapshot = fingerprints(build_dependencies(), ROOT)
     PACKAGE.mkdir(parents=True, exist_ok=True)
     obsolete_instructions = PACKAGE / '使用说明.txt'
     if obsolete_instructions.is_file():
@@ -190,7 +356,7 @@ def main():
         obsolete_instructions.unlink()
     csc = compiler()
     arguments = [str(csc), '/nologo', '/codepage:65001', '/optimize+', '/debug-', '/platform:anycpu', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Web.Extensions.dll', '/r:System.Security.dll']
-    sources = [str(HERE / name) for name in ['Program.cs', 'Companion.cs', 'AppLifetime.cs', 'Transport.cs', 'Distribution.cs', 'GameDiscovery.cs', 'UiTheme.cs', 'DeepSeekSettings.cs', 'TranslationServices.cs', 'GameGlossary.cs']]
+    sources = [str(HERE / name) for name in SOURCE_NAMES]
     with tempfile.TemporaryDirectory(prefix='cbreturn-build-') as work:
         work = Path(work)
         clean_addon = generate_addon(work / 'Addon')
@@ -200,19 +366,25 @@ def main():
         artwork = make_icon(icon)
         resource_args += ['/resource:' + str(icon) + ',ChatBridgeReturn.Branding.Icon',
                           '/resource:' + str(artwork) + ',ChatBridgeReturn.Branding.Artwork']
-        for target, output in [('winexe', PACKAGE / 'LB_Allods_ChatBridge.exe'), ('exe', HERE / 'ChatBridgeReturn.TestHost.exe')]:
+        for target, output in [('winexe', PACKAGE / EXE_NAME), ('exe', HERE / 'ChatBridgeReturn.TestHost.exe')]:
             temporary = output.with_name(output.stem + '.' + uuid.uuid4().hex + '.exe')
-            subprocess.run(arguments + ['/target:' + target, '/win32icon:' + str(icon), '/out:' + str(temporary)] + resource_args + sources, check=True)
+            # Theme resources exceed Windows' command-line length limit. CSC's
+            # response-file format preserves quoted Unicode paths and keeps the
+            # invocation bounded independently of the embedded resource count.
+            response = work / (target + '.rsp')
+            response.write_text('\n'.join(subprocess.list2cmdline([arg]) for arg in
+                arguments[1:] + ['/target:' + target, '/win32icon:' + str(icon), '/out:' + str(temporary)] + resource_args + sources), encoding='utf-8-sig')
+            subprocess.run([str(csc), '@' + str(response)], check=True)
             atomic_bytes(output, temporary.read_bytes())
             temporary.unlink()
         for source in resources:
             atomic_bytes(ADDON / source.name, source.read_bytes())
     archive = SHARE.with_name(SHARE.name + '.' + uuid.uuid4().hex + '.new')
     with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED) as output:
-        for name in ('LB_Allods_ChatBridge.exe',):
-            output.write(PACKAGE / name, name)
+        output.write(PACKAGE / EXE_NAME, EXE_NAME)
     atomic_bytes(SHARE, archive.read_bytes())
     archive.unlink()
+    record_successful_build(input_snapshot)
     print(PACKAGE)
     print(SHARE)
 

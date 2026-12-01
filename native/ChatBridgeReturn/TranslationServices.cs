@@ -31,7 +31,23 @@ public static class TranslationServices {
     public static DateTime NextAvailableAt(string provider) {provider=NormalizeProvider(provider);lock(Gate) {DateTime value;return AllowedAt.TryGetValue(provider,out value)?value:DateTime.MinValue;}}
     public static string RequestBody(string input) {return new JavaScriptSerializer().Serialize(new {model="openai",messages=new[]{new {role="system",content=GameGlossary.SystemPrompt(input)},new {role="user",content=input}},stream=false,max_tokens=1200,temperature=0});}
     static int RemainingMilliseconds(string provider) {lock(Gate) {DateTime allowed;return AllowedAt.TryGetValue(provider,out allowed)?Math.Max(0,(int)Math.Ceiling((allowed-DateTime.UtcNow).TotalMilliseconds)):0;}}
-    static void Reserve(string provider) {lock(Gate) {if(RemainingMilliseconds(provider)>0)throw new DeepSeekException(429,DisplayName(provider)+" 请求间隔至少 "+MinimumIntervalSeconds(provider)+" 秒，请稍候。显示刷新间隔不代表翻译速度。");AllowedAt[provider]=DateTime.UtcNow.AddSeconds(MinimumIntervalSeconds(provider));}}
+    static void Reserve(string provider) {lock(Gate) {if(RemainingMilliseconds(provider)>0)throw new DeepSeekException(429,DisplayName(provider)+" 请求间隔至少 "+MinimumIntervalSeconds(provider)+" 秒，请稍候。显示刷新间隔不代表翻译速度。",TranslationFailureKind.RequestInterval);AllowedAt[provider]=DateTime.UtcNow.AddSeconds(MinimumIntervalSeconds(provider));}}
+    // Only controlled reasons cross into the game. Exception messages may contain
+    // addresses, file paths, response fragments or private text and are never echoed.
+    public static string ComposeFailureMessage(Exception error,string provider,bool draftReady=false) {
+        if(draftReady)return "译文已就绪，但未能填入。请打开助手查看连接状态，或复制译文后手动粘贴。";
+        provider=NormalizeProvider(provider);string name=DisplayName(provider);var failure=error as DeepSeekException;
+        if(failure!=null) {
+            if(failure.Kind==TranslationFailureKind.RequestInterval)return name+" 请求过于频繁，请稍候重试；可打开助手查看服务状态。";
+            if(failure.Kind==TranslationFailureKind.QuotaExhausted&&provider==MyMemoryProvider)return "MyMemory 今日免费额度已用完，请稍后重试，或在助手服务设置中手动切换服务。";
+            if(failure.Kind==TranslationFailureKind.QuotaOrRateLimited&&provider!=DeepSeekProvider)return name+" 免费额度或请求频率受限，请稍后重试，或在助手服务设置中手动切换服务。";
+            if(provider==DeepSeekProvider&&failure.Status==401)return "DeepSeek 密钥无效，请打开助手，在服务设置中检查密钥后重试。";
+            if(provider==DeepSeekProvider&&failure.Status==402)return "DeepSeek 余额不足，请打开助手检查账户，或在服务设置中手动切换服务。";
+            if(failure.Status==429)return name+" 请求频率受限或服务繁忙，请稍后重试；可打开助手查看服务状态。";
+            return name+" 暂时无法连接，请稍后重试，或打开助手检查连接状态和服务设置。";
+        }
+        return "翻译未完成，请打开助手检查连接状态和服务设置后重试。";
+    }
     public static async Task<string> Translate(string input,string provider,string key,CancellationToken cancellation=default(CancellationToken)) {
         cancellation.ThrowIfCancellationRequested();
         if(String.IsNullOrWhiteSpace(input)||input.Length>1500)throw new ArgumentException("请填写 1 至 1500 个字符。");
@@ -128,10 +144,10 @@ public static class TranslationServices {
         targetLanguage=NormalizeGameLanguage(targetLanguage);
         try {
             var obj=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(raw);object quota,status;
-            if(obj.TryGetValue("quotaFinished",out quota)&&String.Equals(Convert.ToString(quota),"true",StringComparison.OrdinalIgnoreCase))throw new DeepSeekException(429,"MyMemory 今日免费额度已用完，请稍后重试或手动换服务。");
-            if(!obj.TryGetValue("responseStatus",out status)||Convert.ToString(status)!="200") {if(status!=null&&(Convert.ToString(status)=="429"||Convert.ToString(status)=="403"))throw new DeepSeekException(429,"MyMemory 免费额度或请求频率受限，请稍后重试或手动换服务。");throw new FormatException();}
+            if(obj.TryGetValue("quotaFinished",out quota)&&String.Equals(Convert.ToString(quota),"true",StringComparison.OrdinalIgnoreCase))throw new DeepSeekException(429,"MyMemory 今日免费额度已用完，请稍后重试或手动换服务。",TranslationFailureKind.QuotaExhausted);
+            if(!obj.TryGetValue("responseStatus",out status)||Convert.ToString(status)!="200") {if(status!=null&&(Convert.ToString(status)=="429"||Convert.ToString(status)=="403"))throw new DeepSeekException(429,"MyMemory 免费额度或请求频率受限，请稍后重试或手动换服务。",TranslationFailureKind.QuotaOrRateLimited);throw new FormatException();}
             var data=(Dictionary<string,object>)obj["responseData"];string translated=WebUtility.HtmlDecode(data["translatedText"] as string);
-            if((translated??"").TrimStart().StartsWith("MYMEMORY WARNING",StringComparison.OrdinalIgnoreCase))throw new DeepSeekException(429,"MyMemory 免费额度或请求频率受限，请稍后重试或手动换服务。");
+            if((translated??"").TrimStart().StartsWith("MYMEMORY WARNING",StringComparison.OrdinalIgnoreCase))throw new DeepSeekException(429,"MyMemory 免费额度或请求频率受限，请稍后重试或手动换服务。",TranslationFailureKind.QuotaOrRateLimited);
             return ValidateGameText(translated,!part,targetLanguage);
         }catch(DeepSeekException) {throw;}catch(Exception ex) {if(ex is OutOfMemoryException||ex is StackOverflowException)throw;throw new IOException("MyMemory 没有返回可用的单行"+GameLanguageName(targetLanguage)+"草稿，未填入游戏。");}
     }
@@ -157,7 +173,7 @@ public static class TranslationServices {
                 }
             }catch(WebException ex) {
                 cancellation.ThrowIfCancellationRequested();var response=ex.Response as HttpWebResponse;int status=response==null?0:(int)response.StatusCode;if(response!=null)response.Dispose();bool limited=status==402||status==429;
-                throw new DeepSeekException(limited?429:0,DisplayName(provider)+(limited?" 免费额度或请求频率受限，请稍后重试或手动换服务。":" 暂未连接"+(status>0?"（HTTP "+status+"）":"（连接或超时）")+"，请稍后重试或手动换服务。")+"不会自动使用收费服务。");
+                throw new DeepSeekException(limited?429:0,DisplayName(provider)+(limited?" 免费额度或请求频率受限，请稍后重试或手动换服务。":" 暂未连接"+(status>0?"（HTTP "+status+"）":"（连接或超时）")+"，请稍后重试或手动换服务。")+"不会自动使用收费服务。",limited?TranslationFailureKind.QuotaOrRateLimited:TranslationFailureKind.Unknown);
             }catch {cancellation.ThrowIfCancellationRequested();throw;}
         }
     }
@@ -173,8 +189,8 @@ public static class TranslationServices {
     static string ParseMyMemory(string raw) {
         try {
             var obj=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(raw);object quota,status;
-            if(obj.TryGetValue("quotaFinished",out quota)&&String.Equals(Convert.ToString(quota),"true",StringComparison.OrdinalIgnoreCase))throw new DeepSeekException(429,"MyMemory 今日免费额度已用完（匿名每天 5000 字符），请明天重试或手动换服务；不会自动付费。");
-            if(!obj.TryGetValue("responseStatus",out status)||Convert.ToString(status)!="200") {if(status!=null&&(Convert.ToString(status)=="429"||Convert.ToString(status)=="403"))throw new DeepSeekException(429,"MyMemory 免费额度或请求频率受限，请稍后重试或手动换服务。");throw new FormatException();}
+            if(obj.TryGetValue("quotaFinished",out quota)&&String.Equals(Convert.ToString(quota),"true",StringComparison.OrdinalIgnoreCase))throw new DeepSeekException(429,"MyMemory 今日免费额度已用完（匿名每天 5000 字符），请明天重试或手动换服务；不会自动付费。",TranslationFailureKind.QuotaExhausted);
+            if(!obj.TryGetValue("responseStatus",out status)||Convert.ToString(status)!="200") {if(status!=null&&(Convert.ToString(status)=="429"||Convert.ToString(status)=="403"))throw new DeepSeekException(429,"MyMemory 免费额度或请求频率受限，请稍后重试或手动换服务。",TranslationFailureKind.QuotaOrRateLimited);throw new FormatException();}
             var data=(Dictionary<string,object>)obj["responseData"];return ValidChinese(WebUtility.HtmlDecode(data["translatedText"] as string));
         }catch(DeepSeekException) {throw;}catch(Exception ex) {if(ex is OutOfMemoryException||ex is StackOverflowException)throw;throw new IOException("MyMemory 没有返回可用的中文，未发布本次结果。");}
     }
@@ -194,6 +210,7 @@ public static class TranslationServices {
         return result;
     }
     public static void RunTests() {
+        RunComposeFailureTests();
         DeepSeekSettings.RunTests();GameGlossary.RunTests();
         if(RequiresKey(FreeProvider)||RequiresKey(GoogleProvider)||RequiresKey(MyMemoryProvider)||!RequiresKey(DeepSeekProvider)||MinimumIntervalSeconds(FreeProvider)!=46||NormalizeProvider("unknown")!=DefaultProvider||ProviderIds.Length!=4)throw new Exception("Provider defaults failed");
         foreach(string provider in ProviderIds)if(Translate("这是一句中文 NPC 对话。",provider,"UNUSED PRIVATE KEY").GetAwaiter().GetResult()!="这是一句中文 NPC 对话。"||Translate("спс",provider,"").GetAwaiter().GetResult()!="谢谢")throw new Exception("Chinese/glossary made a network request");
@@ -269,6 +286,28 @@ public static class TranslationServices {
         lock(Gate) {AllowedAt.Clear();}
         Console.WriteLine("PASS: outgoing Russian parsers, mixed Latin names, quota/status warnings, command/control/Chinese rejection, cancelled inputs, shared direction gates and concurrent reservation; no network");
         Console.WriteLine("PASS: three free choices / explicit paid DeepSeek, Chinese and 140 glossary phrases stay local; real-shaped Google segments and MyMemory quota fixtures, bounded parsers, UTF-8-preserving long dialogue splitting; no network");
+    }
+    static void RunComposeFailureTests() {
+        const string privateError="PRIVATE_ERROR_SENTINEL https://private.invalid/?key=sk-private-fixture PRIVATE_CHAT_FIXTURE";
+        foreach(string provider in ProviderIds) {
+            foreach(TranslationFailureKind kind in Enum.GetValues(typeof(TranslationFailureKind))) {
+                string message=ComposeFailureMessage(new DeepSeekException(429,privateError,kind),provider);
+                if(message.Contains("PRIVATE")||message.Contains("https:")||message.Contains("sk-private")||Bridge.GameDraftEncoding.GetByteCount(message)>500||Bridge.GameDraftEncoding.GetString(Bridge.GameDraftEncoding.GetBytes(message))!=message)throw new Exception("Compose failure summary leaked private details or exceeded protocol encoding");
+                if((provider!=MyMemoryProvider||kind!=TranslationFailureKind.QuotaExhausted)&&message.Contains("今日"))throw new Exception("Temporary rate limit falsely reported daily quota exhaustion");
+                if(provider==DeepSeekProvider&&(message.Contains("免费")||message.Contains("今日")))throw new Exception("Paid provider falsely reported free daily quota");
+            }
+            string local=ComposeFailureMessage(new DeepSeekException(429,privateError,TranslationFailureKind.RequestInterval),provider);
+            if(!local.Contains("请求过于频繁"))throw new Exception("Local interval failure lost its specific cause");
+            string generic=ComposeFailureMessage(new IOException(privateError),provider);
+            string fill=ComposeFailureMessage(new IOException(privateError),provider,true);
+            if(generic.Contains("PRIVATE")||fill.Contains("PRIVATE")||!fill.Contains("译文已就绪")||!fill.Contains("复制译文")||!fill.Contains("未能填入"))throw new Exception("Unknown/fill failure leaked details or lost completed translation");
+        }
+        if(!ComposeFailureMessage(new DeepSeekException(401,privateError),DeepSeekProvider).Contains("密钥无效")||!ComposeFailureMessage(new DeepSeekException(402,privateError),DeepSeekProvider).Contains("余额不足"))throw new Exception("DeepSeek authentication/balance failure lost its cause");
+        bool daily=false,mixed=false;
+        try {ParseMyMemoryGame("{\"responseData\":{\"translatedText\":\"Привет\"},\"responseStatus\":200,\"quotaFinished\":true}");}catch(DeepSeekException ex) {daily=ex.Kind==TranslationFailureKind.QuotaExhausted&&ComposeFailureMessage(ex,MyMemoryProvider).Contains("今日免费额度已用完");}
+        try {ParseMyMemoryGame("{\"responseData\":{\"translatedText\":\"Привет\"},\"responseStatus\":429,\"quotaFinished\":false}");}catch(DeepSeekException ex) {mixed=ex.Kind==TranslationFailureKind.QuotaOrRateLimited&&!ComposeFailureMessage(ex,MyMemoryProvider).Contains("今日");}
+        if(!daily||!mixed)throw new Exception("Real quota parser lost safe daily-versus-unknown-limit classification");
+        Console.WriteLine("PASS: controlled compose error reasons, daily quota versus temporary limits, paid authentication/balance, fill-stage message, GBK budget and private exception redaction; no network");
     }
 }
 }

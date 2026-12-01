@@ -1,6 +1,6 @@
 -- Official addon APIs only. Display text arrives as hexadecimal CP936.
 -- DND signatures and event payloads follow the game's ModdingDocuments.
-local data = CBReturnData or {revision="empty",rows={},capture=false,auto=false}
+local data = CBReturnData or {revision="empty",rows={},capture=false,auto=false,channelRevision=0,observedChannels={},hiddenChannels={}}
 local function bytes(hex)
   if type(hex)~="string" or #hex>16000 or #hex%2~=0 or hex:find("[^%x]") then return "" end
   return (hex:gsub("%x%x",function(c) return string.char(tonumber(c,16)) end))
@@ -26,12 +26,57 @@ end
 local function log(s) pcall(function() common.LogInfo("common","CBRETURN|"..s) end) end
 local function child(name) return mainForm:GetChildUnchecked(name,false) end
 local CONFIG_SECTION="LB_Allods_ChatBridgeDisplay"
-local settings={fontSize=22,showOriginal=true,showNickname=true,theme="native",density="compact",densityVersion=2,inlineVersion=1,clearedIds={},wide=false,channel="players",partX=0.02,partY=0.12,remoteRevision=0}
+local settings={fontSize=22,showOriginal=true,showNickname=true,theme="native",displayVersion=3,inlineVersion=1,clearedIds={},partX=0.02,partY=0.12,remoteRevision=0,highlightRevision=0,highlightEnabled=false,highlightKeywords={},highlightColor="gold"}
+local function asciiFold(value)
+  return (value:gsub("[A-Z]",function(letter) return string.char(letter:byte()+32) end))
+end
+local function decodeHighlightKeywords(hex)
+  if type(hex)~="string" or #hex>2600 or #hex%2~=0 or hex:find("[^%x]") then return nil end
+  local raw=bytes(hex)
+  local result,seen={},{}
+  for line in (raw.."\n"):gmatch("(.-)\n") do
+    local value=line:gsub("^%s+",""):gsub("%s+$","")
+    if value~="" then
+      if #value>64 then return nil end
+      local index=1
+      while index<=#value do
+        local byte=value:byte(index)
+        if byte<32 or byte==127 then return nil end
+        if byte>=128 then
+          local trail=value:byte(index+1)
+          if byte>254 or byte<129 or not trail or trail<64 or trail>254 or trail==127 then return nil end
+          index=index+2
+        else index=index+1 end
+      end
+      local folded=asciiFold(value)
+      if not seen[folded] then
+        result[#result+1]=value;seen[folded]=true
+        if #result>20 then return nil end
+      end
+    end
+  end
+  return result
+end
 local DISPLAY_ROWS=12
+local themeOrder={
+  {key="native",prefix="",button="ThemeNative",title="D4ADB0E6D6F7CCE2",variant=0},
+  {key="warm",prefix="Warm",button="ThemeWarm",title="C5AFBDF0D6F7CCE2",variant=1},
+  {key="ice",prefix="Ice",button="ThemeIce",title="B1F9C0B6D6F7CCE2",variant=2},
+  {key="forest",prefix="Forest",button="ThemeForest",title="C9ADC1D6C2CC",variant=3},
+  {key="violet",prefix="Violet",button="ThemeViolet",title="D7CFC2DEC0BC",variant=4},
+  {key="wine",prefix="Wine",button="ThemeWine",title="C4BAC9ABBEC6BAEC",variant=5},
+  {key="graphite",prefix="Graphite",button="ThemeGraphite",title="CAAFC4ABBBD2",variant=6},
+}
+local themeButtons={}
+for _,theme in ipairs(themeOrder) do themeButtons[theme.button]=theme.key end
 local themeUi={
   native={accent="0xFFE6D3A0",muted="0xFFB7B2A8",original="0xFFAAA79F"},
-  warm={accent="0xFFFFC766",muted="0xFFE7B979",original="0xFFC7A579"},
-  ice={accent="0xFF7DBDFF",muted="0xFFA9C8E9",original="0xFF9BB3D0"},
+  warm={accent="0xFFFFC766",muted="0xFFE7B979",original="0xFFC7A579",buttonText="0xFF241E19"},
+  ice={accent="0xFF7DBDFF",muted="0xFFA9C8E9",original="0xFF9BB3D0",buttonText="0xFF131E2C"},
+  forest={accent="0xFF85DCB4",muted="0xFFACC9BC",original="0xFF8EAD9E",text="0xFFE3F1E9",buttonText="0xFF10261F"},
+  violet={accent="0xFFD0ADF2",muted="0xFFC4B5D3",original="0xFFAA98BE",text="0xFFF0E5FA",buttonText="0xFF21192C"},
+  wine={accent="0xFFDEADBF",muted="0xFFD0B2BD",original="0xFFB89BA7",text="0xFFF6E7EE",buttonText="0xFF2A1D24"},
+  graphite={accent="0xFFBCCDE3",muted="0xFFB3BDCA",original="0xFF95A3B5",text="0xFFEDF1F6",buttonText="0xFF181D25"},
 }
 local function uiColors() return themeUi[settings.theme] or themeUi.native end
 local function number(value,fallback,low,high)
@@ -48,9 +93,7 @@ local function loadSettings(source)
   settings.fontSize=fontPreset(source.fontSize,settings.fontSize)
   if source.inlineVersion==1 and type(source.showOriginal)=="boolean" then settings.showOriginal=source.showOriginal end
   if type(source.showNickname)=="boolean" then settings.showNickname=source.showNickname end
-  if source.theme=="native" or source.theme=="warm" or source.theme=="ice" then settings.theme=source.theme end
-  if source.density=="compact" or source.density=="spacious" then settings.density=source.density end
-  if source.densityVersion==2 then settings.densityVersion=2 end
+  if type(source.theme)=="string" and themeUi[source.theme] then settings.theme=source.theme end
   if type(source.clearedIds)=="table" then
     local seen={}
     settings.clearedIds={}
@@ -61,7 +104,6 @@ local function loadSettings(source)
       end
     end
   end
-  if type(source.wide)=="boolean" then settings.wide=source.wide end
   -- Only persist the player's own frame size, never a temporary settings card
   -- expansion. Missing values retain the old automatic layout on upgrade.
   if type(source.windowWidth)=="number" and type(source.windowHeight)=="number"
@@ -72,6 +114,11 @@ local function loadSettings(source)
   settings.partX=number(source.partX,settings.partX,0,1)
   settings.partY=number(source.partY,settings.partY,0,1)
   settings.remoteRevision=number(source.remoteRevision,settings.remoteRevision,0,9999999999999)
+  settings.highlightRevision=number(source.highlightRevision,settings.highlightRevision,0,9999999999999)
+  local savedKeywords=decodeHighlightKeywords(source.highlightKeywordsGbk)
+  if savedKeywords then settings.highlightKeywords=savedKeywords;settings.highlightKeywordsGbk=source.highlightKeywordsGbk end
+  if type(source.highlightEnabled)=="boolean" then settings.highlightEnabled=source.highlightEnabled end
+  if source.highlightColor=="gold" or source.highlightColor=="cyan" or source.highlightColor=="pink" or source.highlightColor=="green" then settings.highlightColor=source.highlightColor end
 end
 loadSettings(data.settings)
 -- Only UI state is kept in memory. Config stores a 128-bit request counter,
@@ -163,6 +210,20 @@ local function validComposeInput(value)
   end
   return count<=1500
 end
+local function statusBytes(hex)
+  local value=bytes(hex)
+  if #value==0 or #value>500 or value:find("[%z\1-\31\127]") then return nil end
+  local at=1
+  while at<=#value do
+    local lead=value:byte(at)
+    if lead>=128 then
+      local trail=value:byte(at+1)
+      if lead<129 or lead>254 or not trail or trail<64 or trail>254 or trail==127 then return nil end
+      at=at+2
+    else at=at+1 end
+  end
+  return value
+end
 local function composeMessage()
   local states={
     queued="D2D1CCE1BDBBA3ACB5C8B4FDB7ADD2EB",
@@ -180,10 +241,26 @@ local function composeMessage()
   }
   local message=bytes(states[compose.state] or "CAE4C8EBD6D0CEC4A3ACD1A1D4F1D3EFD1D4BAF3B7ADD2EB")
   if data.composeRequestId==compose.lastId and data.composeState==compose.state and composeStates[compose.state] and type(data.composeMessageGbk)=="string" then
-    local supplied=bytes(data.composeMessageGbk)
-    if #supplied>0 and #supplied<=500 and not supplied:find("[%z\1-\31\127]") then message=supplied end
+    local supplied=statusBytes(data.composeMessageGbk)
+    if supplied then message=supplied end
   end
   return message
+end
+-- Fit plain CP936 status text to its own full-width row. Explicit character
+-- boundaries keep service explanations readable without splitting a DBCS byte
+-- or relying on a two-line side label to guess the client's wrapping.
+local function composeTextLines(value,width,fontSize)
+  local columns=math.max(8,math.floor(width/fontSize)-2)
+  local lines,current,count={}, {},0
+  local at=1
+  while at<=#value do
+    local byte=value:byte(at)
+    local length=byte>=129 and byte<=254 and at<#value and 2 or 1
+    if count==columns then lines[#lines+1]=table.concat(current);current={};count=0 end
+    current[#current+1]=value:sub(at,at+length-1);count=count+1;at=at+length
+  end
+  if #current>0 or #lines==0 then lines[#lines+1]=table.concat(current) end
+  return table.concat(lines,"\n"),#lines
 end
 local DRAFT_SECTION="LB_Allods_ChatBridgeDraft"
 local draftSeen=nil
@@ -264,13 +341,13 @@ end
 local settingsMigrated=false
 local readOk,saved=pcall(userMods.GetGlobalConfigSection,CONFIG_SECTION)
 if readOk and type(saved)=="table" then
-  loadSettings(saved);settingsMigrated=saved.channel~="players" or saved.inlineVersion~=1 or saved.showNickname==nil or saved.theme==nil or saved.density==nil
-  -- The player asked for a denser default; apply it once to existing installs.
-  if saved.densityVersion~=2 then settings.density="compact";settings.densityVersion=2;settingsMigrated=true end
+  loadSettings(saved);settingsMigrated=saved.displayVersion~=3 or saved.inlineVersion~=1 or saved.showNickname==nil or saved.theme==nil
+  -- Retire the old density/width/channel toggles, retaining a resized frame.
+  if saved.density~=nil or saved.wide~=nil or saved.hiddenChannels~=nil or saved.pendingChannels~=nil then settingsMigrated=true end
 else
   -- The old display preferences only contain appearance; never copy chat data.
   local oldOk,old=pcall(userMods.GetGlobalConfigSection,"ChatBridgeReturnDisplay")
-  if oldOk and type(old)=="table" then loadSettings(old);settings.density="compact";settings.densityVersion=2;settingsMigrated=true end
+  if oldOk and type(old)=="table" then loadSettings(old);settingsMigrated=true end
 end
 -- An EXE preview changes the game font only on an explicit newer choice.
 -- Remember its revision so a local in-game font change survives self-reloads.
@@ -280,14 +357,31 @@ if remoteChanged then
   settings.fontSize=fontPreset(type(data.settings)=="table" and data.settings.fontSize,22)
   settings.remoteRevision=remoteRevision
 end
+local remoteHighlightRevision=number(data.highlightRevision,0,0,9999999999999)
+local remoteHighlightChanged=remoteHighlightRevision>settings.highlightRevision
+if remoteHighlightChanged then
+  local published=type(data.settings)=="table" and data.settings or {}
+  local terms=decodeHighlightKeywords(published.highlightKeywordsGbk)
+  settings.highlightEnabled=published.highlightEnabled==true
+  settings.highlightKeywords=terms or {}
+  settings.highlightKeywordsGbk=published.highlightKeywordsGbk
+  settings.highlightColor=(published.highlightColor=="gold" or published.highlightColor=="cyan" or published.highlightColor=="pink" or published.highlightColor=="green") and published.highlightColor or "gold"
+  settings.highlightRevision=remoteHighlightRevision
+end
 local saveFailed=false
 local function saveSettings()
-  local clean={}
-  for k,v in pairs(settings) do clean[k]=v end
+  -- The game's display section is an allowlisted UI preference store.
+  -- Highlight terms are published by the helper and must never leak here.
+  local clean={
+    fontSize=settings.fontSize,showOriginal=settings.showOriginal,showNickname=settings.showNickname,
+    theme=settings.theme,displayVersion=settings.displayVersion,partX=settings.partX,partY=settings.partY,
+    remoteRevision=settings.remoteRevision,inlineVersion=settings.inlineVersion,
+    clearedIds=settings.clearedIds,windowWidth=settings.windowWidth,windowHeight=settings.windowHeight,
+  }
   saveFailed=not pcall(userMods.SetGlobalConfigSection,CONFIG_SECTION,clean)
   if saveFailed then log("DISPLAY_SAVE_FAILED") end
 end
-if remoteChanged or settingsMigrated then saveSettings() end
+if remoteChanged or remoteHighlightChanged or settingsMigrated then saveSettings() end
 local cleared={}
 for _,id in ipairs(settings.clearedIds) do cleared[id]=true end
 local function rowId(row,index)
@@ -296,8 +390,9 @@ local function rowId(row,index)
   if #revision<1 or #revision>80 or not revision:match("^[%w_-]+$") then revision="empty" end
   return "legacy-"..revision.."-"..tostring(index)
 end
-local page,totalPages,settingsOpen=nil,1,false
+local page,totalPages,settingsOpen,themeMenuOpen=nil,1,false,false
 local ticks,refreshElapsed=0,0
+local actionFeedback,actionFeedbackUntil=nil,0
 local refreshSeconds=math.floor(number(data.refreshSeconds,3,2,60))
 local drag,dragId,resizeId,dragAvailable=nil,nil,nil,true
 local resizeAvailable=true
@@ -331,11 +426,18 @@ end
 local function button(name,text,visible)
   local w=child(name)
   if not w then return end
+  -- Button:SetVariant is the documented zero-based API. Each palette has
+  -- real local normal/hover/pressed layers instead of a text-only tint.
+  local variant=0
+  for _,theme in ipairs(themeOrder) do if theme.key==settings.theme then variant=theme.variant end end
+  pcall(function() w:SetVariant(variant) end)
+  pcall(function() w:SetTextAttributes(false,ws(""),{[ws("fontsize")]=tostring(scaledFont(15)),[ws("color")]=uiColors().buttonText or "0xFFF4E8D9"}) end)
   if text then
-    -- The official ButtonRegular prototype names its text tag button_label.
-    pcall(function() w:SetVal("button_label",ws(text)) end)
+    -- SetVariant loads its TextFileRef into button_label. Apply dynamic text
+    -- last, so the engine cannot replace selection marks or pending states.
+    local caption=actionFeedback==name and ticks<actionFeedbackUntil and "[x] "..text or text
+    pcall(function() w:SetVal("button_label",ws(caption)) end)
   end
-  pcall(function() w:SetTextAttributes(false,ws(""),{[ws("fontsize")]=tostring(scaledFont(15))}) end)
   w:Show(visible)
 end
 -- Text is always passed via widget values, never inserted into rich formats.
@@ -360,33 +462,128 @@ local function translatedSpans(value)
   end
   return spans
 end
-local function appendRun(piece,text,color)
-  local runs=piece.runs
+local function appendRun(piece,text,color,original)
+  local runs=original and piece.originalRuns or piece.runs
   local run=runs[#runs]
   if run and run.color==color then run.text=run.text..text
   else runs[#runs+1]={text=text,color=color} end
-  if color then piece.hasObject=true end
+  if color then
+    if original then piece.hasOriginalColor=true else piece.hasTranslationColor=true end
+  end
 end
-local function entryPieces(translation,original,columns,color,style)
-  local result,current,used,line={}, {text="",originalText="",runs={},color=color,style=style},0,1
-  local spans=translatedSpans(translation)
-  spans[#spans+1]={value=original,original=true}
+-- Byte length is independent of glyph width. Keep conservative columns for
+-- CJK/fullwidth forms, while ordinary CP936 alphabet text uses narrower glyphs.
+local wideAscii={ [77]=true,[87]=true,[109]=true,[119]=true,[64]=true,[37]=true }
+local wideCyrillic={ [168]=true,[174]=true,[182]=true,[186]=true,[187]=true,[189]=true,[192]=true,
+  [216]=true,[222]=true,[230]=true,[234]=true,[235]=true,[237]=true,[240]=true }
+local function entryCharacter(value,index)
+  local lead=value:byte(index)
+  if lead<128 then return 1,wideAscii[lead] and 2 or 1,lead~=32 end
+  local trail=value:byte(index+1)
+  local length=lead>=129 and lead<=254 and trail and 2 or 1
+  if length==2 then
+    if lead==167 and ((trail>=161 and trail<=193) or (trail>=209 and trail<=241)) then
+      return 2,wideCyrillic[trail] and 2 or 1.25,true
+    end
+    if lead==166 and ((trail>=161 and trail<=184) or (trail>=193 and trail<=216)) then
+      return 2,1.5,true
+    end
+  end
+  return length,2,false
+end
+local highlightColors={gold="0xFFFFD778",cyan="0xFF56D5E4",pink="0xFFE29BCB",green="0xFF69C9B0"}
+local function cp936Boundaries(value)
+  local boundaries={[1]=true}
+  local index=1
+  while index<=#value do
+    local length=entryCharacter(value,index)
+    index=index+length
+    boundaries[index]=true
+  end
+  return boundaries
+end
+local function asciiWordByte(value)
+  return value and ((value>=48 and value<=57) or (value>=65 and value<=90) or (value>=97 and value<=122) or value==95) or false
+end
+local function keywordMatches(value,at,term,boundaries)
+  local finish=at+#term
+  if finish>#value+1 or not boundaries[at] or not boundaries[finish] then return false end
+  if asciiFold(value:sub(at,finish-1))~=asciiFold(term) then return false end
+  if asciiWordByte(term:byte(1)) and at>1 and asciiWordByte(value:byte(at-1)) then return false end
+  if asciiWordByte(term:byte(#term)) and finish<=#value and asciiWordByte(value:byte(finish)) then return false end
+  return true
+end
+local function highlightSpans(span)
+  if span.color or span.noHighlight or not settings.highlightEnabled or #settings.highlightKeywords==0 or span.value=="" then return {span} end
+  local result,at,start={},1,1
+  local boundaries=cp936Boundaries(span.value)
+  while at<=#span.value do
+    local best=nil
+    if boundaries[at] then
+      for _,term in ipairs(settings.highlightKeywords) do
+        if keywordMatches(span.value,at,term,boundaries) and (not best or #term>#best) then best=term end
+      end
+    end
+    if best then
+      if at>start then result[#result+1]={value=span.value:sub(start,at-1),original=span.original} end
+      result[#result+1]={value=span.value:sub(at,at+#best-1),original=span.original,color=highlightColors[settings.highlightColor] or highlightColors.gold}
+      at=at+#best;start=at
+    else
+      local length=entryCharacter(span.value,at)
+      at=at+length
+    end
+  end
+  if start<=#span.value then result[#result+1]={value=span.value:sub(start),original=span.original} end
+  return result
+end
+local function entryPieces(translation,original,columns,color,style,prefix)
+  local result,current,used,line={}, {text="",originalText="",runs={},originalRuns={},color=color,style=style},0,1
+  local function newline(original)
+    local field=original and "originalText" or "text"
+    if line==2 then
+      current.lines=2;result[#result+1]=current
+      current={text="",originalText="",runs={},originalRuns={},color=color,style=style};line=1
+    else
+      current[field]=current[field].."\n"
+      appendRun(current,"\n",nil,original)
+      line=2
+    end
+    used=0
+  end
+  local sourceSpans={}
+  if prefix and prefix~="" then sourceSpans[#sourceSpans+1]={value=prefix,noHighlight=true} end
+  for _,span in ipairs(translatedSpans(translation)) do sourceSpans[#sourceSpans+1]=span end
+  for _,span in ipairs(translatedSpans(original)) do span.original=true;sourceSpans[#sourceSpans+1]=span end
+  local spans={}
+  for _,span in ipairs(sourceSpans) do
+    for _,part in ipairs(highlightSpans(span)) do spans[#spans+1]=part end
+  end
   for _,span in ipairs(spans) do
     local value=span.value:gsub("[\r\n\t]"," ")
     local i=1
     while i<=#value do
-      local b=value:byte(i)
-      local length=(b>=129 and b<=254 and i<#value) and 2 or 1
-      local field=span.original and "originalText" or "text"
-      if used+2>columns then
-        if line==2 then current.lines=2;result[#result+1]=current;current={text="",originalText="",runs={},color=color,style=style};line=1
-        else current[field]=current[field].."\n";if not span.original then appendRun(current,"\n",span.color) end;line=2 end
-        used=0
+      local length,units,word=entryCharacter(value,i)
+      local finish=i+length
+      if word then
+        local wordUnits=units
+        while finish<=#value do
+          local nextLength,nextUnits,nextWord=entryCharacter(value,finish)
+          if not nextWord then break end
+          wordUnits=wordUnits+nextUnits;finish=finish+nextLength
+        end
+        -- Ordinary alphabet words move together. Only an unbroken token
+        -- wider than the whole line falls back to character wrapping.
+        if wordUnits<=columns and used>0 and used+wordUnits>columns then newline(span.original) end
       end
-      local text=value:sub(i,i+length-1)
-      current[field]=current[field]..text
-      if not span.original then appendRun(current,text,span.color) end
-      used=used+2;i=i+length
+      while i<finish do
+        length,units=entryCharacter(value,i)
+        if used>0 and used+units>columns then newline(span.original) end
+        local text=value:sub(i,i+length-1)
+        local field=span.original and "originalText" or "text"
+        current[field]=current[field]..text
+        appendRun(current,text,span.color,span.original)
+        used=used+units;i=i+length
+      end
     end
   end
   if current.text~="" or current.originalText~="" or #result==0 then current.lines=line;result[#result+1]=current end
@@ -416,21 +613,21 @@ local function nativeStyle(filter,default)
   local style=ok and type(value)=="string" and cssColors[value] and value or default
   return {style=style,color=cssColors[style]}
 end
-local channelStyles={}
+local channelStyles,channelLabels={},{}
 local bindings={
-  {"CHAT_TYPE_SAY","players_say","LogColorWhite"},
-  {"CHAT_TYPE_PSIONIC","players_psionic","LogColorGold"},
-  {"CHAT_TYPE_ZONE","players_zone","LogColorBrown"},
-  {"CHAT_TYPE_YELL_ZONE","players_yellzone","LogColorCian"},
-  {"CHAT_TYPE_WORLD","players_world","LogColorGold"},
-  {"CHAT_TYPE_CROSS_WORLD","players_crossworld","LogColorGold"},
-  {"CHAT_TYPE_GUILD","players_guild","LogColorLightGreen"},
-  {"CHAT_TYPE_GUILD_OFFICER","players_officer","LogColorGreen"},
-  {"CHAT_TYPE_PARTY","players_party","LogColorBlue"},
-  {"CHAT_TYPE_RAID","players_raid","LogColorOrange"},
-  {"CHAT_TYPE_WHISPER","players_tell","LogColorMagenta"},
-  {"CHAT_TYPE_EMOTE","system_emotes","LogColorOrange"},
-  {"CHAT_TYPE_NOTICE","system_notice","LogColorYellow"},
+  {"CHAT_TYPE_SAY","players_say","LogColorWhite","C6D5CDA8"},
+  {"CHAT_TYPE_PSIONIC","players_psionic","LogColorGold","D0C4C1E9"},
+  {"CHAT_TYPE_ZONE","players_zone","LogColorBrown","B5D8C7F8"},
+  {"CHAT_TYPE_YELL_ZONE","players_yellzone","LogColorCian","BAB0BBB0"},
+  {"CHAT_TYPE_WORLD","players_world","LogColorGold","CAC0BDE7"},
+  {"CHAT_TYPE_CROSS_WORLD","players_crossworld","LogColorGold","BFE7B7FE"},
+  {"CHAT_TYPE_GUILD","players_guild","LogColorLightGreen","B9ABBBE1"},
+  {"CHAT_TYPE_GUILD_OFFICER","players_officer","LogColorGreen","B9D9D4B1"},
+  {"CHAT_TYPE_PARTY","players_party","LogColorBlue","B6D3CEE9"},
+  {"CHAT_TYPE_RAID","players_raid","LogColorOrange","CDC5B6D3"},
+  {"CHAT_TYPE_WHISPER","players_tell","LogColorMagenta","C3DCD3EF"},
+  {"CHAT_TYPE_EMOTE","system_emotes","LogColorOrange","B6AFD7F7"},
+  {"CHAT_TYPE_NOTICE","system_notice","LogColorYellow","B9ABB8E6"},
 }
 if type(_G)=="table" then
   for _,entry in ipairs(bindings) do
@@ -438,6 +635,7 @@ if type(_G)=="table" then
     local ok,value=pcall(function() return _G[entry[1]] end)
     if ok and type(value)=="number" and value==value and value%1==0 then
       channelStyles[value]=nativeStyle(entry[2],entry[3])
+      channelLabels[value]=bytes(entry[4])
     end
   end
 end
@@ -445,20 +643,11 @@ local channelColorCount=0
 for _ in pairs(channelStyles) do channelColorCount=channelColorCount+1 end
 log("CHANNEL_COLORS|"..tostring(channelColorCount))
 local internalStyles={[-10001]=nativeStyle("system_emotes","LogColorOrange"),[-10002]=nativeStyle("system_notice","LogColorYellow")}
-local themePalettes={
-  warm={LogColorBlack="0xFF9D978E",LogColorBlue="0xFFB79A70",LogColorBrown="0xFFDF9866",LogColorCian="0xFFE6C27C",LogColorCyan="0xFFE6C27C",LogColorGold="0xFFFFD778",LogColorGreen="0xFF9FC78B",LogColorLightGreen="0xFFB7D19A",LogColorLightRed="0xFFE58A7D",LogColorMagenta="0xFFD49ACA",LogColorOrange="0xFFE7A067",LogColorPink="0xFFE6A4BB",LogColorRed="0xFFE28573",LogColorSlateBlue="0xFFB3A2D4",LogColorViolet="0xFFD1A0C2",LogColorWhite="0xFFFFE7C2",LogColorYellow="0xFFFFD77A"},
-  ice={LogColorBlack="0xFF9AA7BB",LogColorBlue="0xFF7DBDFF",LogColorBrown="0xFF9FB6CF",LogColorCian="0xFF67D9E7",LogColorCyan="0xFF56D5E4",LogColorGold="0xFF9EDCFF",LogColorGreen="0xFF69C9B0",LogColorLightGreen="0xFF7AE0BE",LogColorLightRed="0xFFEA8C9B",LogColorMagenta="0xFFBF9BFF",LogColorOrange="0xFF9ECFFF",LogColorPink="0xFFE29BCB",LogColorRed="0xFFE98484",LogColorSlateBlue="0xFF93A9FF",LogColorViolet="0xFFC39BFF",LogColorWhite="0xFFD6E9FF",LogColorYellow="0xFFABE5FF"},
-}
 local function channelColor(channel)
+  -- A theme decorates the panel, never the player's channel identity.
   local entry=channelStyles[channel] or internalStyles[channel]
-  if settings.theme=="native" then
-    if entry then return entry.color,entry.style end
-    return "0xFFF5F1E7",nil
-  end
-  -- Discrete palettes keep the addon inside the game's muted fantasy UI
-  -- language while letting each player choose a warmer or cooler reading tone.
-  local palette=themePalettes[settings.theme]
-  return (entry and palette[entry.style]) or (settings.theme=="warm" and "0xFFFFE7C2" or "0xFFD6E9FF"),nil
+  if entry then return entry.color,entry.style end
+  return "0xFFF5F1E7",nil
 end
 local function chatLine(name,piece,size)
   local w=child(name)
@@ -468,7 +657,7 @@ local function chatLine(name,piece,size)
   local function format(style)
     local translated=style and "<rs class='channel_style'><r name='value' parsing='no'/></rs>"
       or "<span color='"..piece.color.."'><r name='value' parsing='no'/></span>"
-    if piece.hasObject then
+    if piece.hasTranslationColor then
       local runs={}
       for index,run in ipairs(piece.runs) do
         local value="<r name='part"..index.."' parsing='no'/>"
@@ -477,7 +666,17 @@ local function chatLine(name,piece,size)
       end
       translated=table.concat(runs)
     end
-    return "<header color='"..piece.color.."' alignx='left' fontsize='"..size.."' shadow='1'>"..translated.."<span color='"..originalColor.."'><r name='original' parsing='no'/></span></header>"
+    local original="<span color='"..originalColor.."'><r name='original' parsing='no'/></span>"
+    if piece.hasOriginalColor then
+      local runs={}
+      for index,run in ipairs(piece.originalRuns) do
+        local value="<r name='originalPart"..index.."' parsing='no'/>"
+        runs[#runs+1]=run.color and ("<span color='"..run.color.."'>"..value.."</span>")
+          or ("<span color='"..originalColor.."'>"..value.."</span>")
+      end
+      original=table.concat(runs)
+    end
+    return "<header color='"..piece.color.."' alignx='left' fontsize='"..size.."' shadow='1'>"..translated..original.."</header>"
   end
   w:SetFormat(ws(format(piece.style)))
   if piece.style and not pcall(function() w:SetClassVal("channel_style",piece.style) end) then
@@ -485,19 +684,18 @@ local function chatLine(name,piece,size)
   end
   pcall(function() w:SetMultiline(true);w:SetWrapText(true);w:SetEllipsis(false) end)
   w:SetVal("value",ws(piece.text));w:SetVal("original",ws(piece.originalText))
-  if piece.hasObject then for index,run in ipairs(piece.runs) do w:SetVal("part"..index,ws(run.text)) end end
+  if piece.hasTranslationColor then for index,run in ipairs(piece.runs) do w:SetVal("part"..index,ws(run.text)) end end
+  if piece.hasOriginalColor then for index,run in ipairs(piece.originalRuns) do w:SetVal("originalPart"..index,ws(run.text)) end end
   w:Show(true)
 end
 local function npc(channel) return channel==-10003 or channel==-10004 end
 local function include(channel)
   return not npc(channel)
 end
-local function sourceName(channel)
-  if channel==-10003 then return bytes("4E5043CBB5BBB0") end
-  if channel==-10004 then return bytes("4E5043BEE7C7E9") end
+local function channelCaption(channel)
   if channel==-10002 then return bytes("B9ABB8E6") end
   if channel==-10001 then return bytes("B6AFD7F7") end
-  return ""
+  return channelLabels[channel] or ("#"..tostring(channel))
 end
 local function filterName()
   return bytes("CDE6BCD2C1C4CCEC")
@@ -507,24 +705,36 @@ local function render()
   local customSize=settings.windowWidth~=nil and settings.windowHeight~=nil
   local availableWidth=math.max(1,space.fullVirtualSizeX-12)
   local actualWidth=customSize and number(settings.windowWidth,700,math.min(420,availableWidth),availableWidth)
-    or math.min(settings.wide and 900 or 700,availableWidth)
+    or math.min(700,availableWidth)
   -- Work in design units, then scale placement and integer fonts together.
   -- Legacy presets remain unchanged until the player first resizes the frame.
   layoutScale=customSize and number(actualWidth/700,1,0.65,1.25) or 1
   local width=actualWidth/layoutScale
   local availableHeight=space.fullVirtualSizeY/layoutScale
-  -- Keep the reader dense without shrinking the player's chosen font.  The
-  -- old layout reserved two full text lines for every entry and capped pages
-  -- at four pieces, so a handful of normal messages forced a page turn.
-  -- Reserve only the actual piece height below and allow all eight line widgets
-  -- to participate in a page.
-  local rowGap=settings.density=="compact" and 1 or 5
+  -- One comfortable spacing, independent of preferences saved by older builds.
+  local rowGap=5
   local rowHeight=settings.fontSize+rowGap
-  local contentY=settingsOpen and 334 or compose.open and 248 or 60
+  local composeStatus,composeStatusLines=composeTextLines(composeMessage(),width-56,12)
+  local composeFooter,composeFooterLines=composeTextLines(bytes("C7EBB0B4D3CECFB7C1C4CCECBFECBDDDBCFCA3A8CDA8B3A320456E746572A3A9B4F2BFAACAE4C8EBC0B8A3BBCCEEC8EBBAF3CAD6B6AFB7A2CBCD"),width-56,12)
+  local composeStatusHeight=math.max(20,composeStatusLines*17)
+  local composeFooterHeight=math.max(20,composeFooterLines*17)
+  local composeCardHeight=146+composeStatusHeight+composeFooterHeight
+  local composeReserve=compose.open and composeCardHeight+16 or 0
+  local serviceText=(data.serviceState=="error" or data.serviceState=="warning") and statusBytes(data.serviceMessageGbk) or nil
+  local serviceLines,serviceCount="",0
+  if serviceText then serviceLines,serviceCount=composeTextLines(serviceText,width-32,14) end
+  local serviceHeight=serviceText and math.max(24,serviceCount*19) or 0
+  local serviceReserve=serviceText and serviceHeight+10 or 0
+  local menuVisible=settingsOpen and themeMenuOpen
+  local menuHeight=#themeOrder*31+8
+  local menuBottom=201+serviceReserve+menuHeight
+  local contentY=(settingsOpen and 292 or 60)+serviceReserve
   local requestedHeight=customSize and number(settings.windowHeight,300,160*layoutScale,space.fullVirtualSizeY)/layoutScale
     or availableHeight
-  local expandedHeight=customSize and math.min(availableHeight,math.max(requestedHeight,contentY+2*settings.fontSize+48)) or availableHeight
-  local settingsOnly=(settingsOpen or compose.open) and expandedHeight<contentY+2*settings.fontSize+46
+  local minimumHeight=contentY+2*settings.fontSize+48+composeReserve
+  if menuVisible then minimumHeight=math.max(minimumHeight,menuBottom+12) end
+  local expandedHeight=customSize and math.min(availableHeight,math.max(requestedHeight,minimumHeight)) or availableHeight
+  local settingsOnly=(settingsOpen or compose.open) and expandedHeight<minimumHeight-2
   local pieces={}
   local columns=math.max(24,math.floor((width-48)/(settings.fontSize*0.61)))
   local rows=data.rows or {}
@@ -535,11 +745,11 @@ local function render()
     local channel=tonumber(row.channel) or -1
     if include(channel) and not cleared[rowId(row,index)] then
       local who=bytes(row.who or "")
-      local source=sourceName(channel)
-      local prefix=(source~="" and (source.." | ") or "")..(settings.showNickname and who~="" and (who..": ") or "")
+      local prefix="["..channelCaption(channel).."] "..(settings.showNickname and who~="" and (who..": ") or "")
       local original=settings.showOriginal and bytes(row.orig or "") or ""
       if original~="" then original=" ("..original..")" end
-      for _,piece in ipairs(entryPieces(prefix..bytes(row.zh or ""),original,columns,channelColor(channel))) do
+      local rowColor,rowStyle=channelColor(channel)
+      for _,piece in ipairs(entryPieces(bytes(row.zh or ""),original,columns,rowColor,rowStyle,prefix)) do
         pieces[#pieces+1]=piece
       end
     end
@@ -561,7 +771,7 @@ local function render()
     -- Keep the panel visually compact while selecting the largest safe page.
     -- A page budget prevents long two-line translations from pushing the
     -- navigation below the game area; short messages still use all eight slots.
-    local budget=math.max(rowHeight,(customSize and expandedHeight or availableHeight)-contentY-46)
+    local budget=math.max(rowHeight,(customSize and expandedHeight or availableHeight)-contentY-46-composeReserve)
     pageRows=maxRows
     while pageRows>1 do
       local pages=math.max(1,math.ceil(#pieces/pageRows))
@@ -579,16 +789,21 @@ local function render()
   page=keepLatest and totalPages or math.max(1,math.min(page,totalPages))
   local visibleStart=(page-1)*pageRows+1
   local visibleHeight=segmentHeight(visibleStart,pageRows)
-  local height=customSize and expandedHeight or settingsOnly and math.min(compose.open and 240 or 320,availableHeight)
-    or contentY+math.max(rowHeight,visibleHeight)+46
+  local height=customSize and expandedHeight or settingsOnly and math.min((compose.open and 60+composeReserve or (menuVisible and menuBottom+12-serviceReserve or 278))+serviceReserve,availableHeight)
+    or contentY+math.max(rowHeight,visibleHeight)+46+composeReserve
+  if menuVisible then height=math.min(availableHeight,math.max(height,menuBottom+12)) end
   -- A small physical game area still needs every setting/input control to fit.
   -- Scale the entire card once more rather than hiding its bottom actions.
-  if (settingsOpen or compose.open) and height<contentY-14 then
-    local fit=height/(contentY-14)
+  local cardMinimumHeight=compose.open and 60+composeReserve+serviceReserve or contentY-14
+  if menuVisible then cardMinimumHeight=math.max(cardMinimumHeight,menuBottom+12) end
+  if (settingsOpen or compose.open) and height<cardMinimumHeight then
+    local fit=height/cardMinimumHeight
     layoutScale=layoutScale*fit;width=actualWidth/layoutScale
     height=height/fit
   end
   local actualHeight=math.floor(height*layoutScale+0.5)
+  local composeY=height-composeCardHeight-8
+  local readerBottom=compose.open and composeY-8 or height
   if not settingsOpen and not compose.open then readingHeight=actualHeight end
   local anchor=drag and drag.kind=="resize" and drag.placement or nil
   local x=math.floor(math.max(0,math.min(space.fullVirtualSizeX-actualWidth,anchor and anchor.posX or settings.partX*space.fullVirtualSizeX)))
@@ -597,84 +812,87 @@ local function render()
   -- Keep the native nine-slice frame behind both the reading rows and the
   -- settings card.  The panel is a transparent-input child, so it never
   -- steals clicks from buttons or the Alt-drag handle.
-  local readerPanels={native="ReaderPanel",warm="WarmReaderPanel",ice="IceReaderPanel"}
-  local readerChoice=child(readerPanels[settings.theme]) and settings.theme or "native"
-  for theme,name in pairs(readerPanels) do
-    local panel=child(name)
-    if panel then place(panel,0,0,width,height);panel:Show(theme==readerChoice) end
+  local function themedPanels(suffix,x,y,w,h,visible)
+    for _,theme in ipairs(themeOrder) do
+      local panel=child(theme.prefix..suffix)
+      if panel then place(panel,x,y,w,h);panel:Show(visible and theme.key==settings.theme) end
+    end
   end
+  themedPanels("ReaderPanel",0,0,width,height,true)
   place(child("DragHandle"),8,4,width-328,32)
   local colors=uiColors()
   label("Title","LB_Allods_ChatBridge",16,colors.accent)
   place(child("Title"),12,5,width-344,28)
   place(child("Compose"),width-310,4,112,30)
-  button("Compose",bytes(compose.open and "CAD5C6F0B7A2D1D4" or "D6D0CEC4B7A2D1D4"),true)
+  button("Compose",(compose.open and "[-] " or "")..bytes(compose.open and "CAD5C6F0B7A2D1D4" or "D6D0CEC4B7A2D1D4"),true)
   place(child("Clear"),width-190,4,88,30)
   button("Clear",bytes("C7E5C6C1"),true)
   place(child("Settings"),width-96,4,88,30)
-  button("Settings",bytes(settingsOpen and "B9D8B1D5C9E8D6C3" or "C9E8D6C3"),true)
+  button("Settings",(settingsOpen and "[-] " or "")..bytes("C9E8D6C3"),true)
   local mode=data.capture and bytes("D7D4B6AFB7ADD2EBD6D0") or bytes("B7ADD2EBD2D1D4DDCDA3")
   if saveFailed then mode=bytes("C9E8D6C3B1A3B4E6CAA7B0DC") end
   if not dragAvailable then mode=mode.." | "..bytes("CDCFB6AFD4DDB2BBBFC9D3C3") end
-  label("Status",mode.."  |  Alt + "..bytes("CAF3B1EACDCFB6AFB1EACCE2")..(resizeAvailable and " | "..bytes("D3D2CFC2BDC7C0ADCEC9") or ""),12,saveFailed and "0xFFFFB45C" or colors.muted)
-  place(child("Status"),12,34,width-24,22)
-  local composePanels={native="ComposePanel",warm="WarmComposePanel",ice="IceComposePanel"}
-  local composeChoice=child(composePanels[settings.theme]) and settings.theme or "native"
-  for theme,name in pairs(composePanels) do
-    local panel=child(name)
-    if panel then place(panel,8,56,width-16,176);panel:Show(compose.open and theme==composeChoice) end
+  local queueState=data.queueState
+  if queueState~="idle" and queueState~="waiting" and queueState~="processing" and queueState~="paused" then queueState=data.capture and "idle" or "paused" end
+  local queueLabels={idle="B6D3C1D03ABFD5CFD0",waiting="B6D3C1D03AB4FDB4A6C0ED",processing="B6D3C1D03AB4A6C0EDD6D0",paused="B6D3C1D03AD2D1D4DDCDA3"}
+  local queueText=bytes(queueLabels[queueState])
+  local queueCount=math.floor(number(data.queueCount,0,0,5000))
+  if queueCount>0 then
+    queueText=queueText..(queueState=="processing" and (" / "..bytes("B4FD")) or " ")..tostring(queueCount)..bytes("CCF520D7EEBEC3")..tostring(math.floor(number(data.oldestWaitSeconds,0,0,359999)))..bytes("C3EB")
   end
+  label("Status",mode.."  |  "..queueText.."  |  Alt + "..bytes("CAF3B1EACDCFB6AFB1EACCE2")..(resizeAvailable and " | "..bytes("D3D2CFC2BDC7C0ADCEC9") or ""),12,saveFailed and "0xFFFFB45C" or colors.muted)
+  place(child("Status"),12,34,width-24,22)
+  label("ServiceAlert",serviceLines,14,data.serviceState=="error" and "0xFFFFB4B4" or "0xFFFFD391")
+  place(child("ServiceAlert"),16,57,width-32,math.max(1,serviceHeight))
+  local alert=child("ServiceAlert");if alert then alert:Show(serviceText~=nil) end
+  themedPanels("ComposePanel",8,composeY,width-16,composeCardHeight,compose.open)
+  themedPanels("ComposeInputPanel",28,composeY+42,width-56,36,compose.open)
   for _,name in ipairs({"ComposeTitle","ComposeState","ComposeFooter","ComposeInput"}) do
     local w=child(name);if w then w:Show(compose.open) end
   end
   for _,name in ipairs({"ComposeRu","ComposeEn","ComposeTranslate","ComposeCancel"}) do button(name,nil,compose.open) end
   if compose.open then
-    label("ComposeTitle",bytes("D6D0CEC4B7A2D1D4"),17,colors.accent);place(child("ComposeTitle"),28,64,width-324,26)
-    place(child("ComposeRu"),width-274,62,116,30);place(child("ComposeEn"),width-150,62,122,30)
-    button("ComposeRu",(compose.language=="ru" and bytes("A1F120") or "")..bytes("B6EDD3EF"),true)
-    button("ComposeEn",(compose.language=="en" and bytes("A1F120") or "")..bytes("D3A2D3EF"),true)
+    label("ComposeTitle",bytes("D6D0CEC4B7A2D1D4"),17,colors.accent);place(child("ComposeTitle"),28,composeY+8,width-324,26)
+    place(child("ComposeRu"),width-274,composeY+6,116,30);place(child("ComposeEn"),width-150,composeY+6,122,30)
+    button("ComposeRu",(compose.language=="ru" and "[x] " or "")..bytes("B6EDD3EF"),true)
+    button("ComposeEn",(compose.language=="en" and "[x] " or "")..bytes("D3A2D3EF"),true)
     local input=child("ComposeInput")
     if input then
-      place(input,28,98,width-56,36)
+      place(input,28,composeY+42,width-56,36)
       if not composeInputReady then
         pcall(function() input:SetText(ws(type(memory.text)=="string" and memory.text or "")) end)
         composeInputReady=true
       end
-      pcall(function() input:SetTextAttributes(false,ws(""),{[ws("fontsize")]=tostring(scaledFont(20)),[ws("fontname")]="AllodsSystem",[ws("color")]="0xFFF4F0E7"}) end)
+      pcall(function() input:SetTextAttributes(false,ws(""),{[ws("fontsize")]=tostring(scaledFont(20)),[ws("fontname")]="AllodsSystem",[ws("color")]=colors.text or "0xFFF4F0E7"}) end)
       pcall(function() input:Enable(not compose.pendingId) end)
     end
     for _,name in ipairs({"ComposeRu","ComposeEn","ComposeTranslate"}) do local w=child(name);if w then pcall(function() w:Enable(not compose.pendingId) end) end end
-    place(child("ComposeTranslate"),28,143,178,32)
+    place(child("ComposeTranslate"),28,composeY+88,178,32)
     button("ComposeTranslate",bytes(compose.pendingId and (compose.state=="ready" and "B5C8B4FDCCEEC8EB" or "B7ADD2EBB4A6C0EDD6D0") or "B7ADD2EBB2A2CCEEC8EB"),true)
-    place(child("ComposeCancel"),214,143,124,32);button("ComposeCancel",bytes("C8A1CFFBB5C8B4FD"),compose.pendingId~=nil)
-    label("ComposeState",composeMessage(),12,(compose.state=="failed" or compose.state=="invalid" or compose.state=="timeout") and "0xFFFFB45C" or colors.muted)
-    place(child("ComposeState"),352,143,math.max(80,width-380),48)
-    label("ComposeFooter",bytes("C7EBB0B4D3CECFB7C1C4CCECBFECBDDDBCFCA3A8CDA8B3A320456E746572A3A9B4F2BFAACAE4C8EBC0B8A3BBCCEEC8EBBAF3CAD6B6AFB7A2CBCD"),12,colors.muted)
-    place(child("ComposeFooter"),28,201,width-56,22)
+    place(child("ComposeCancel"),214,composeY+88,124,32);button("ComposeCancel",bytes("C8A1CFFBB5C8B4FD"),compose.pendingId~=nil)
+    label("ComposeState",composeStatus,12,(compose.state=="failed" or compose.state=="invalid" or compose.state=="timeout") and "0xFFFFB45C" or colors.muted)
+    place(child("ComposeState"),28,composeY+128,width-56,composeStatusHeight)
+    label("ComposeFooter",composeFooter,12,colors.muted)
+    place(child("ComposeFooter"),28,composeY+136+composeStatusHeight,width-56,composeFooterHeight)
   end
-  local settingButtons={"FontNormal","FontLarge","FontHuge","Original","Nickname","ThemeNative","ThemeWarm","ThemeIce","DensitySpacious","DensityCompact","Width","Restore","Refresh"}
+  local settingButtons={"FontNormal","FontLarge","FontHuge","Original","Nickname","ThemeSelect","Restore","Refresh"}
   for _,name in ipairs(settingButtons) do button(name,nil,settingsOpen) end
-  for _,name in ipairs({"SettingsTitle","SettingsHint","FontLabel","DisplayLabel","ThemeLabel","DensityLabel","SettingsFooter"}) do local w=child(name);if w then w:Show(settingsOpen) end end
-  local settingsPanels={native="SettingsPanel",warm="WarmSettingsPanel",ice="IceSettingsPanel"}
-  local settingsChoice=child(settingsPanels[settings.theme]) and settings.theme or "native"
-  for theme,name in pairs(settingsPanels) do
-    local panel=child(name)
-    if panel then place(panel,8,56,width-16,260);panel:Show(settingsOpen and theme==settingsChoice) end
-  end
+  for _,theme in ipairs(themeOrder) do button(theme.button,nil,false) end
+  for _,name in ipairs({"SettingsTitle","SettingsHint","FontLabel","DisplayLabel","ThemeLabel","SettingsFooter"}) do local w=child(name);if w then w:Show(settingsOpen) end end
+  themedPanels("SettingsPanel",8,56+serviceReserve,width-16,218,settingsOpen)
+  local controlsX=156
+  local selectWidth=width-controlsX-28
+  themedPanels("ThemeMenuPanel",controlsX-4,201+serviceReserve,selectWidth+8,menuHeight,menuVisible)
   if settingsOpen then
-    label("SettingsTitle",bytes("D4C4B6C1C9E8D6C3"),17,colors.accent);place(child("SettingsTitle"),28,60,220,26)
-    label("SettingsHint",bytes("CFD4CABEC3BF20")..tostring(refreshSeconds)..bytes("20C3EBCBA2D0C2"),12,colors.muted);place(child("SettingsHint"),width-230,62,202,22)
-    local labelWidth=112
-    local controlsX=156
+    label("SettingsTitle",bytes("D4C4B6C1C9E8D6C3"),17,colors.accent);place(child("SettingsTitle"),28,60+serviceReserve,220,26)
+    label("SettingsHint",bytes("CFD4CABEC3BF20")..tostring(refreshSeconds)..bytes("20C3EBCBA2D0C2"),12,colors.muted);place(child("SettingsHint"),width-230,62+serviceReserve,202,22)
     local controlWidth=math.floor((width-controlsX-54)/3)
-    local labels={{"FontLabel","D4C4B6C1D7D6BAC5"},{"DisplayLabel","EAC7B3C6CFD4CABE"},{"ThemeLabel","C5E4C9ABD6F7CCE2"},{"DensityLabel","B2BCBED6C3DCB6C8"}}
-    for i,item in ipairs(labels) do
-      local y=94+(i-1)*37
-      label(item[1],bytes(item[2]),13,"0xFFD0C6AF");place(child(item[1]),28,y+2,labelWidth,24)
+    for i,item in ipairs({{"FontLabel","D4C4B6C1D7D6BAC5"},{"DisplayLabel","EAC7B3C6CFD4CABE"},{"ThemeLabel","C5E4C9ABD6F7CCE2"}}) do
+      label(item[1],bytes(item[2]),13,colors.muted);place(child(item[1]),28,96+(i-1)*37+serviceReserve,112,24)
     end
-    local function choice(name,text,selected,x,y,w)
-      place(child(name),x,y,w,32)
-      button(name,(selected and bytes("A1F120") or "")..text,true)
+    local function choice(name,text,selected,x,y,w,h)
+      place(child(name),x,y+serviceReserve,w,h or 32)
+      button(name,(selected and "[x] " or "")..text,true)
     end
     for i,item in ipairs({{"FontNormal","B1EAD7BC",22},{"FontLarge","B4F3D7D6",26},{"FontHuge","CCD8B4F3",30}}) do
       choice(item[1],bytes(item[2]),settings.fontSize==item[3],controlsX+(i-1)*(controlWidth+8),91,controlWidth)
@@ -682,16 +900,16 @@ local function render()
     local twoWidth=math.floor((width-controlsX-42)/2)
     choice("Original",bytes(settings.showOriginal and "D2EBCEC4A3A8D4ADCEC4A3A9" or "D6BBBFB4D2EBCEC4"),settings.showOriginal,controlsX,128,twoWidth)
     choice("Nickname",bytes(settings.showNickname and "CFD4CABEEAC7B3C6" or "D2FEB2D8EAC7B3C6"),settings.showNickname,controlsX+twoWidth+8,128,twoWidth)
-    for i,item in ipairs({{"ThemeNative","D4ADC9FAC6B5B5C0C9AB","native"},{"ThemeWarm","C5AFBDF0D6F7CCE2","warm"},{"ThemeIce","B1F9C0B6D6F7CCE2","ice"}}) do
-      choice(item[1],bytes(item[2]),settings.theme==item[3],controlsX+(i-1)*(controlWidth+8),165,controlWidth)
+    local selectedTheme=themeOrder[1]
+    for _,theme in ipairs(themeOrder) do if theme.key==settings.theme then selectedTheme=theme;break end end
+    choice("ThemeSelect",bytes(selectedTheme.title).."  "..bytes(themeMenuOpen and "A1F8" or "A88B"),false,controlsX,165,selectWidth)
+    if menuVisible then
+      for i,theme in ipairs(themeOrder) do
+        choice(theme.button,bytes(theme.title),settings.theme==theme.key,controlsX,205+(i-1)*31,selectWidth,29)
+      end
     end
-    choice("DensitySpacious",bytes("CAE6D5B9B2BCBED6"),settings.density=="spacious",controlsX,202,twoWidth)
-    choice("DensityCompact",bytes("BDF4B4D5B2BCBED6"),settings.density=="compact",controlsX+twoWidth+8,202,twoWidth)
-    local restoreX=width-274
-    local widthChoiceWidth=math.max(108,math.min(214,restoreX-controlsX-8))
-    label("SettingsFooter",bytes("B5E3D1A1BCB4B1A3B4E6"),11,colors.muted);place(child("SettingsFooter"),28,247,112,20)
-    choice("Width",bytes(settings.wide and "BCD3BFEDC4A3CABD" or "B1EAD7BCBFEDB6C8"),settings.wide,controlsX,239,widthChoiceWidth)
-    place(child("Restore"),restoreX,239,116,32);place(child("Refresh"),width-148,239,124,32)
+    label("SettingsFooter",bytes("D0DEB8C4D7D4B6AFB1A3B4E620A1A420C8ABC6B5B5C0B6EDD3EF2FD3A2D3EFD7D4B6AFB7ADD2EB"),11,colors.muted);place(child("SettingsFooter"),28,252+serviceReserve,width-56,18)
+    place(child("Restore"),width-274,215+serviceReserve,116,32);place(child("Refresh"),width-148,215+serviceReserve,124,32)
     button("Restore",bytes("BBD6B8B4C4ACC8CF"),true);button("Refresh",bytes("CBA2D0C2D2EBCEC4"),true)
   end
   local lineY=contentY
@@ -700,20 +918,21 @@ local function render()
     local pieceHeight=piece and (settings.fontSize*(piece.lines or 1)+rowGap) or rowHeight
     place(child("Line"..i),12,lineY,width-24,pieceHeight-2)
     lineY=lineY+pieceHeight
-    if piece and not settingsOnly then chatLine("Line"..i,piece,settings.fontSize)
+    if piece and not settingsOnly and not menuVisible then chatLine("Line"..i,piece,settings.fontSize)
     else local w=child("Line"..i);if w then w:Show(false) end end
   end
-  if #pieces==0 and not settingsOnly then label("Line1",bytes("B5C8B4FDD0C2D2EBCEC4"),settings.fontSize,"0xFFAAA79F") end
-  place(child("Previous"),12,height-32,68,24);place(child("Next"),width-112,height-32,68,24)
-  button("Previous",nil,totalPages>1 and not settingsOnly);button("Next",nil,totalPages>1 and not settingsOnly)
+  if #pieces==0 and not settingsOnly and not menuVisible then label("Line1",bytes("B5C8B4FDD0C2D2EBCEC4"),settings.fontSize,"0xFFAAA79F") end
+  place(child("Previous"),12,readerBottom-32,68,24);place(child("Next"),width-112,readerBottom-32,68,24)
+  button("Previous",nil,totalPages>1 and not settingsOnly and not menuVisible);button("Next",nil,totalPages>1 and not settingsOnly and not menuVisible)
   label("Page",filterName()..(totalPages>1 and ("  |  "..page.." / "..totalPages) or ""),12,colors.muted)
-  place(child("Page"),totalPages>1 and 92 or 12,height-30,width-216,22)
-  child("Page"):Show(not settingsOnly)
+  place(child("Page"),totalPages>1 and 92 or 12,readerBottom-30,width-216,22)
+  child("Page"):Show(not settingsOnly and not menuVisible)
   local gripSize=math.max(24,24/layoutScale)
+  themedPanels("ResizePanel",width-gripSize-4,height-gripSize-4,gripSize,gripSize,resizeAvailable)
   place(child("ResizeHandle"),width-gripSize-4,height-gripSize-4,gripSize,gripSize)
   local grip=child("ResizeHandle");if grip then grip:Show(resizeAvailable) end
   label("ResizeGrip","//",18,colors.accent)
-  place(child("ResizeGrip"),width-gripSize+2,height-gripSize-3,gripSize-4,gripSize-2)
+  place(child("ResizeGrip"),width-gripSize+1,height-gripSize-3,gripSize-6,gripSize-2)
   local gripText=child("ResizeGrip");if gripText then gripText:Show(resizeAvailable) end
   mainForm:Show(true)
   log("RENDER|"..tostring(data.revision).."|"..tostring(#(data.rows or {})))
@@ -761,8 +980,10 @@ local function cancelCompose()
 end
 local function composeChanged()
   local value=readComposeInput()
-  if value then memory.text=value end
-  if not compose.pendingId then compose.state=nil end
+  if value then
+    if value~=(memory.text or "") and not compose.pendingId then compose.state=nil end
+    memory.text=value
+  end
   refreshElapsed=0
 end
 local function composeEnter()
@@ -775,7 +996,7 @@ local function click(p)
   refreshElapsed=0
   if name=="Compose" then
     if compose.open then composeChanged() end
-    compose.open=not compose.open;settingsOpen=false;saveCompose();render();return
+    compose.open=not compose.open;settingsOpen=false;themeMenuOpen=false;saveCompose();render();return
   end
   if name=="ComposeTranslate" then submitCompose();return end
   if name=="ComposeCancel" then cancelCompose();return end
@@ -783,7 +1004,16 @@ local function click(p)
     if not compose.pendingId then compose.language=name=="ComposeEn" and "en" or "ru";compose.state=nil;saveCompose();render() end
     return
   end
-  if name=="Settings" then settingsOpen=not settingsOpen;compose.open=false;saveCompose();render();return end
+  if name=="Settings" then settingsOpen=not settingsOpen;themeMenuOpen=false;compose.open=false;saveCompose();render();return end
+  if name=="ThemeSelect" then
+    if settingsOpen then themeMenuOpen=not themeMenuOpen;render() end
+    return
+  end
+  if themeButtons[name] then
+    if not settingsOpen or not themeMenuOpen then return end
+    settings.theme=themeButtons[name];themeMenuOpen=false;saveSettings();render();return
+  end
+  themeMenuOpen=false
   if name=="Refresh" then refresh();return end
   if name=="Clear" then
     for index,row in ipairs(data.rows or {}) do
@@ -793,6 +1023,7 @@ local function click(p)
       end
     end
     while #settings.clearedIds>64 do cleared[table.remove(settings.clearedIds,1)]=nil end
+    actionFeedback="Clear";actionFeedbackUntil=ticks+2
     page=nil;saveSettings();render();return
   end
   if name=="Previous" then page=math.max(1,page-1);render();return end
@@ -802,14 +1033,11 @@ local function click(p)
   elseif name=="FontHuge" then settings.fontSize=30
   elseif name=="Original" then settings.showOriginal=not settings.showOriginal
   elseif name=="Nickname" then settings.showNickname=not settings.showNickname
-  elseif name=="ThemeNative" then settings.theme="native"
-  elseif name=="ThemeWarm" then settings.theme="warm"
-  elseif name=="ThemeIce" then settings.theme="ice"
-  elseif name=="DensitySpacious" then settings.density="spacious"
-  elseif name=="DensityCompact" then settings.density="compact"
-  elseif name=="Width" then settings.wide=not settings.wide;settings.windowWidth=nil;settings.windowHeight=nil
-  elseif name=="Restore" then settings={fontSize=22,showOriginal=true,showNickname=true,theme="native",density="compact",densityVersion=2,inlineVersion=1,clearedIds=settings.clearedIds,wide=false,channel="players",partX=0.02,partY=0.12,remoteRevision=settings.remoteRevision}
+  elseif name=="Restore" then
+    settings.fontSize=22;settings.showOriginal=true;settings.showNickname=true;settings.theme="native"
+    settings.windowWidth=nil;settings.windowHeight=nil;settings.partX=0.02;settings.partY=0.12
   else return end
+  if name=="Restore" then actionFeedback="Restore";actionFeedbackUntil=ticks+2 end
   page=nil;saveSettings();render()
 end
 local function dragPick(p)
@@ -883,6 +1111,7 @@ local function timer()
   if CBReturnCaptureTick then CBReturnCaptureTick() end
   applyDraft()
   ticks=ticks+1;refreshElapsed=refreshElapsed+1
+  if actionFeedback and ticks>=actionFeedbackUntil then actionFeedback=nil;render() end
   if compose.pendingId then
     if compose.elapsed<360 then
       compose.elapsed=compose.elapsed+1
@@ -899,7 +1128,7 @@ common.RegisterReactionHandler(composeEnter,"compose_enter")
 common.RegisterReactionHandler(function() local w=child("ComposeInput");if w then pcall(function() w:SetFocus(false) end) end end,"compose_escape")
 advEvent.RegisterEventHandler(false,timer,"EVENT_SECOND_TIMER")
 local dragOk=pcall(enableDragging)
-if not dragOk then dragAvailable=false;log("DISPLAY_DRAG_UNAVAILABLE") end
+if not dragOk then dragAvailable=false;resizeAvailable=false;log("DISPLAY_DRAG_UNAVAILABLE") end
 local ok=pcall(render)
 if not ok then log("RENDER_FAILED") end
 applyDraft()

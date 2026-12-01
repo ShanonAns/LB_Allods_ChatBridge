@@ -15,7 +15,7 @@ namespace ChatBridgeReturn {
 // The executable carries its own clean addon templates. Adjacent files and
 // previous installations are never used as a source for a player's new setup.
 public static class Distribution {
-    public const string Version="1.0.3";
+    public const string Version="1.0.7";
     public const string ProjectUrl="https://github.com/ShanonAns/LB_Allods_ChatBridge";
     public const string ResourcePrefix="ChatBridgeReturn.Addon.";
     static readonly string[] Required={"AddonDesc.(UIAddon).xdb","Initial.lua","ChatCapture.lua","Bridge.lua","MainForm.(WidgetForm).xdb","cbreturn-owned.txt"};
@@ -40,7 +40,7 @@ public static class Distribution {
                 result.Add(name,output.ToArray());
             }
         }
-        if(result.Count<8||result.Count>128)throw new IOException("内置插件模板不完整，请重新获取安装程序。");
+        if(result.Count<8||result.Count>256)throw new IOException("内置插件模板不完整，请重新获取安装程序。");
         foreach(string name in Required)if(!result.ContainsKey(name))throw new IOException("内置插件缺少文件："+name);
         return result;
     }
@@ -48,7 +48,7 @@ public static class Distribution {
         Branding.VerifyResources();
         var files=ReadAddonFiles();
         string initial=Encoding.ASCII.GetString(files["Initial.lua"]).Replace("\r\n","\n");
-        if(initial!="Global(\"CBReturnData\",{revision=\"empty\",capture=false,auto=false,refreshSeconds=3,settingsRevision=0,rows={}})\n")
+        if(initial!="Global(\"CBReturnData\",{revision=\"empty\",capture=false,auto=false,refreshSeconds=3,settingsRevision=0,channelRevision=0,observedChannels={},hiddenChannels={},rows={}})\n")
             throw new Exception("Embedded initial data is not the clean disabled template.");
         string marker=Encoding.UTF8.GetString(files["cbreturn-owned.txt"]);
         if(!marker.StartsWith("LB_Allods_ChatBridge "+Version+" ",StringComparison.Ordinal))throw new Exception("Embedded addon version mismatch.");

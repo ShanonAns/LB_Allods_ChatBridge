@@ -85,10 +85,19 @@ CBReturnData={revision='active_revision',capture=true,auto=true,refreshSeconds=3
 reload(true)
 local baseHeight=mainForm.placement.sizeY
 assert(mainForm.children.Compose.visible and not mainForm.children.ComposePanel.visible and not mainForm.children.ComposeInput.visible,'composer not collapsed by default')
+assert(mainForm.children.Compose.variantResets,'composition fixture did not apply static variant labels')
+assert(mainForm.children.Compose.values.button_label:sub(1,4)~='[-] ','collapsed composer retained expanded marker')
 click('Compose')
 assert(mainForm.children.ComposePanel.visible and mainForm.children.ComposeInput.visible,'composer did not expand')
 assert(mainForm.children.ComposeInput.placement.sizeY>=32,'input height too small')
 local w=mainForm.children
+local function assertLanguage(language)
+  assert((w.ComposeRu.values.button_label:sub(1,4)=='[x] ')==(language=='ru'),'Russian selection marker differs')
+  assert((w.ComposeEn.values.button_label:sub(1,4)=='[x] ')==(language=='en'),'English selection marker differs')
+end
+assert(w.Compose.values.button_label:sub(1,4)=='[-] ','expanded composer marker lost after skin selection')
+assertLanguage('ru')
+assert(w.ComposeTranslate.values.button_label==__TRANSLATE__,'initial dynamic translate label differs')
 for _,name in ipairs({'ComposeInput','ComposeRu','ComposeEn','ComposeTranslate','ComposeFooter','ComposeState'}) do
   local p=w[name].placement;local card=w.ComposePanel.placement
   assert(p.posX>=card.posX and p.posY>=card.posY and p.posX+p.sizeX<=card.posX+card.sizeX and p.posY+p.sizeY<=card.posY+card.sizeY,'composer control outside card: '..name)
@@ -97,20 +106,27 @@ text(__CHINESE__);ticks(10)
 assert(reloads==0 and requestCount()==0,'typing refreshed or sent a request')
 reactions.compose_enter{widget=w.ComposeInput};reactions.compose_escape{widget=w.ComposeInput}
 assert(requestCount()==0 and fills==0 and sends==0,'Enter or Escape submitted game chat')
-click('ComposeEn');click('ComposeTranslate')
+click('ComposeEn');assertLanguage('en');click('ComposeTranslate')
 assert(requestCount()==1,'explicit translate did not emit request')
 local id=store.LB_Allods_ChatBridgeCompose.pendingId
 assert(#id==32 and id:match('^%x+$') and lastRequest()=='CBRETURN|COMPOSE|'..id..'|en|active_revision|'..__CHINESE_HEX__,'request ID/language/revision/body contract failed')
 assert(w.ComposeInput.enabled==false and w.ComposeTranslate.enabled==false and w.ComposeCancel.visible,'pending request did not lock duplicate submission')
+assert(w.ComposeTranslate.values.button_label==__PROCESSING__,'processing label overwritten by static skin label')
+assertLanguage('en')
 click('ComposeTranslate');click('ComposeRu');ticks(3)
 assert(requestCount()==1 and reloads==1 and store.LB_Allods_ChatBridgeCompose.language=='en','duplicate request, target changed while pending or pending import blocked')
 CBReturnData.composeRequestId=id;CBReturnData.composeState='processing';CBReturnData.composeLanguage='en';CBReturnData.composeInputGbk=__CHINESE_HEX__
 reload(true);w=mainForm.children
 assert(w.ComposeInput.editText==__CHINESE__ and not w.ComposeInput.enabled and requestCount()==1,'fresh VM lost source or replayed request')
+assertLanguage('en');assert(w.ComposeTranslate.values.button_label==__PROCESSING__,'fresh VM lost processing label')
+CBReturnData.composeState='ready';reload(true);w=mainForm.children
+assert(w.ComposeTranslate.values.button_label==__WAITING_FILL__,'ready label overwritten by static skin label')
+assertLanguage('en')
 CBReturnData.composeState='complete';CBReturnData.composeMessageGbk=__COMPLETE_HEX__
 reload(true);w=mainForm.children
 assert(w.ComposeInput.editText==__CHINESE__ and w.ComposeInput.enabled and not w.ComposeCancel.visible and w.ComposeState.values.value==__COMPLETE__,'completed reply did not restore editable draft/status')
-text(__SECOND__);click('ComposeRu');click('ComposeTranslate')
+assert(w.ComposeTranslate.values.button_label==__TRANSLATE__,'terminal result did not restore translate label')
+text(__SECOND__);click('ComposeRu');assertLanguage('ru');click('ComposeTranslate')
 local secondId=store.LB_Allods_ChatBridgeCompose.pendingId
 assert(secondId~=id and lastRequest():find('|ru|active_revision|',1,true),'request counter repeated after fresh VM or Russian target missing')
 -- A stale terminal result for an older ID cannot unlock a newer request.
@@ -174,6 +190,7 @@ CBReturnData.capture=true;reload(false);text(__CHINESE__);click('ComposeTranslat
 assert(mainForm.children.ComposeCancel.visible and requestCount()==before+1,'timeout silently retried or removed cancel action')
 click('ComposeCancel');click('Compose')
 assert(not mainForm.children.ComposePanel.visible and mainForm.placement.sizeY==baseHeight,'collapsed composer consumed default reading space')
+assert(mainForm.children.Compose.values.button_label:sub(1,4)~='[-] ','closing composer retained expanded marker')
 assert(fills==2 and sends==0,'compose controls unexpectedly filled or sent game chat beyond the two explicit EXE drafts')
 print('PASS: collapsed native editor, safe CP936 1500/3000 limits, explicit RU/EN request, active revision, durable 128-bit counter/readback, no Enter send, duplicate suppression, fresh-VM source restore, stale reply isolation, cancel/late-draft suppression with precise association and independent EXE drafts, denied config, counter carry/exhaustion, pause and timeout without automatic resend')
 '''
@@ -202,7 +219,7 @@ def main():
                 assert button.find('Variants/Item/' + state + '/LayerMain') is not None
         prefix = test_display.HARNESS.split("CBReturnData={revision='fixture'", 1)[0]
         values = {
-            '__FORM__': fixture.widget_expression(addon / 'MainForm.(WidgetForm).xdb'),
+            '__FORM__': test_display.widget_expression(addon / 'MainForm.(WidgetForm).xdb'),
             '__BRIDGE__': fixture.literal((addon / 'Bridge.lua').as_posix()),
             '__CHINESE__': fixture.lua_bytes('大家好，队伍在哪里？'.encode('gbk')),
             '__CHINESE_HEX__': fixture.literal('大家好，队伍在哪里？'.encode('gbk').hex().upper()),
@@ -213,6 +230,9 @@ def main():
             '__FULLWIDTH_SPACE__': fixture.lua_bytes('　'.encode('gbk')),
             '__FULLWIDTH_SLASH__': fixture.lua_bytes('　/quit'.encode('gbk')),
             '__ONE_CHINESE__': fixture.lua_bytes('中'.encode('gbk')),
+            '__TRANSLATE__': fixture.lua_bytes('翻译并填入'.encode('gbk')),
+            '__PROCESSING__': fixture.lua_bytes('翻译处理中'.encode('gbk')),
+            '__WAITING_FILL__': fixture.lua_bytes('等待填入'.encode('gbk')),
         }
         text = prefix + HARNESS
         for key, value in values.items():

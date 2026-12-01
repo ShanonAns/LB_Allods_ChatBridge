@@ -141,9 +141,15 @@ assert(fillCount==8 and sendCount==0 and lastDraftLog()=='CBRETURN|DRAFT_APPLIED
 -- retain their distinct colors across the two-line pagination boundary.
 CBReturnData.draftRevision=nil;CBReturnData.draftGbk=nil
 CBReturnData.rowOrder='oldest-first'
-CBReturnData.rows={{id='linked',channel=77,who='',orig='',zh=__LINKED_HEX__}}
+CBReturnData.highlightRevision=1
+CBReturnData.queueState='processing';CBReturnData.queueCount=2;CBReturnData.queueCapacity=200;CBReturnData.oldestWaitSeconds=17
+CBReturnData.settings={highlightEnabled=true,highlightKeywordsGbk=__HIGHLIGHTS_HEX__,highlightColor='cyan'}
+CBReturnData.rows={{id='linked',channel=77,who='',orig=__ORIGINAL_HEX__,zh=__LINKED_WITH_KEYWORDS_HEX__}}
 reload()
-local colored,seenItem,seenMedal={},false,false
+local colored,originalColored,originalRendered={}, {}, {}
+local seenItem,seenMedal,seenOriginalItem,seenOriginalMedal=false,false,false,false
+local seenTranslationHighlight,seenOriginalHighlight=false,false
+local translationHighlightCount,originalHighlightCount=0,0
 local function collectPage()
   for i=1,12 do
     local line=mainForm.children['Line'..i]
@@ -154,10 +160,35 @@ local function collectPage()
         assert(value,'valued object fragment missing')
         if color=='0xFFD6A6FF' or color=='0xFFFFD778' then colored[#colored+1]=value end
         seenItem=seenItem or color=='0xFFD6A6FF';seenMedal=seenMedal or color=='0xFFFFD778'
+        if color=='0xFF56D5E4' then
+          assert(value:lower()~='xlfm' and not value:find(__ITEM_LABEL__,1,true),'keyword color overrode category color or matched an abbreviation substring')
+          assert(value:lower()=='lfm' or value:lower()=='wtb' or value==__COIN__,'unexpected translation keyword highlight')
+          seenTranslationHighlight=seenTranslationHighlight or value:lower()=='lfm' or value:lower()=='wtb' or value==__COIN__
+          translationHighlightCount=translationHighlightCount+1
+        end
+      end
+      for color,index in line.format:gmatch("<span color='([^']+)'><r name='originalPart(%d+)' parsing='no'/></span>") do
+        local value=line.values['originalPart'..index]
+        assert(value,'valued original fragment missing')
+        if color=='0xFFD6A6FF' or color=='0xFFFFD778' then originalColored[#originalColored+1]=value end
+        seenOriginalItem=seenOriginalItem or color=='0xFFD6A6FF';seenOriginalMedal=seenOriginalMedal or color=='0xFFFFD778'
+        if color=='0xFF56D5E4' then
+          assert(value:lower()=='lfm' or value:lower()=='wtb' or value==__COIN__,'unexpected original keyword highlight')
+          seenOriginalHighlight=seenOriginalHighlight or value:lower()=='lfm' or value:lower()=='wtb' or value==__COIN__;originalHighlightCount=originalHighlightCount+1
+        end
+      end
+      for name in line.format:gmatch("<r name='(original[^']*)' parsing='no'/>") do
+        local value=line.values[name]
+        assert(value~=nil,'original value missing')
+        originalRendered[#originalRendered+1]=value
       end
     end
   end
 end
+local function statusContains(expected)
+  assert(mainForm.children.Status.values.value:find(expected,1,true),'queue state was not rendered')
+end
+statusContains(__QUEUE_PROCESSING__);statusContains(__QUEUE_PENDING__)
 for attempt=1,100 do
   local before=mainForm.children.Page.values.value
   reactions.button_click{widget=mainForm.children.Previous}
@@ -170,8 +201,25 @@ for attempt=1,100 do
   if before==mainForm.children.Page.values.value then break end
 end
 assert(seenItem and seenMedal,'items/achievements did not receive independent colors')
+assert(seenOriginalItem and seenOriginalMedal,'original item/achievement labels did not receive category colors')
+assert(seenTranslationHighlight and seenOriginalHighlight,'user keywords were not highlighted in both translation and original')
+assert(translationHighlightCount==3 and originalHighlightCount==3,'ASCII abbreviation matching or CP936 keyword boundaries failed')
 assert(table.concat(colored):gsub('\n','')==__LINKED__,'long safe object labels lost text or color at pagination boundary')
+assert(table.concat(originalColored):gsub('\n','')==__LINKED__,'original object labels lost category colors at pagination boundary')
+assert(table.concat(originalRendered):gsub('\n','')==' ('..__ORIGINAL__..')','original parentheses or text were not preserved')
 assert(sendCount==0,'draft test sent player chat')
+local highlightedRows=CBReturnData.rows
+CBReturnData.rows={{id='nickname-keyword',channel=77,who='575442',orig='',zh='68656C6C6F'}}
+reload()
+local nicknameValues={}
+for _,value in pairs(mainForm.children.Line1.values) do if type(value)=='string' then nicknameValues[#nicknameValues+1]=value end end
+assert(table.concat(nicknameValues):find('WTB',1,true),'player nickname disappeared from the translation row')
+assert(not mainForm.children.Line1.format:find('0xFF56D5E4',1,true),'keyword highlight leaked into player nickname')
+CBReturnData.rows=highlightedRows
+CBReturnData.queueState='waiting';reload();statusContains(__QUEUE_WAITING__)
+assert(mainForm.children.Line1.format:find('0xFF56D5E4',1,true),'highlight settings were lost after a managed-addon reload')
+CBReturnData.queueState='paused';reload();statusContains(__QUEUE_PAUSED__)
+CBReturnData.queueState='idle';CBReturnData.queueCount=0;CBReturnData.oldestWaitSeconds=0;reload();statusContains(__QUEUE_IDLE__)
 -- Newly generated theme panels are optional for old installs, but when present
 -- the selected reader/card change together and all other panels stay hidden.
 for _,name in ipairs({'WarmReaderPanel','IceReaderPanel','WarmSettingsPanel','IceSettingsPanel'}) do
@@ -179,20 +227,20 @@ for _,name in ipairs({'WarmReaderPanel','IceReaderPanel','WarmSettingsPanel','Ic
 end
 reload()
 local function click(name) reactions.button_click{widget=mainForm.children[name]} end
-click('Settings');click('ThemeWarm')
+click('Settings');click('ThemeSelect');click('ThemeWarm')
 local w=mainForm.children
 assert(w.WarmReaderPanel.visible and not w.ReaderPanel.visible and not w.IceReaderPanel.visible,'warm theme did not switch reader background')
 assert(w.WarmSettingsPanel.visible and not w.SettingsPanel.visible and not w.IceSettingsPanel.visible,'warm theme did not switch settings background')
-click('ThemeIce')
+click('ThemeSelect');click('ThemeIce')
 assert(w.IceReaderPanel.visible and not w.ReaderPanel.visible and not w.WarmReaderPanel.visible,'ice theme did not switch reader background')
 assert(w.IceSettingsPanel.visible and not w.SettingsPanel.visible and not w.WarmSettingsPanel.visible,'ice theme did not switch settings background')
 assert(w.WarmReaderPanel.placement.sizeX==w.IceReaderPanel.placement.sizeX and w.ReaderPanel.placement.sizeY==w.IceReaderPanel.placement.sizeY,'theme backgrounds differ in placement')
 click('Settings')
 assert(not w.SettingsPanel.visible and not w.WarmSettingsPanel.visible and not w.IceSettingsPanel.visible,'closing settings left a theme card visible')
-click('Settings');click('ThemeNative')
+click('Settings');click('ThemeSelect');click('ThemeNative')
 assert(w.ReaderPanel.visible and not w.WarmReaderPanel.visible and not w.IceReaderPanel.visible and w.SettingsPanel.visible,'native theme backgrounds failed to restore')
 
-print('PASS: native input hidden/protected wait without consuming, delayed frame sync, model AND visible text confirmation, silent no-op/model-only failure, strict CP936, GUID IDs, durable single write across timer/reload, config failures, no sending; safe colored object values and theme backgrounds')
+print('PASS: native input hidden/protected wait without consuming, delayed frame sync, model AND visible text confirmation, silent no-op/model-only failure, strict CP936, GUID IDs, durable single write across timer/reload, config failures, no sending; queue states, persistent literal keyword highlights, original/category coloring and parentheses, safe object values and theme backgrounds')
 '''
 
 
@@ -203,6 +251,8 @@ def main():
     item = '【物品：' + '神秘长剑' * 40 + '<rs>danger</rs>】'
     medal = '【成就：旅行者】'
     linked = item + medal
+    original = 'LFM ' + linked + ' WTB 金币'
+    translated = 'lfm XLFM 金币 ' + linked + ' wTb'
     with tempfile.TemporaryDirectory(prefix='cb-draft-') as directory:
         directory = Path(directory)
         addon = build_package.generate_addon(directory / 'Addon')
@@ -215,6 +265,17 @@ def main():
             '__RUSSIAN_HEX__': fixture.literal(russian.encode('gbk').hex().upper()),
             '__LINKED__': fixture.lua_bytes(linked.encode('gbk')),
             '__LINKED_HEX__': fixture.literal(linked.encode('gbk').hex().upper()),
+            '__ORIGINAL_HEX__': fixture.literal(original.encode('gbk').hex().upper()),
+            '__LINKED_WITH_KEYWORDS_HEX__': fixture.literal(translated.encode('gbk').hex().upper()),
+            '__HIGHLIGHTS_HEX__': fixture.literal('LFM\nWTB\n物品\n金币'.encode('gbk').hex().upper()),
+            '__ITEM_LABEL__': fixture.lua_bytes('物品'.encode('gbk')),
+            '__COIN__': fixture.lua_bytes('金币'.encode('gbk')),
+            '__QUEUE_PROCESSING__': fixture.lua_bytes('队列:处理中'.encode('gbk')),
+            '__QUEUE_PENDING__': fixture.lua_bytes('待2条 最久17秒'.encode('gbk')),
+            '__QUEUE_WAITING__': fixture.lua_bytes('队列:待处理'.encode('gbk')),
+            '__QUEUE_PAUSED__': fixture.lua_bytes('队列:已暂停'.encode('gbk')),
+            '__QUEUE_IDLE__': fixture.lua_bytes('队列:空闲'.encode('gbk')),
+            '__ORIGINAL__': fixture.lua_bytes(original.encode('gbk')),
         }
         for key, value in values.items():
             text = text.replace(key, value)

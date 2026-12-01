@@ -8,6 +8,9 @@ namespace ChatBridgeReturn {
 public sealed class CaptureEvent {
     public int Channel; public string Id; public Row Row;
 }
+public sealed class ServiceStatus {
+    public string State,Message;
+}
 public sealed class ComposeStatus {
     public string Id,State,Language,Message,Input,DraftRevision;
 }
@@ -114,20 +117,28 @@ public static class TranslationLanguage {
     }
 }
 public sealed class ChatBuffer {
+    const int MaximumObservedChannels=64;
     readonly LinkedList<Row> pending=new LinkedList<Row>();
     readonly HashSet<string> recent=new HashSet<string>(); readonly Queue<string> order=new Queue<string>();
     public readonly SortedDictionary<int,long> Channels=new SortedDictionary<int,long>();
-    public readonly HashSet<int> Hidden=new HashSet<int>();
     public int Capacity=200;public long OrderSequence;
-    public bool AcceptsChannel(int channel) {return !Hidden.Contains(channel)&&!CaptureProtocol.IsNpcChannel(channel);}
+    // Every player channel is eligible; legacy per-channel preferences no
+    // longer suppress reception, queued work, retries or completed requests.
+    public bool AcceptsChannel(int channel) {return !CaptureProtocol.IsNpcChannel(channel);}
     public long Received, Payloads, Filtered, ChineseSkipped, ContentFiltered, Dropped, Paused, Translated, Failed, Retries;
     public int Count {get {return pending.Count;}}
+    public int OldestWaitSeconds(DateTime nowUtc) {
+        if(pending.Count==0)return 0;DateTime entered=pending.First.Value.queuedUtc;
+        if(entered==DateTime.MinValue)return 0;double seconds=(nowUtc.ToUniversalTime()-entered.ToUniversalTime()).TotalSeconds;
+        return (int)Math.Max(0,Math.Min(359999,Math.Floor(seconds)));
+    }
+    public void MarkChannelFiltered() {ContentFiltered++;Filtered++;}
     public bool Observe(CaptureEvent item,bool enabled) {
         if(item.Id!=null) {
             if(!recent.Add(item.Id)) return false;
             order.Enqueue(item.Id);if(order.Count>2048) recent.Remove(order.Dequeue());
         }
-        Received++; if(!Channels.ContainsKey(item.Channel)) Channels[item.Channel]=0; Channels[item.Channel]++;
+        Received++;if(!CaptureProtocol.IsNpcChannel(item.Channel)) {if(!Channels.ContainsKey(item.Channel)&&Channels.Count<MaximumObservedChannels)Channels[item.Channel]=0;if(Channels.ContainsKey(item.Channel))Channels[item.Channel]++;}
         if(item.Row==null || !enabled) {Paused++;return true;}
         Payloads++;
         string original=item.Row.original;
@@ -138,7 +149,7 @@ public sealed class ChatBuffer {
         for(int start=0;start<original.Length;) {
             int length=Math.Min(1500,original.Length-start);
             if(start+length<original.Length && Char.IsHighSurrogate(original[start+length-1])) length--;
-            var row=new Row {who=item.Row.who,original=original.Substring(start,length),channel=item.Channel,automatic=true,order=++OrderSequence};
+            var row=new Row {who=item.Row.who,original=original.Substring(start,length),channel=item.Channel,automatic=true,order=++OrderSequence,queuedUtc=DateTime.UtcNow};
             if(pending.Count>=Capacity) Dropped++; else pending.AddLast(row);
             start+=length;
         }
@@ -157,7 +168,7 @@ public sealed class ChatBuffer {
     public void Retry(Row row) {
         if(row.attempts>=2) {Failed++;return;}
         if(pending.Count>=Capacity) {Failed++;Dropped++;return;}
-        row.attempts++;Retries++;pending.AddFirst(row);
+        row.attempts++;Retries++;if(row.queuedUtc==DateTime.MinValue)row.queuedUtc=DateTime.UtcNow;pending.AddFirst(row);
     }
     public void ClearQueue() {Paused+=pending.Count;pending.Clear();}
     public void Trim() {while(pending.Count>Capacity) {pending.RemoveLast();Dropped++;}}
@@ -224,6 +235,20 @@ public static class TransportTests {
         }) Check(!CaptureProtocol.TryRead(invalid,out item),"malformed transport accepted: "+invalid);
         Check(CaptureProtocol.ChannelName(8765).Contains("8765")&&CaptureProtocol.ChannelName(-2).Contains("-2"),"dynamic channel labels missing");
     }
+    static void AllPlayerChannels() {
+        var buffer=new ChatBuffer();
+        buffer.Observe(Payload("channel:one",3021,"party message"),true);
+        buffer.Observe(Payload("channel:two",3027,"raid message"),true);
+        buffer.Observe(Payload("channel:three",-7654321,"unknown channel"),true);
+        Check(buffer.Count==3&&buffer.ContentFiltered==0&&buffer.Filtered==0,"player channels were not all queued");
+        Check(buffer.Take().channel==3021&&buffer.Take().channel==3027&&buffer.Take().channel==-7654321,"channel attribution/order changed in the all-channel queue");
+        Row retry=new Row{channel=-7654321,original="retry"};buffer.Retry(retry);
+        Check(buffer.Take()==retry,"an unknown player channel was excluded from retries");
+        var npc=new ChatBuffer();npc.Observe(Payload("channel:npc",-10003,"legacy npc row"),true);Check(!npc.Channels.ContainsKey(-10003)&&npc.Count==0&&npc.Filtered==1,"legacy NPC channel leaked into observed channel list or translation queue");
+        var bounded=new ChatBuffer();for(int i=0;i<100;i++)bounded.Observe(Payload("many:"+i,i,"hello"),true);
+        Check(bounded.Channels.Count==64&&bounded.Count==100,"channel observation bounds incorrectly suppressed undiscovered player channels");
+        Console.WriteLine("PASS: every known/unknown signed player channel, channel attribution/order, retry eligibility, bounded observations without translation filtering and NPC exclusion");
+    }
     static void Buffer() {
         var buffer=new ChatBuffer{Capacity=5000};
         Check(buffer.Observe(Payload("s:1",-2,"hello"),true),"first event rejected");
@@ -246,12 +271,12 @@ public static class TransportTests {
         Check(overflow.Count==2&&overflow.Received==4&&overflow.Dropped==2,"overflow is invisible or unbounded");
         overflow.Capacity=1;overflow.Trim();Check(overflow.Count==1&&overflow.Dropped==3,"capacity reduction not counted");
         overflow.ClearQueue();Check(overflow.Count==0&&overflow.Paused==1,"clear/pause discarded rows silently");
-        var filtered=new ChatBuffer();filtered.Hidden.Add(-2);
+        var filtered=new ChatBuffer();
         filtered.Observe(Payload("f:1",-2,"private"),true);
         filtered.Observe(Payload("f:2",77,"visible"),true);
-        Check(filtered.Received==2&&filtered.Filtered==1&&filtered.Count==1&&filtered.Channels[-2]==1,"channel filtering damaged reception totals");
-        filtered.Hidden.Add(77);Check(filtered.Take()==null&&filtered.Filtered==2,"new filter failed to suppress queued message");
-        filtered.Observe(Payload("f:3",88,"  "),true);Check(filtered.Filtered==3,"blank input entered queue");
+        Check(filtered.Received==2&&filtered.Filtered==0&&filtered.Count==2&&filtered.Channels[-2]==1,"all-channel reception totals incorrect");
+        Check(filtered.Take().channel==-2&&filtered.Take().channel==77,"player channel did not reach the translation queue");
+        filtered.Observe(Payload("f:3",88,"  "),true);Check(filtered.Filtered==1,"blank input entered queue");
         var paused=new ChatBuffer();paused.Observe(Payload("p:1",5,"off"),false);
         paused.Observe(new CaptureEvent{Id="p:2",Channel=-2,Row=null},true);
         Check(paused.Received==2&&paused.Paused==2&&paused.Count==0&&paused.Payloads==0&&paused.Channels[-2]==1,"paused/SEEN2 statistics wrong");
@@ -314,7 +339,7 @@ public static class TransportTests {
         } finally {Directory.Delete(directory,true);}
     }
     public static void Run() {
-        Protocol();ComposeProtocol();Buffer();SegmentsAndRetries();Languages();Tail();
+        Protocol();AllPlayerChannels();ComposeProtocol();Buffer();SegmentsAndRetries();Languages();Tail();
         Console.WriteLine("PASS: protocol current/legacy, negative/unknown channels, malformed hex, event id dedupe, repeated text, 3000-message continuity, Chinese auto-skip/mixed-language, player chat scope and legacy NPC exclusion, overflow/filter/pause counters, lossless UTF16 segmentation, retry limit, partial/truncated/replaced log files");
     }
 }

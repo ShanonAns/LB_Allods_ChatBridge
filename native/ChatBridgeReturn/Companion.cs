@@ -9,12 +9,15 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 namespace ChatBridgeReturn {
-public sealed class UiPreferences {public float FontSize=12;public int ReadingFontSize=22,RefreshSeconds=3;public long SettingsRevision;public string Provider=TranslationServices.DefaultProvider,GameLanguage="ru";public int QueueLimit=200;public int[] HiddenChannels=new int[0];public string GameRoot;}
+public sealed class UiPreferences {public float FontSize=12;public int ReadingFontSize=22,RefreshSeconds=3;public long SettingsRevision,ChannelRevision,HighlightRevision;public string Provider=TranslationServices.DefaultProvider,GameLanguage="ru",HighlightKeywords="",HighlightColor="gold";public bool HighlightEnabled;public int QueueLimit=200;public string GameRoot;}
 public sealed class App : Form {
+    const long MaximumChannelRevision=9999999999999L;
     readonly TextBox key=new TextBox(),status=new TextBox(),draftInput=new TextBox(),draftPreview=new TextBox();
     readonly ComboBox providerChoice=new ComboBox(),draftLanguage=new ComboBox();readonly Label providerHint=new Label(),privacyNotice=new Label();readonly TableLayoutPanel keyArea=new TableLayoutPanel();
     readonly SoftButton choose=new SoftButton(),start=new SoftButton {Primary=true},scan=new SoftButton(),uninstall=new SoftButton(),serviceTest=new SoftButton(),draftTranslate=new SoftButton {Primary=true},draftCancel=new SoftButton();
     readonly CheckBox rememberKey=new CheckBox();
+    readonly TextBox personalGlossaryEditor=new TextBox(),highlightKeywordsEditor=new TextBox();
+    readonly CheckBox highlightEnabled=new CheckBox();readonly ComboBox highlightColor=new ComboBox();readonly SoftButton saveLocalLanguage=new SoftButton();readonly Label localLanguageStatus=new Label();
     readonly SoftButton draftOnly=new SoftButton(),draftCopy=new SoftButton(),draftFill=new SoftButton();
     readonly CheckBox capture=new CheckBox(),auto=new CheckBox();
     readonly NumericUpDown fontSize=new NumericUpDown(),refreshSeconds=new NumericUpDown();
@@ -25,19 +28,23 @@ public sealed class App : Form {
     readonly Label homeService=new Label(),homeGame=new Label();readonly Icon appIcon=Branding.CreateIcon();
     readonly List<Row> rows=new List<Row>();readonly HashSet<string> activeRevisions=new HashSet<string>();readonly Queue<string> revisionOrder=new Queue<string>();
     readonly ChatBuffer buffer=new ChatBuffer();readonly LogTail tail=new LogTail();readonly Timer timer=new Timer();
-    readonly string preferencesFile,credentialsFile;readonly bool fixtureMode;
+    readonly TranslationCache translationCache=new TranslationCache();long cacheHits;
+    readonly Stopwatch uptime=Stopwatch.StartNew();readonly SoftButton diagnosticExport=new SoftButton();readonly Label diagnosticSummary=new Label();
+    Func<string> diagnosticsSavePath;
+    readonly string preferencesFile,credentialsFile,personalGlossaryFile;readonly bool fixtureMode;string personalGlossaryLoadWarning,initialHighlightKeywords="",initialHighlightColor="gold";bool initialHighlightEnabled;
     System.Threading.CancellationTokenSource activeRequest;
     GameDraft pendingDraft;string pendingDraftRoot,draftCleanupRoot,draftCleanupMessage;DateTime pendingDraftExpiresUtc;bool drafting;
     ComposeRequest queuedCompose,activeCompose;ComposeStatus composeStatus;string composeStatusRoot,pendingDraftComposeId,previewLanguage="ru";bool composePublishPending;
+    ServiceStatus serviceStatus;string serviceStatusRoot;bool servicePublishPending;
     readonly HashSet<string> composeSeen=new HashSet<string>();readonly Queue<string> composeSeenOrder=new Queue<string>();
     bool busy,reading,initializing=true,closing,reflowing,discovering,gameReady,migratedLegacy;
-    int captureEpoch;long settingsRevision;DateTime next=DateTime.MinValue,lastWarning=DateTime.MinValue,lastGameSeenUtc=DateTime.MinValue;
+    int captureEpoch;long settingsRevision,channelRevision,highlightRevision;int lastPublishedQueueDepth=-1;string lastPublishedQueueState;bool queueStatusPublishPending;DateTime nextQueueAgePublishUtc=DateTime.MinValue;DateTime next=DateTime.MinValue,lastWarning=DateTime.MinValue,lastGameSeenUtc=DateTime.MinValue;Row activeAutomaticRow;bool channelStatePublishPending;
     string currentRoot,rememberedRoot,publishedRevision,confirmedRevision,lastFailure;
     public App(string initialRoot=null,bool startCapture=false,bool fixture=false) {
         fixtureMode=fixture;
         string local=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LB_Allods_ChatBridge");
-        preferencesFile=fixture?null:Path.Combine(local,"preferences.json");credentialsFile=fixture?null:Path.Combine(local,"deepseek.key");
-        UiPreferences preferences=ReadPreferences();rememberedRoot=preferences.GameRoot;buffer.Capacity=200;settingsRevision=Math.Max(0,preferences.SettingsRevision);
+        preferencesFile=fixture?null:Path.Combine(local,"preferences.json");credentialsFile=fixture?null:Path.Combine(local,"deepseek.key");personalGlossaryFile=fixture?null:Path.Combine(local,"personal-glossary.json");
+        UiPreferences preferences=ReadPreferences();rememberedRoot=preferences.GameRoot;buffer.Capacity=200;settingsRevision=Math.Max(0,preferences.SettingsRevision);channelRevision=preferences.ChannelRevision>0&&preferences.ChannelRevision<MaximumChannelRevision?preferences.ChannelRevision:0;highlightRevision=preferences.HighlightRevision>0&&preferences.HighlightRevision<MaximumChannelRevision?preferences.HighlightRevision:0;initialHighlightEnabled=preferences.HighlightEnabled;initialHighlightColor=ValidHighlightColor(preferences.HighlightColor)?preferences.HighlightColor:"gold";try {initialHighlightKeywords=String.Join(Environment.NewLine,GameGlossary.ParseHighlightKeywords(preferences.HighlightKeywords??"").ToArray());}catch(ArgumentException ex) {initialHighlightKeywords="";personalGlossaryLoadWarning="已忽略无效的重点词偏好："+ex.Message;}GameGlossary.SetPersonalTerms(ReadPersonalGlossary());
         Text="LB_Allods_ChatBridge · 巫师之怒聊天翻译 "+Distribution.Version;Icon=appIcon;AutoScaleMode=AutoScaleMode.Dpi;
         float initialFont=12;
         Font=new Font("Microsoft YaHei UI",initialFont);BackColor=Theme.Canvas;ForeColor=Theme.Ink;
@@ -56,9 +63,9 @@ public sealed class App : Form {
         capture.CheckedChanged+=delegate {captureEpoch++;if(!capture.Checked) {CancelRequest();CancelCompose("已暂停中文发言，请重新点击翻译。");DiscardDraft("已暂停，取消等待填入；游戏内已有内容请自行检查。",false);}OptionsChanged();};
         fontSize.ValueChanged+=delegate {ApplyReadingChoice();};
         refreshSeconds.ValueChanged+=delegate {SavePreferences();PublishReading();};
-        providerChoice.SelectedIndexChanged+=delegate {lastFailure=null;next=TranslationServices.NextAvailableAt(Provider);UpdateProvider();SavePreferences();};
-        key.TextChanged+=delegate {lastFailure=null;UpdateKeyState();};rememberKey.CheckedChanged+=delegate {if(!initializing&&!rememberKey.Checked)try {DeepSeekSettings.StoreKey(credentialsFile,"",false);}catch(Exception ex) {Say(ex.Message);}};
-        serviceTest.Click+=async delegate {await TestService();};uninstall.Click+=delegate {Remove();};draftTranslate.Click+=async delegate {await DraftToGame();};draftOnly.Click+=async delegate {await DraftToGame(false);};draftLanguage.SelectedIndexChanged+=delegate {SavePreferences();};
+        providerChoice.SelectedIndexChanged+=delegate {lastFailure=null;ClearServiceStatus(true);next=TranslationServices.NextAvailableAt(Provider);UpdateProvider();SavePreferences();};
+        key.TextChanged+=delegate {translationCache.Clear();lastFailure=null;ClearServiceStatus(true);UpdateKeyState();};rememberKey.CheckedChanged+=delegate {if(!initializing&&!rememberKey.Checked)try {DeepSeekSettings.StoreKey(credentialsFile,"",false);}catch(Exception ex) {Say(ex.Message);}};
+        serviceTest.Click+=async delegate {await TestService();};uninstall.Click+=delegate {Remove();};draftTranslate.Click+=async delegate {await DraftToGame();};draftOnly.Click+=async delegate {await DraftToGame(false);};draftLanguage.SelectedIndexChanged+=delegate {SavePreferences();};saveLocalLanguage.Click+=delegate {SaveLocalLanguageSettings();};
         draftCancel.Click+=delegate {if(drafting)CancelRequest();CancelCompose("已取消中文发言；游戏内已有内容请自行检查。");DiscardDraft("已取消等待；游戏内已有内容请自行检查。",true);PublishCompose();};
         draftCopy.Click+=delegate {try {Clipboard.SetText(CopyableDraft());draftState.Text="已复制译文，可以粘贴到游戏聊天栏。";}catch(Exception ex) {draftState.Text="复制失败，请选中译文后按 Ctrl+C。";Say(ex.Message);}};
         draftFill.Click+=delegate {try {if(!gameReady)throw new IOException("请等待游戏连接后再填入，或先复制译文。");QueueDraft(CopyableDraft(),previewLanguage);}catch(Exception ex) {draftState.Text=ex.Message;}};
@@ -71,8 +78,8 @@ public sealed class App : Form {
         Shown+=async delegate {Rectangle available=Screen.FromControl(this).WorkingArea;Size=new Size(Math.Min(Width,available.Width),Math.Min(Height,available.Height));ReflowReading();tabs.TabPages[0].AutoScrollPosition=Point.Empty;if(fixture)return;if(initialRoot!=null) {string root=GameDiscovery.NormalizeCandidate(initialRoot);if(root!=null) {SetCandidates(new[]{root});if(startCapture)StartSelected();}}else await Discover();};
         if(!fixture)timer.Start();
     }
-    protected override void Dispose(bool disposing) {if(disposing) {if(lifetime!=null)lifetime.Dispose();timer.Dispose();}base.Dispose(disposing);if(disposing)appIcon.Dispose();}
-    void Shutdown() {if(closing)return;CancelCompose("助手已退出，请重新打开并开始翻译。");closing=true;timer.Stop();CancelRequest();pendingDraft=null;pendingDraftRoot=null;pendingDraftComposeId=null;if(currentRoot!=null)try {PublishRows(currentRoot,rows,false);}catch {}key.Clear();}
+    protected override void Dispose(bool disposing) {if(disposing) {translationCache.Clear();if(lifetime!=null)lifetime.Dispose();timer.Dispose();}base.Dispose(disposing);if(disposing)appIcon.Dispose();}
+    void Shutdown() {if(closing)return;CancelCompose("助手已退出，请重新打开并开始翻译。");closing=true;translationCache.Clear();timer.Stop();CancelRequest();pendingDraft=null;pendingDraftRoot=null;pendingDraftComposeId=null;if(currentRoot!=null)try {PublishRows(currentRoot,rows,false);}catch {}key.Clear();}
     void BuildShell() {
         var outer=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=4,Margin=Padding.Empty,Padding=Padding.Empty};
         outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));outer.RowStyles.Add(new RowStyle(SizeType.Absolute,72));outer.RowStyles.Add(new RowStyle(SizeType.Absolute,54));outer.RowStyles.Add(new RowStyle(SizeType.Percent,100));outer.RowStyles.Add(new RowStyle(SizeType.Absolute,42));Controls.Add(outer);
@@ -117,6 +124,20 @@ public sealed class App : Form {
         deepSeekLink.Text="打开 DeepSeek 平台 · 创建或查看 API Key  ↗";deepSeekLink.AutoSize=true;deepSeekLink.LinkColor=Theme.Accent;deepSeekLink.ActiveLinkColor=Color.FromArgb(42,64,170);deepSeekLink.Margin=new Padding(0,2,0,10);deepSeekLink.AccessibleName="打开 DeepSeek API Key 管理页面";deepSeekLink.Links.Add(0,deepSeekLink.Text.Length);deepSeekLink.LinkClicked+=delegate {OpenDeepSeekApi();};keyArea.Controls.Add(deepSeekLink);setup.Controls.Add(keyArea);
         privacyNotice.AutoSize=true;privacyNotice.ForeColor=Theme.Muted;privacyNotice.Font=new Font(Font.FontFamily,10);privacyNotice.Margin=new Padding(0,4,0,8);setup.Controls.Add(privacyNotice);
         var advanced=Expandable(body,"高级连接选项");var intervalRow=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true};intervalRow.Controls.Add(Label("游戏每隔"));refreshSeconds.Width=72;refreshSeconds.Margin=new Padding(6,2,8,0);refreshSeconds.AccessibleName="游戏刷新间隔秒数";intervalRow.Controls.Add(refreshSeconds);intervalRow.Controls.Add(Label("秒检查已有译文"));advanced.Controls.Add(intervalRow);advanced.Controls.Add(Muted("默认 3 秒。这只控制已有译文的检查，在线翻译和排队耗时另计。字号、配色与面板大小请在游戏内调整。"));
+        var language=Expandable(body,"个人术语表与重点词");
+        language.Controls.Add(Muted("术语只保存在这台电脑；完整消息精确命中时优先于内置词库。每行一条，格式：俄文或缩写=中文。"));
+        personalGlossaryEditor.Multiline=true;personalGlossaryEditor.AcceptsReturn=true;personalGlossaryEditor.ScrollBars=ScrollBars.Vertical;personalGlossaryEditor.WordWrap=false;personalGlossaryEditor.Height=128;personalGlossaryEditor.Dock=DockStyle.Top;personalGlossaryEditor.MaxLength=90000;personalGlossaryEditor.AccessibleName="个人术语表，每行原文等于译文";personalGlossaryEditor.Text=GameGlossary.FormatPersonalTerms(GameGlossary.GetPersonalTerms());personalGlossaryEditor.Margin=new Padding(0,2,0,10);language.Controls.Add(personalGlossaryEditor);
+        highlightEnabled.Text="启用游戏内重点词高亮";highlightEnabled.AutoSize=true;highlightEnabled.Checked=initialHighlightEnabled;highlightEnabled.AccessibleName="启用游戏内重点词高亮";highlightEnabled.Margin=new Padding(0,2,0,8);language.Controls.Add(highlightEnabled);
+        language.Controls.Add(Muted("每行一个词或短语；在原文和译文中按字面匹配，不改写聊天内容。最多 20 个，每个最多 32 字。"));
+        highlightKeywordsEditor.Multiline=true;highlightKeywordsEditor.AcceptsReturn=true;highlightKeywordsEditor.ScrollBars=ScrollBars.Vertical;highlightKeywordsEditor.WordWrap=true;highlightKeywordsEditor.Height=72;highlightKeywordsEditor.Dock=DockStyle.Top;highlightKeywordsEditor.MaxLength=1000;highlightKeywordsEditor.AccessibleName="重点词列表，每行一个";highlightKeywordsEditor.Text=initialHighlightKeywords;highlightKeywordsEditor.Margin=new Padding(0,2,0,8);language.Controls.Add(highlightKeywordsEditor);
+        var colorRow=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true,Margin=Padding.Empty};colorRow.Controls.Add(Label("高亮颜色"));highlightColor.DropDownStyle=ComboBoxStyle.DropDownList;highlightColor.Width=130;highlightColor.AccessibleName="重点词颜色";highlightColor.Items.AddRange(new object[]{"金色","青色","粉色","绿色"});highlightColor.SelectedIndex=initialHighlightColor=="cyan"?1:initialHighlightColor=="pink"?2:initialHighlightColor=="green"?3:0;highlightColor.DrawMode=DrawMode.OwnerDrawFixed;highlightColor.DrawItem+=DrawHighlightColor;colorRow.Controls.Add(highlightColor);language.Controls.Add(colorRow);
+        saveLocalLanguage.Text="保存并应用";saveLocalLanguage.MinimumSize=new Size(132,38);saveLocalLanguage.Margin=new Padding(0,8,0,4);language.Controls.Add(saveLocalLanguage);
+        localLanguageStatus.AutoSize=true;localLanguageStatus.ForeColor=Theme.Muted;localLanguageStatus.Margin=new Padding(0,4,0,8);localLanguageStatus.Text=personalGlossaryLoadWarning??(GameGlossary.TermsSummary+" 个人术语 "+GameGlossary.PersonalEntryCount+" 条；重点词高亮默认关闭。");language.Controls.Add(localLanguageStatus);
+    }
+    void DrawHighlightColor(object sender,DrawItemEventArgs e) {
+        e.DrawBackground();if(e.Index<0)return;Color[] swatches={Color.FromArgb(255,215,0),Color.FromArgb(0,220,220),Color.FromArgb(240,130,180),Color.FromArgb(110,220,145)};
+        using(var brush=new SolidBrush(swatches[e.Index]))e.Graphics.FillRectangle(brush,e.Bounds.Left+4,e.Bounds.Top+5,14,Math.Max(8,e.Bounds.Height-10));
+        TextRenderer.DrawText(e.Graphics,highlightColor.Items[e.Index].ToString(),highlightColor.Font,new Rectangle(e.Bounds.Left+24,e.Bounds.Top,e.Bounds.Width-24,e.Bounds.Height),ForeColor,TextFormatFlags.VerticalCenter|TextFormatFlags.Left);e.DrawFocusRectangle();
     }
     TableLayoutPanel Expandable(Control parent,string title) {
         var toggle=new SoftButton {Text="展开"+title,MinimumSize=new Size(180,38),AccessibleName=title};parent.Controls.Add(toggle);
@@ -134,10 +155,13 @@ public sealed class App : Form {
     }
     void BuildHelp(TabPage page) {
         var body=Page(page);var quick=Card(body,"三步开始");quick.Controls.Add(new QuickStartIllustration());
-        quick.Controls.Add(Muted("选好服务后，回到“运行状态”开始，再最小化到后台。请保持 EXE 运行，退出会停止翻译和中文交流。"));
+        quick.Controls.Add(Muted("首次安装或升级：先退出旧助手和游戏，打开新版 EXE，选好服务并回到“运行状态”点击开始，等安装完成后再进游戏。日常可先开游戏或助手；请保持 EXE 已开始并持续运行。"));
         quick.Controls.Add(Label("游戏里完成日常操作"));quick.Controls.Add(Muted("阅读译文、输入中文、选择俄语／英语，以及调整字号、主题和窗口大小，都在游戏插件内完成。译文就绪后打开原生聊天栏，检查频道和内容，再手动发送。"));
         var tips=Expandable(body,"常见问题");
         tips.Controls.Add(Label("没有面板或没有译文？"));tips.Controls.Add(Muted("启用 LB_Allods_ChatBridge 和用户插件日志，确认助手已开始；首次安装可能需要重启游戏。免费服务失败时可暂停后换服务；DeepSeek 请检查密钥与余额。"));
+        tips.Controls.Add(Label("已有旧插件，如何升级？"));tips.Controls.Add(Muted("先从托盘菜单选择“退出助手”，并退出游戏。打开新版 EXE，点击“开始翻译”或“安装并开始翻译”，等待安装完成，再启动游戏启用 LB_Allods_ChatBridge 和用户插件日志。单纯替换或打开 EXE 不会更新游戏里的插件；旧助手仍在后台时，双击新版可能只唤起旧窗口。"));
+        tips.Controls.Add(Label("旧插件与译文会怎样？"));tips.Controls.Add(Muted("正常升级保留已有译文和旧文件备份，无需先卸载。有完整安装记录的 ChatBridgeReturn 会自动迁移，之后请重启游戏并启用新名称；更早的 ChatBridge 不会自动删除，请在游戏中停用，避免重复面板。"));
+        tips.Controls.Add(Label("先开游戏还是先开助手？"));tips.Controls.Add(Muted("首次安装和升级建议先在新版 EXE 点开始，安装完成后再进游戏。以后日常两种顺序都可以：助手先开会等待游戏，游戏先开则在助手点开始后连接。两种情况都需要启用游戏插件与用户插件日志，并保持助手运行；程序不会自动启动或重启游戏。"));
         tips.Controls.Add(Label("调整位置与大小"));tips.Controls.Add(Muted("Alt ＋ 鼠标左键拖动标题移动，直接拖右下角调整大小；在游戏“设置”中调整字号和外观。"));
         tips.Controls.Add(Label("关闭后继续使用"));tips.Controls.Add(Muted("选择后台运行，双击托盘图标恢复窗口。真正退出会停止新的翻译与发言处理。"));
         var apiGuide=Expandable(body,"DeepSeek 密钥教程");
@@ -150,8 +174,11 @@ public sealed class App : Form {
         var services=Expandable(body,"服务说明");services.Controls.Add(Muted("免费服务无需密钥；实际速度取决于网络、额度和排队，不会自动转为付费。"));foreach(string provider in TranslationServices.ProviderIds) {services.Controls.Add(Label(TranslationServices.ChoiceLabel(provider)));services.Controls.Add(Muted(TranslationServices.Description(provider)));}
         detailsToggle=new SoftButton {Text="展开故障排查",MinimumSize=new Size(180,38)};body.Controls.Add(detailsToggle);
         runtimeDetails=new SoftCard {Visible=false};var detailsBody=Table();runtimeDetails.Controls.Add(detailsBody);body.Controls.Add(runtimeDetails);BuildDraftRecovery(detailsBody);
-        detailsBody.Controls.Add(Muted("这些信息仅用于排查；不会显示聊天正文或密钥。"));status.Multiline=true;status.ReadOnly=true;status.ScrollBars=ScrollBars.Vertical;status.Dock=DockStyle.Top;status.Height=190;status.BackColor=Color.White;status.Font=new Font(Font.FontFamily,10);detailsBody.Controls.Add(status);
-        var actions=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true};serviceTest.Text="测试所选服务";uninstall.Text="卸载插件";actions.Controls.Add(serviceTest);actions.Controls.Add(uninstall);detailsBody.Controls.Add(actions);detailsBody.Controls.Add(Muted("测试会发送一句固定示例，DeepSeek 按账户用量计费。卸载会保留可恢复副本。"));
+        detailsBody.Controls.Add(Muted("运行详情供本机排查。导出诊断采用独立字段白名单，不读取正文、密钥或日志。"));status.Multiline=true;status.ReadOnly=true;status.ScrollBars=ScrollBars.Vertical;status.Dock=DockStyle.Top;status.Height=190;status.BackColor=Color.White;status.Font=new Font(Font.FontFamily,10);detailsBody.Controls.Add(status);
+        var actions=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true};serviceTest.Text="测试所选服务";uninstall.Text="卸载插件";actions.Controls.Add(serviceTest);actions.Controls.Add(uninstall);diagnosticExport.Text="导出脱敏诊断";diagnosticExport.AccessibleName="导出仅含状态与计数的 JSON 诊断";actions.Controls.Add(diagnosticExport);detailsBody.Controls.Add(actions);
+        diagnosticSummary.AutoSize=true;diagnosticSummary.ForeColor=Theme.Muted;diagnosticSummary.Font=new Font(Font.FontFamily,10);detailsBody.Controls.Add(diagnosticSummary);
+        detailsBody.Controls.Add(Muted("导出只含连接、排队、重试与缓存等状态；不含聊天、昵称、密钥、游戏路径或服务错误原文。不会自动上传，分享前请检查文件；覆盖时原文件保留为同目录 .previous 副本。"));
+        diagnosticsSavePath=ChooseDiagnosticsPath;diagnosticExport.Click+=delegate {ExportDiagnostics();};detailsBody.Controls.Add(Muted("测试会发送一句固定示例，DeepSeek 按账户用量计费。卸载会保留可恢复副本。"));
         detailsToggle.Click+=delegate {runtimeDetails.Visible=!runtimeDetails.Visible;detailsToggle.Text=runtimeDetails.Visible?"收起故障排查":"展开故障排查";ReflowReading();};
     }
     void BuildAbout(TabPage page) {
@@ -162,10 +189,14 @@ public sealed class App : Form {
         projectLink=ProjectLink(Distribution.ProjectUrl,Distribution.ProjectUrl,"打开项目 GitHub 主页");projectLink.Font=new Font(Font.FontFamily,10);projectLink.Margin=new Padding(0,6,0,8);project.Controls.Add(projectLink);
         var links=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true,Margin=Padding.Empty};
         links.Controls.Add(ProjectLink("版本下载与完整记录 ↗",Distribution.ProjectUrl+"/releases","打开项目版本下载与更新记录"));links.Controls.Add(ProjectLink("反馈问题与建议 ↗",Distribution.ProjectUrl+"/issues","打开项目问题反馈"));project.Controls.Add(links);
-        var changes=Card(body,"本次更新 · "+Distribution.Version);changes.Controls.Add(Muted("新增「关于项目」，集中展示项目地址、制作初衷、当前版本及更新记录。"));
+        var changes=Card(body,"本次更新 · "+Distribution.Version);
+        changes.Controls.Add(Muted("聊天与频道：每条消息展示发言频道；俄语和英语玩家聊天在所有频道自动翻译，无需等待频道出现或逐个选择，升级会忽略旧频道屏蔽偏好。"));
+        changes.Controls.Add(Muted("阅读外观：七种主题通过下拉菜单切换，彩色主题加入半透明背景，所有主题保留游戏原生频道颜色。固定舒适行距，移除布局密度与宽度模式，直接拖边框调整大小。"));
+        changes.Controls.Add(Muted("词库与排查：新增个人术语表、重点词高亮、队列状态、重复译文复用和脱敏诊断。内置 Allods 词句 "+GameGlossary.EntryCount+" 条；物品与成就按类别着色并保留括号。未保存的重点词编辑不影响翻译，超出 128 KB 的个人词表会在保存前提示。"));
+        changes.Controls.Add(Muted("升级与使用：教程及常见问题补充旧插件迁移、托盘退出旧助手、点击开始才更新插件，以及首次升级和日常启动顺序。EXE 与 ZIP 内的程序文件名均带版本号。"));
         aboutHistory=Expandable(body,"历史更新记录");
-        string[] versions={"1.0.2 · 精简后台助手","1.0.1 · 游戏面板缩放","1.0.0 · 正式版界面"};
-        string[] notes={"EXE 集中提供运行状态、服务设置和使用帮助；阅读、中文发言与外观设置在游戏内完成。","游戏面板支持拖拽缩放并记住尺寸，字体、按钮与内容布局同步调整。","整理界面与内置图文帮助，加入托盘后台、窗口恢复和关闭提醒。"};
+        string[] versions={"1.0.3 · 关于项目","1.0.2 · 精简后台助手","1.0.1 · 游戏面板缩放","1.0.0 · 正式版界面"};
+        string[] notes={"新增「关于项目」，集中展示项目地址、制作初衷、当前版本及更新记录。","EXE 集中提供运行状态、服务设置和使用帮助；阅读、中文发言与外观设置在游戏内完成。","游戏面板支持拖拽缩放并记住尺寸，字体、按钮与内容布局同步调整。","整理界面与内置图文帮助，加入托盘后台、窗口恢复和关闭提醒。"};
         for(int i=0;i<versions.Length;i++) {var title=Label(versions[i]);title.Font=new Font(Font.FontFamily,11,FontStyle.Bold);title.Margin=new Padding(0,i==0?0:8,0,4);aboutHistory.Controls.Add(title);aboutHistory.Controls.Add(Muted(notes[i]));}
     }
     LinkLabel ProjectLink(string text,string url,string accessibleName) {
@@ -183,9 +214,42 @@ public sealed class App : Form {
     void UpdateProvider() {bool deep=TranslationServices.RequiresKey(Provider);keyArea.Visible=deep;providerHint.Text=TranslationServices.Description(Provider);privacyNotice.Text="开始后，所选外文发送到 "+TranslationServices.DisplayName(Provider)+(deep?"，按账户用量计费；中文自动跳过。":"；不会自动转付费，中文自动跳过。");UpdateKeyState();ReflowReading();}
     string PublishRows(string root,IList<Row> values,bool enabled) {
         GameDraft draft=enabled&&pendingDraft!=null&&DateTime.UtcNow<pendingDraftExpiresUtc&&String.Equals(root,pendingDraftRoot,StringComparison.OrdinalIgnoreCase)?pendingDraft:null;
-        string revision=Bridge.Publish(root,values,enabled,true,(int)refreshSeconds.Value,(int)fontSize.Value,settingsRevision,draft,String.Equals(root,composeStatusRoot,StringComparison.OrdinalIgnoreCase)?composeStatus:null);
+        DateTime now=DateTime.UtcNow;string queueState=CurrentQueueState();
+        string revision=Bridge.Publish(root,values,enabled,true,(int)refreshSeconds.Value,(int)fontSize.Value,settingsRevision,draft,String.Equals(root,composeStatusRoot,StringComparison.OrdinalIgnoreCase)?composeStatus:null,String.Equals(root,serviceStatusRoot,StringComparison.OrdinalIgnoreCase)?serviceStatus:null,new List<int>(buffer.Channels.Keys),null,channelRevision,highlightRevision,initialHighlightEnabled,initialHighlightKeywords,initialHighlightColor,buffer.Count,buffer.Capacity,buffer.OldestWaitSeconds(now),queueState);
+        lastPublishedQueueDepth=buffer.Count;lastPublishedQueueState=queueState;nextQueueAgePublishUtc=buffer.Count>0?now.AddSeconds(5):DateTime.MaxValue;queueStatusPublishPending=false;
+        if(String.Equals(root,currentRoot,StringComparison.OrdinalIgnoreCase))servicePublishPending=false;
         if(draft==null&&String.Equals(root,draftCleanupRoot,StringComparison.OrdinalIgnoreCase)) {draftCleanupRoot=null;draftState.Text=draftCleanupMessage;UpdateDraftControls();}
         return revision;
+    }
+    string CurrentQueueState() {return !capture.Checked?"paused":activeAutomaticRow!=null?"processing":buffer.Count>0?"waiting":"idle";}
+    void PublishQueueStatusIfDue(bool force=false) {
+        if(currentRoot==null||closing)return;DateTime now=DateTime.UtcNow;string state=CurrentQueueState();
+        bool changed=buffer.Count!=lastPublishedQueueDepth||state!=lastPublishedQueueState;
+        bool ageDue=buffer.Count>0&&now>=nextQueueAgePublishUtc;
+        if(!force&&!queueStatusPublishPending&&!changed&&!ageDue)return;
+        try {RecordRevision(PublishRows(currentRoot,rows,capture.Checked),false);}
+        catch(IOException) {queueStatusPublishPending=true;nextQueueAgePublishUtc=now.AddSeconds(1);}
+        catch(UnauthorizedAccessException) {queueStatusPublishPending=true;nextQueueAgePublishUtc=now.AddSeconds(1);}
+    }
+    void PublishService() {
+        if(initializing||currentRoot==null||closing)return;
+        try {RecordRevision(PublishRows(currentRoot,rows,capture.Checked),false);servicePublishPending=false;}
+        catch(IOException) {servicePublishPending=true;}catch(UnauthorizedAccessException) {servicePublishPending=true;}
+    }
+    void ClearServiceStatus(bool publish) {
+        bool changed=serviceStatus!=null||servicePublishPending;serviceStatus=null;serviceStatusRoot=null;
+        if(publish&&changed)PublishService();
+    }
+    static bool PausesService(Exception error,string provider) {
+        var failure=error as DeepSeekException;
+        return failure!=null&&((TranslationServices.NormalizeProvider(provider)==TranslationServices.DeepSeekProvider&&(failure.Status==401||failure.Status==402))||failure.Kind==TranslationFailureKind.QuotaExhausted);
+    }
+    void ReportServiceFailure(Exception error,string provider,bool pause) {
+        bool blocked=PausesService(error,provider);
+        if(pause&&blocked&&capture.Checked)capture.Checked=false;
+        string message=TranslationServices.ComposeFailureMessage(error,provider);
+        serviceStatus=new ServiceStatus {State=blocked?"error":"warning",Message=message};serviceStatusRoot=currentRoot;
+        lastFailure=message;Say(message);PublishService();
     }
     void DiscardDraft(string message,bool publish) {
         bool hadDraft=pendingDraft!=null;string root=pendingDraftRoot;
@@ -262,6 +326,13 @@ public sealed class App : Form {
         gameReady=true;lastGameSeenUtc=DateTime.UtcNow;queuedCompose=request;draftInput.Text=request.Input;draftLanguage.SelectedIndex=request.Language=="en"?1:0;draftPreview.Clear();
         draftState.Text=draftCleanupRoot!=null?"游戏内中文发言已排队，正在清理旧草稿…":drafting?"游戏内中文发言已排队，正在取消上次翻译…":"游戏内中文发言已排队，等待翻译服务…";SetComposeState(request,"queued",draftState.Text);UpdateDraftControls();
     }
+    void AdvanceChannelRevision() {long now=(long)(DateTime.UtcNow-new DateTime(1970,1,1)).TotalMilliseconds;channelRevision=Math.Max(Math.Min(channelRevision+1,MaximumChannelRevision-1),Math.Min(now,MaximumChannelRevision-1));}
+    void PublishChannelState(bool advanceRevision=false) {
+        if(currentRoot==null||closing)return;
+        if(advanceRevision) {AdvanceChannelRevision();SavePreferences();}
+        try {RecordRevision(PublishRows(currentRoot,rows,capture.Checked),false);channelStatePublishPending=false;if(lastFailure!=null&&lastFailure.StartsWith("频道状态暂未同步到游戏：",StringComparison.Ordinal))lastFailure=null;}
+        catch(Exception ex) {channelStatePublishPending=true;lastFailure="频道状态暂未同步到游戏："+ex.Message;UpdateHome();}
+    }
     void UpdateDraftControls() {
         bool idle=!busy&&!closing&&pendingDraft==null&&queuedCompose==null&&activeCompose==null&&draftCleanupRoot==null;
         draftTranslate.Enabled=idle&&capture.Checked&&currentRoot!=null&&String.Equals(currentRoot,SelectedRoot,StringComparison.OrdinalIgnoreCase);draftOnly.Enabled=idle;
@@ -299,7 +370,7 @@ public sealed class App : Form {
         else {homeState.Text=busy?"正在翻译…":"已连接 · 翻译运行中";homeDetail.Text=buffer.Count>0&&DateTime.UtcNow<next?TranslationServices.DisplayName(Provider)+" 正在排队，请求至少间隔 "+TranslationServices.MinimumIntervalSeconds(Provider)+" 秒；游戏每 "+refreshSeconds.Value+" 秒检查已有译文。":"使用 "+TranslationServices.DisplayName(Provider)+"；游戏每 "+refreshSeconds.Value+" 秒检查已有译文。在线翻译时间另计，阅读历史页时暂缓刷新。";}
         homeState.ForeColor=lastFailure!=null?Color.FromArgb(166,64,54):installed&&capture.Checked&&gameReady?Color.FromArgb(38,131,103):Theme.Accent;
         homeService.Text="翻译服务  ·  "+TranslationServices.DisplayName(Provider);homeGame.Text=found?"游戏位置  ·  "+SelectedRoot:"游戏位置  ·  自动查找中，也可在服务设置中手动选择";
-        numbers.Text="已翻译  "+buffer.Translated+"    排队  "+buffer.Count+(buffer.Dropped>0?"    未排入  "+buffer.Dropped:"");if(lifetime!=null)lifetime.RefreshStatus();ReflowReading();
+        numbers.Text="已翻译  "+buffer.Translated+"    排队  "+buffer.Count+(cacheHits>0?"    重复复用  "+cacheHits:"")+(buffer.Dropped>0?"    未排入  "+buffer.Dropped:"");if(lifetime!=null)lifetime.RefreshStatus();ReflowReading();
     }
     static void WrapLabels(Control parent) {foreach(Control control in parent.Controls) {if(control is Label||control is CheckBox) {var maximum=new Size(Math.Max(90,parent.ClientSize.Width-parent.Padding.Horizontal-control.Margin.Horizontal-8),0);if(control.MaximumSize!=maximum)control.MaximumSize=maximum;}if(control.HasChildren)WrapLabels(control);}}
     void ReflowReading() {if(reflowing||IsDisposed)return;reflowing=true;try {
@@ -308,19 +379,45 @@ public sealed class App : Form {
     UiPreferences ReadPreferences() {
         try {string file=preferencesFile;if(file!=null&&!File.Exists(file))file=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ChatBridgeReturn","preferences.json");if(file!=null&&File.Exists(file)&&new FileInfo(file).Length<32768)return new JavaScriptSerializer().Deserialize<UiPreferences>(File.ReadAllText(file))??new UiPreferences();}catch {}return new UiPreferences();
     }
-    void SavePreferences() {if(initializing||preferencesFile==null)return;try {Directory.CreateDirectory(Path.GetDirectoryName(preferencesFile));Bridge.Atomic(preferencesFile,new JavaScriptSerializer().Serialize(new UiPreferences {FontSize=12,ReadingFontSize=(int)fontSize.Value,RefreshSeconds=(int)refreshSeconds.Value,SettingsRevision=settingsRevision,Provider=Provider,GameLanguage=SelectedGameLanguage,QueueLimit=200,HiddenChannels=new int[0],GameRoot=rememberedRoot}));}catch(Exception ex) {Say("本机偏好未保存："+ex.Message);}}
+    static bool ValidHighlightColor(string value) {return value=="gold"||value=="cyan"||value=="pink"||value=="green";}
+    string SelectedHighlightColor() {return highlightColor.SelectedIndex==1?"cyan":highlightColor.SelectedIndex==2?"pink":highlightColor.SelectedIndex==3?"green":"gold";}
+    Dictionary<string,string> ReadPersonalGlossary() {
+        if(personalGlossaryFile==null||!File.Exists(personalGlossaryFile))return new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        try {
+            Bridge.Plain(Path.GetDirectoryName(personalGlossaryFile));if((File.GetAttributes(personalGlossaryFile)&FileAttributes.ReparsePoint)!=0||new FileInfo(personalGlossaryFile).Length>131072)throw new IOException("个人术语文件异常或超过 128 KB。");
+            var loaded=new JavaScriptSerializer().Deserialize<Dictionary<string,string>>(File.ReadAllText(personalGlossaryFile));GameGlossary.SetPersonalTerms(loaded);return GameGlossary.GetPersonalTerms();
+        } catch(Exception ex) {personalGlossaryLoadWarning="个人术语文件未能读取，原文件保留；请检查后再保存。";Say(ex.Message);return new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);}
+    }
+    void SaveLocalLanguageSettings() {
+        try {
+            Dictionary<string,string> terms=GameGlossary.ParsePersonalTerms(personalGlossaryEditor.Text);List<string> keywords=GameGlossary.ParseHighlightKeywords(highlightKeywordsEditor.Text);
+            string normalizedKeywords=String.Join(Environment.NewLine,keywords.ToArray());string color=SelectedHighlightColor();
+            string personalJson=new JavaScriptSerializer().Serialize(terms);
+            if(System.Text.Encoding.UTF8.GetByteCount(personalJson)>131072)throw new ArgumentException("个人术语文件不能超过 128 KB，请减少词条或缩短译文后再保存。");
+            if(personalGlossaryFile!=null) {Directory.CreateDirectory(Path.GetDirectoryName(personalGlossaryFile));Bridge.Atomic(personalGlossaryFile,personalJson);}
+            GameGlossary.SetPersonalTerms(terms);highlightKeywordsEditor.Text=normalizedKeywords;initialHighlightKeywords=normalizedKeywords;initialHighlightEnabled=highlightEnabled.Checked;initialHighlightColor=color;
+            long now=(long)(DateTime.UtcNow-new DateTime(1970,1,1)).TotalMilliseconds;highlightRevision=Math.Max(Math.Min(highlightRevision+1,MaximumChannelRevision-1),Math.Min(now,MaximumChannelRevision-1));SavePreferences();
+            localLanguageStatus.Text="已保存到本机：个人术语 "+terms.Count+" 条，重点词 "+keywords.Count+" 个；内置词库 "+GameGlossary.EntryCount+" 条。";localLanguageStatus.ForeColor=Color.FromArgb(38,131,103);
+            if(currentRoot!=null&&String.Equals(currentRoot,SelectedRoot,StringComparison.OrdinalIgnoreCase)) {
+                try {RecordRevision(PublishRows(currentRoot,rows,capture.Checked),false);localLanguageStatus.Text+=" 游戏设置已同步。";}
+                catch(Exception ex) {localLanguageStatus.Text+=" 游戏暂未同步，下次刷新会重试。";Say(ex.Message);}
+            }
+            Say("本机术语与重点词设置已保存。"+(personalGlossaryFile==null?"":" 个人词条不会进入插件或分发包。"));
+        } catch(Exception ex) {localLanguageStatus.Text="未保存："+ex.Message;localLanguageStatus.ForeColor=Color.FromArgb(166,64,54);}
+    }
+    void SavePreferences() {if(initializing||preferencesFile==null)return;try {Directory.CreateDirectory(Path.GetDirectoryName(preferencesFile));Bridge.Atomic(preferencesFile,new JavaScriptSerializer().Serialize(new UiPreferences {FontSize=12,ReadingFontSize=(int)fontSize.Value,RefreshSeconds=(int)refreshSeconds.Value,SettingsRevision=settingsRevision,ChannelRevision=channelRevision,HighlightRevision=highlightRevision,HighlightEnabled=initialHighlightEnabled,HighlightKeywords=initialHighlightKeywords,HighlightColor=initialHighlightColor,Provider=Provider,GameLanguage=SelectedGameLanguage,QueueLimit=200,GameRoot=rememberedRoot}));}catch(Exception ex) {Say("本机偏好未保存："+ex.Message);}}
     void Say(string text) {if(closing)return;if(status.TextLength>24000)status.Text=status.Text.Substring(status.TextLength-12000);status.AppendText(DateTime.Now.ToString("HH:mm:ss")+"  "+text+Environment.NewLine);}
     void SetBusy(bool value) {busy=value;choose.Enabled=scan.Enabled=candidates.Enabled=!value&&!discovering&&!capture.Checked;uninstall.Enabled=!value&&InstalledRoot!=null&&!capture.Checked;serviceTest.Enabled=!value&&!capture.Checked;UpdateDraftControls();key.Enabled=rememberKey.Enabled=providerChoice.Enabled=!value&&!capture.Checked;start.Enabled=capture.Checked||(!value&&!discovering);UpdateHome();}
     void AttachRoot(string selected) {
-        queuedCompose=activeCompose=null;composeStatus=null;composeStatusRoot=null;composePublishPending=false;
+        queuedCompose=activeCompose=null;composeStatus=null;composeStatusRoot=null;composePublishPending=false;ClearServiceStatus(false);
         string root=Bridge.Root(selected);bool legacy=Directory.Exists(Path.Combine(root,"data","Mods","Addons","ChatBridgeReturn"));Bridge.Install(root);migratedLegacy=legacy&&!Directory.Exists(Path.Combine(root,"data","Mods","Addons","ChatBridgeReturn"));var saved=Bridge.ReadRows(root);
-        tail.Attach(Path.Combine(root,"Personal","Logs","mods.txt"));string revision=PublishRows(root,saved,true);
-        rows.Clear();rows.AddRange(saved);foreach(Row previous in saved)buffer.OrderSequence=Math.Max(buffer.OrderSequence,previous.order);currentRoot=rememberedRoot=root;gameReady=false;buffer.ClearQueue();initializing=true;capture.Checked=true;initializing=false;RecordRevision(revision,true);SavePreferences();SetBusy(false);
+        AdvanceChannelRevision();tail.Attach(Path.Combine(root,"Personal","Logs","mods.txt"));string revision=PublishRows(root,saved,true);
+        rows.Clear();rows.AddRange(saved);foreach(Row previous in saved)buffer.OrderSequence=Math.Max(buffer.OrderSequence,previous.order);currentRoot=rememberedRoot=root;gameReady=false;buffer.ClearQueue();translationCache.Clear();initializing=true;capture.Checked=true;initializing=false;RecordRevision(revision,true);SavePreferences();SetBusy(false);
         Say(migratedLegacy?"旧版已迁移并保留译文，请重启游戏后启用 LB_Allods_ChatBridge。":"安装已就绪，等待游戏内启用 LB_Allods_ChatBridge。");
     }
     void SelectRoot() {if(busy||capture.Checked)return;using(var dialog=new FolderBrowserDialog()) {dialog.Description="选择巫师之怒的游戏文件夹，里面应有 bin 和 data。";dialog.ShowNewFolderButton=false;if(SelectedRoot!=null)dialog.SelectedPath=SelectedRoot;if(dialog.ShowDialog(this)!=DialogResult.OK)return;string selected=GameDiscovery.NormalizeCandidate(dialog.SelectedPath);if(selected==null) {lastFailure="所选文件夹中没有找到游戏，请选择含 bin 和 data 的安装位置。";UpdateHome();return;}SetCandidates(new[]{selected});}}
-    void OptionsChanged() {if(initializing||currentRoot==null)return;try {if(!capture.Checked)buffer.ClearQueue();RecordRevision(PublishRows(currentRoot,rows,capture.Checked),true);gameReady=false;lastFailure=null;Say(capture.Checked?"已开始，等待游戏自动更新。":"已暂停在线翻译；游戏内正文记录在下次刷新后停止。");SetBusy(busy);UpdateDiagnostics();}catch(Exception ex) {lastFailure=ex.Message;Say(ex.Message);UpdateHome();}}
-    void Remove() {string root=InstalledRoot;if(root==null)return;if(MessageBox.Show(this,"请先在游戏内停用 LB_Allods_ChatBridge。卸载后会保留可恢复副本；从旧版迁移的安装可恢复原目录。继续？","卸载插件",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;try {Bridge.Remove(root);initializing=true;capture.Checked=false;initializing=false;currentRoot=rememberedRoot=null;gameReady=false;buffer.ClearQueue();SavePreferences();SetBusy(false);Say("插件已卸载，文件已保留在恢复副本中。");MessageBox.Show(this,"已卸载，原文件保留在游戏插件目录下的恢复副本中。","卸载完成",MessageBoxButtons.OK,MessageBoxIcon.Information);}catch(Exception ex) {lastFailure=ex.Message;Say(ex.Message);UpdateHome();}}
+    void OptionsChanged() {if(initializing||currentRoot==null)return;try {if(!capture.Checked)buffer.ClearQueue();else ClearServiceStatus(false);RecordRevision(PublishRows(currentRoot,rows,capture.Checked),true);gameReady=false;lastFailure=serviceStatus==null?null:serviceStatus.Message;Say(capture.Checked?"已开始，等待游戏自动更新。":"已暂停在线翻译；游戏内正文记录在下次刷新后停止。");SetBusy(busy);UpdateDiagnostics();}catch(Exception ex) {lastFailure=ex.Message;Say(ex.Message);UpdateHome();}}
+    void Remove() {string root=InstalledRoot;if(root==null)return;if(MessageBox.Show(this,"请先在游戏内停用 LB_Allods_ChatBridge。卸载后会保留可恢复副本；从旧版迁移的安装可恢复原目录。继续？","卸载插件",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;try {Bridge.Remove(root);initializing=true;capture.Checked=false;initializing=false;currentRoot=rememberedRoot=null;gameReady=false;buffer.ClearQueue();translationCache.Clear();SavePreferences();SetBusy(false);Say("插件已卸载，文件已保留在恢复副本中。");MessageBox.Show(this,"已卸载，原文件保留在游戏插件目录下的恢复副本中。","卸载完成",MessageBoxButtons.OK,MessageBoxIcon.Information);}catch(Exception ex) {lastFailure=ex.Message;Say(ex.Message);UpdateHome();}}
     void CancelRequest() {if(activeRequest!=null)try {activeRequest.Cancel();}catch(ObjectDisposedException) {}}
     async Task TestService() {
         if(busy||capture.Checked)return;
@@ -328,24 +425,29 @@ public sealed class App : Form {
         SetBusy(true);
         using(var request=new System.Threading.CancellationTokenSource()) {
             activeRequest=request;
-            try {var watch=System.Diagnostics.Stopwatch.StartNew();string translated=await TranslationServices.Translate("Hello, traveler. Your adventure begins here.",Provider,key.Text.Trim(),request.Token);watch.Stop();if(closing)return;lastFailure=null;Say("所选翻译服务示例测试成功，用时 "+watch.Elapsed.TotalSeconds.ToString("0.0")+" 秒。");MessageBox.Show(this,TranslationServices.DisplayName(Provider)+"：本次示例用时 "+watch.Elapsed.TotalSeconds.ToString("0.0")+" 秒"+Environment.NewLine+translated+Environment.NewLine+"单次结果仅供参考，实际聊天可能需要排队。","翻译测试",MessageBoxButtons.OK,MessageBoxIcon.Information);}
+            try {var watch=System.Diagnostics.Stopwatch.StartNew();string translated=await TranslationServices.Translate("Hello, traveler. Your adventure begins here.",Provider,key.Text.Trim(),request.Token);watch.Stop();if(closing)return;lastFailure=null;ClearServiceStatus(true);Say("所选翻译服务示例测试成功，用时 "+watch.Elapsed.TotalSeconds.ToString("0.0")+" 秒。");MessageBox.Show(this,TranslationServices.DisplayName(Provider)+"：本次示例用时 "+watch.Elapsed.TotalSeconds.ToString("0.0")+" 秒"+Environment.NewLine+translated+Environment.NewLine+"单次结果仅供参考，实际聊天可能需要排队。","翻译测试",MessageBoxButtons.OK,MessageBoxIcon.Information);}
             catch(OperationCanceledException) {}
-            catch(Exception ex) {if(!closing) {lastFailure=ex.Message;Say(ex.Message);tabs.SelectedIndex=0;}}
+            catch(Exception ex) {if(!closing) {ReportServiceFailure(ex,Provider,false);tabs.SelectedIndex=0;}}
             finally {if(Object.ReferenceEquals(activeRequest,request))activeRequest=null;if(!closing) {SyncProviderCooldown();SetBusy(false);}}
         }
     }
     async Task Process(Row row) {
-        if(row==null||closing)return;SetBusy(true);string root=currentRoot;int epoch=captureEpoch;string exact;if(!GameGlossary.TryTranslateExact(row.original,out exact))next=DateTime.UtcNow.AddSeconds(TranslationServices.MinimumIntervalSeconds(Provider));
+        if(row==null||closing)return;if(row.automatic&&!buffer.AcceptsChannel(row.channel)) {buffer.MarkChannelFiltered();return;}SetBusy(true);string root=currentRoot,provider=Provider;int epoch=captureEpoch;activeAutomaticRow=row.automatic?row:null;if(row.automatic)PublishQueueStatusIfDue(true);string exact,cached=null;bool glossary=GameGlossary.TryTranslateExact(row.original,out exact),cacheHit=!glossary&&TryCachedTranslation(row.original,out cached);
+        if(!cacheHit)cached=null;bool remote=!glossary&&!cacheHit&&!TranslationLanguage.ShouldSkipChinese(row.original);
+        if(remote)next=DateTime.UtcNow.AddSeconds(TranslationServices.MinimumIntervalSeconds(provider));
         using(var request=new System.Threading.CancellationTokenSource()) {
             activeRequest=request;
-            try {Say("正在翻译外文…");row.chinese=await TranslationServices.Translate(row.original,Provider,key.Text.Trim(),request.Token);if(closing||root!=currentRoot)return;
-                if(row.automatic&&!CanPublishAutomatic(epoch,row.channel)) {buffer.Paused++;return;}
+            try {Say(cacheHit?"正在复用近期译文…":"正在翻译外文…");row.chinese=cacheHit?cached:await TranslationServices.Translate(row.original,provider,key.Text.Trim(),request.Token);request.Token.ThrowIfCancellationRequested();if(closing||root!=currentRoot)return;
+                if(row.automatic&&!buffer.AcceptsChannel(row.channel)) {buffer.MarkChannelFiltered();return;}
+                if(row.automatic&&(!capture.Checked||epoch!=captureEpoch)) {buffer.Paused++;return;}
+                if(remote)translationCache.Store(provider,row.original,row.chinese);
                 if(row.order<=0)row.order=++buffer.OrderSequence;
                 var candidateRows=new List<Row>(rows);candidateRows.Add(row);candidateRows.Sort(delegate(Row a,Row b) {return a.order.CompareTo(b.order);});if(candidateRows.Count>Bridge.MaximumHistoryRows)candidateRows.RemoveAt(0);
-                string revision=PublishRows(root,candidateRows,capture.Checked);rows.Clear();rows.AddRange(candidateRows);RecordRevision(revision,false);buffer.Translated++;lastFailure=null;Say("译文已送到游戏，等待自动更新。");
-            }catch(OperationCanceledException) {}
+                ServiceStatus previousStatus=serviceStatus;string previousStatusRoot=serviceStatusRoot;if(remote)ClearServiceStatus(false);
+                string revision;try {revision=PublishRows(root,candidateRows,capture.Checked);}catch {serviceStatus=previousStatus;serviceStatusRoot=previousStatusRoot;throw;}rows.Clear();rows.AddRange(candidateRows);RecordRevision(revision,false);buffer.Translated++;if(cacheHit)cacheHits++;lastFailure=serviceStatus==null?null:serviceStatus.Message;Say("译文已送到游戏，等待自动更新。");
+            }catch(OperationCanceledException) {if(row.automatic&&capture.Checked&&epoch==captureEpoch&&!buffer.AcceptsChannel(row.channel))buffer.MarkChannelFiltered();}
             catch(Exception ex) {ProcessFailure(row,epoch,root,ex);}
-            finally {if(Object.ReferenceEquals(activeRequest,request))activeRequest=null;if(!closing) {SyncProviderCooldown();SetBusy(false);UpdateDiagnostics();}}
+            finally {if(Object.ReferenceEquals(activeRequest,request))activeRequest=null;if(Object.ReferenceEquals(activeAutomaticRow,row))activeAutomaticRow=null;if(!closing) {PublishQueueStatusIfDue();SyncProviderCooldown();SetBusy(false);UpdateDiagnostics();}}
         }
     }
     async Task DraftToGame(bool fillGame=true,ComposeRequest origin=null) {
@@ -355,42 +457,61 @@ public sealed class App : Form {
         if(fillGame&&(currentRoot==null||InstalledRoot==null||!capture.Checked||!String.Equals(currentRoot,SelectedRoot,StringComparison.OrdinalIgnoreCase))) {draftState.Text="请先安装并开始翻译，或选择仅翻译预览。";return;}
         if(fillGame&&!gameReady) {draftState.Text="正在等待游戏连接，请确认插件和用户插件日志已开启。";return;}
         if(TranslationServices.RequiresKey(Provider)&&!DeepSeekSettings.ValidKey(key.Text.Trim())) {draftState.Text="请先填写 DeepSeek 密钥，或切换免费服务。";ShowServiceSettings();return;}
-        string root=currentRoot;int epoch=captureEpoch;drafting=true;draftPreview.Clear();SetBusy(true);
+        string root=currentRoot,translationProvider=Provider;int epoch=captureEpoch;bool translatedReady=false;drafting=true;draftPreview.Clear();SetBusy(true);
         using(var request=new System.Threading.CancellationTokenSource()) {
             activeRequest=request;request.CancelAfter(120000);
             try {
                 draftState.Text="正在翻译为"+GameLanguageName(language)+"…";if(origin!=null)SetComposeState(origin,"processing",draftState.Text);
-                string translated=await TranslationServices.TranslateToGame(input,Provider,key.Text.Trim(),language,request.Token);request.Token.ThrowIfCancellationRequested();
+                string translated=await TranslationServices.TranslateToGame(input,translationProvider,key.Text.Trim(),language,request.Token);request.Token.ThrowIfCancellationRequested();
                 if(closing||root!=currentRoot||epoch!=captureEpoch||(fillGame&&!capture.Checked))return;
-                previewLanguage=language;draftPreview.Text=TranslationServices.ValidateGameDraft(translated,language);
+                previewLanguage=language;draftPreview.Text=TranslationServices.ValidateGameDraft(translated,language);translatedReady=true;
+                if(Regex.IsMatch(input,@"[\p{L}]"))ClearServiceStatus(true);
                 if(fillGame) {if(origin!=null)SetComposeState(origin,"ready","译文就绪：请打开原生聊天栏，随后自动填入。",false);QueueDraft(translated,language,origin==null?null:origin.Id);}
                 else draftState.Text="译文已就绪，可复制，或连接游戏后填入。";
             }
             catch(OperationCanceledException) {if(!closing) {draftState.Text=origin==null&&queuedCompose!=null?"游戏内中文发言已排队，等待翻译服务…":"已取消或翻译超时，请重试。";if(origin!=null&&composeStatus!=null&&composeStatus.State!="cancelled")SetComposeState(origin,"failed",draftState.Text);}}
-            catch(Exception ex) {if(!closing) {draftState.Text=ex.Message;Say(ex.Message);if(origin!=null)SetComposeState(origin,"failed","翻译或填入失败，请在助手查看详情、复制译文或重试。");var providerError=ex as DeepSeekException;if(providerError!=null&&providerError.Status==429)next=DateTime.UtcNow.AddSeconds(Math.Max(30,TranslationServices.MinimumIntervalSeconds(Provider)));}}
+            catch(Exception ex) {if(!closing)ReportDraftFailure(origin,ex,translationProvider,translatedReady);}
             finally {drafting=false;if(Object.ReferenceEquals(activeRequest,request))activeRequest=null;if(origin!=null&&Object.ReferenceEquals(activeCompose,origin))activeCompose=null;if(!closing) {SyncProviderCooldown();SetBusy(false);UpdateDiagnostics();}}
         }
+    }
+    void ReportDraftFailure(ComposeRequest origin,Exception error,string provider,bool translatedReady) {
+        string message=TranslationServices.ComposeFailureMessage(error,provider,translatedReady);
+        if(!translatedReady)ReportServiceFailure(error,provider,true);
+        draftState.Text=message;lastFailure=message;if(translatedReady)Say(message);
+        if(origin!=null)SetComposeState(origin,"failed",message);
+        var providerError=error as DeepSeekException;
+        if(providerError!=null&&providerError.Status==429)next=DateTime.UtcNow.AddSeconds(Math.Max(30,TranslationServices.MinimumIntervalSeconds(provider)));
+    }
+    bool TryCachedTranslation(string input,out string result) {
+        result=null;if(TranslationServices.RequiresKey(Provider)&&!DeepSeekSettings.ValidKey(key.Text.Trim()))return false;
+        return translationCache.TryGet(Provider,input,out result);
     }
     void SyncProviderCooldown() {DateTime allowed=TranslationServices.NextAvailableAt(Provider);if(allowed>next)next=allowed;}
     bool CanPublishAutomatic(int epoch,int channel) {return capture.Checked&&epoch==captureEpoch&&buffer.AcceptsChannel(channel);}
     void ProcessFailure(Row row,int epoch,string root,Exception ex) {
-        if(closing||root!=currentRoot)return;if(row.automatic&&!CanPublishAutomatic(epoch,row.channel)) {buffer.Paused++;return;}
-        var provider=ex as DeepSeekException;if(provider!=null&&(provider.Status==401||provider.Status==402)) {capture.Checked=false;lastFailure=ex.Message;Say(ex.Message);return;}
+        if(closing||root!=currentRoot)return;if(row.automatic&&!buffer.AcceptsChannel(row.channel)) {buffer.MarkChannelFiltered();return;}if(row.automatic&&(!capture.Checked||epoch!=captureEpoch)) {buffer.Paused++;return;}
+        var provider=ex as DeepSeekException;bool blocked=PausesService(ex,Provider);
+        ReportServiceFailure(ex,Provider,true);if(blocked)return;
         if(provider!=null&&provider.Status==429)next=DateTime.UtcNow.AddSeconds(Math.Max(30,TranslationServices.MinimumIntervalSeconds(Provider)));
-        lastFailure=ex.Message;Say(ex.Message);if(row.automatic)buffer.Retry(row);
+        if(row.automatic)buffer.Retry(row);
     }
     void RecordRevision(string revision,bool reset) {if(reset) {activeRevisions.Clear();revisionOrder.Clear();confirmedRevision=null;}publishedRevision=revision;if(activeRevisions.Add(revision))revisionOrder.Enqueue(revision);if(revisionOrder.Count>128)activeRevisions.Remove(revisionOrder.Dequeue());}
     bool IsActiveRevision(string revision) {return activeRevisions.Contains(revision)||String.Equals(confirmedRevision,revision,StringComparison.Ordinal);}
     bool CaptureBelongsToCurrentRun(CaptureEvent item) {if(item.Id==null)return false;var session=Regex.Match(item.Id,@"^([a-zA-Z0-9]+)-\d+:\d+$");return session.Success&&IsActiveRevision(session.Groups[1].Value);}
     async Task Tick() {
         if(currentRoot==null||reading||closing)return;reading=true;
-        try {foreach(string line in tail.Read()) {ObserveDraftReceipt(line);ObserveCompose(line);CaptureEvent item;if(CaptureProtocol.TryRead(line,out item)) {if(CaptureBelongsToCurrentRun(item))buffer.Observe(item,capture.Checked);continue;}
+        try {foreach(string line in tail.Read()) {
+            ObserveDraftReceipt(line);ObserveCompose(line);
+            CaptureEvent item;if(CaptureProtocol.TryRead(line,out item)) {
+                if(CaptureBelongsToCurrentRun(item)) {bool newChannel=!buffer.Channels.ContainsKey(item.Channel);buffer.Observe(item,capture.Checked);if(newChannel&&buffer.Channels.ContainsKey(item.Channel))PublishChannelState(true);}
+                continue;
+            }
             var ready=Regex.Match(line,@"CBRETURN\|CAPTURE_READY\|([a-zA-Z0-9]+)-\d+");if(capture.Checked&&ready.Success&&IsActiveRevision(ready.Groups[1].Value)) {confirmedRevision=ready.Groups[1].Value;gameReady=true;lastGameSeenUtc=DateTime.UtcNow;}
             var heartbeat=Regex.Match(line,@"CBRETURN\|HEARTBEAT\|([a-zA-Z0-9]+)\|([01])");if(capture.Checked&&heartbeat.Success&&IsActiveRevision(heartbeat.Groups[1].Value)&&heartbeat.Groups[2].Value=="1") {confirmedRevision=heartbeat.Groups[1].Value;gameReady=true;lastGameSeenUtc=DateTime.UtcNow;}
             if(line.Contains("CBRETURN|CAPTURE_ERROR")||line.Contains("CBRETURN|REFRESH_FAILED"))if((DateTime.UtcNow-lastWarning).TotalSeconds>10) {Say("游戏插件暂未完成采集或刷新，请查看游戏内状态。");lastWarning=DateTime.UtcNow;}
         }if(gameReady&&(DateTime.UtcNow-lastGameSeenUtc).TotalSeconds>35)gameReady=false;UpdateDiagnostics();}
         catch(IOException ex) {if((DateTime.UtcNow-lastWarning).TotalSeconds>10) {lastFailure="暂未读到游戏日志，请检查用户插件日志是否开启。";Say(lastFailure+ex.Message);lastWarning=DateTime.UtcNow;UpdateHome();}}finally {reading=false;}
-        ExpireDraft();RetryDraftCleanup();if(composePublishPending)PublishCompose();
+        ExpireDraft();RetryDraftCleanup();if(channelStatePublishPending)PublishChannelState();if(composePublishPending)PublishCompose();if(servicePublishPending)PublishService();
         if(queuedCompose!=null) {
             ComposeRequest compose=queuedCompose;
             if(!capture.Checked||compose.Root!=currentRoot||compose.Epoch!=captureEpoch) {CancelCompose("游戏连接已切换，请重新点击翻译。");PublishCompose();}
@@ -400,7 +521,35 @@ public sealed class App : Form {
                 if(Object.ReferenceEquals(activeCompose,compose)) {activeCompose=null;SetComposeState(compose,"failed",draftState.Text);UpdateDraftControls();}
             }
         }
-        if(!busy&&queuedCompose==null&&activeCompose==null&&capture.Checked&&buffer.Count>0) {Row queued=DateTime.UtcNow>=next?buffer.Take():buffer.TakeMatching(delegate(Row candidate) {string exact;return GameGlossary.TryTranslateExact(candidate.original,out exact);});if(queued!=null)await Process(queued);}
+        if(!busy&&queuedCompose==null&&activeCompose==null&&capture.Checked&&buffer.Count>0) {Row queued=DateTime.UtcNow>=next?buffer.Take():buffer.TakeMatching(delegate(Row candidate) {string exact;return GameGlossary.TryTranslateExact(candidate.original,out exact)||TryCachedTranslation(candidate.original,out exact);});if(queued!=null)await Process(queued);}
+        PublishQueueStatusIfDue();
+    }
+    DiagnosticsSnapshot DiagnosticSnapshot() {
+        DateTime now=DateTime.UtcNow;
+        return new DiagnosticsSnapshot {Provider=Provider,GameSelected=SelectedRoot!=null,Attached=currentRoot!=null,
+            CaptureEnabled=capture.Checked,Connected=gameReady,Busy=busy,
+            UptimeSeconds=RuntimeDiagnostics.Seconds(uptime.Elapsed),
+            HeartbeatAgeSeconds=lastGameSeenUtc==DateTime.MinValue?-1:RuntimeDiagnostics.Seconds(now-lastGameSeenUtc),
+            RetryAfterSeconds=RuntimeDiagnostics.Seconds(next-now),RefreshSeconds=(int)refreshSeconds.Value,
+            QueueDepth=buffer.Count,QueueLimit=buffer.Capacity,Received=buffer.Received,Translated=buffer.Translated,
+            Retries=buffer.Retries,Failed=buffer.Failed,Dropped=buffer.Dropped,ChineseSkipped=buffer.ChineseSkipped,
+            CacheEntries=translationCache.Count,CacheHits=cacheHits,
+            ServiceState=serviceStatus==null?null:serviceStatus.State,ComposeState=composeStatus==null?null:composeStatus.State};
+    }
+    string ChooseDiagnosticsPath() {
+        using(var dialog=new SaveFileDialog {Title="导出脱敏诊断",Filter="诊断 JSON (*.json)|*.json",DefaultExt="json",
+            AddExtension=true,OverwritePrompt=true,RestoreDirectory=true,
+            FileName="LB_Allods_ChatBridge-diagnostics-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".json"})
+            return dialog.ShowDialog(this)==DialogResult.OK?dialog.FileName:null;
+    }
+    void ExportDiagnostics() {
+        if(closing)return;
+        try {
+            string path=diagnosticsSavePath();if(String.IsNullOrEmpty(path))return;
+            RuntimeDiagnostics.WriteReport(path,DiagnosticSnapshot());
+            diagnosticSummary.Text="已导出脱敏诊断，仅含状态与计数；请检查后再分享。";
+        }catch(Exception) {diagnosticSummary.Text="导出失败，请选择可写的 JSON 位置；原文件未被替换。";}
+        ReflowReading();
     }
     void UpdateDiagnostics() {UpdateHome();UpdateDraftControls();}
     void BackgroundFixture(string draftFile) {
@@ -417,7 +566,72 @@ public sealed class App : Form {
             lifetime.Restore();if(!Visible||!ShowInTaskbar||WindowState==FormWindowState.Minimized||lifetime.IsBackground||request.IsCancellationRequested)throw new InvalidOperationException("Background restoration failed.");
         }finally {if(Object.ReferenceEquals(activeRequest,request))activeRequest=null;request.Dispose();if(!timerWasEnabled)timer.Stop();lifetime.ClosePrompt=null;lifetime.Restore();}
     }
+    void ServiceFailureFixture(string root,string file) {
+        const string privateError="PRIVATE_SERVICE_ERROR https://private.invalid/?key=sk-private-fixture PRIVATE_CHAT_FIXTURE";
+        string previousProvider=Provider,previousKey=key.Text;
+        foreach(int code in new[]{401,402}) {
+            capture.Checked=false;SelectProvider(TranslationServices.DeepSeekProvider);capture.Checked=true;
+            int epoch=captureEpoch;var error=new DeepSeekException(code,privateError);
+            ProcessFailure(new Row {automatic=true,channel=-2},epoch,root,error);SetBusy(false);
+            string expected=TranslationServices.ComposeFailureMessage(error,TranslationServices.DeepSeekProvider),payload=File.ReadAllText(file);
+            if(capture.Checked||!key.Enabled||lastFailure!=expected||serviceStatus==null||serviceStatus.State!="error"||!payload.Contains("capture=false")||!payload.Contains("serviceState=\"error\"")||!payload.Contains("serviceMessageGbk=\""+Bridge.Hex(expected)+"\""))throw new Exception("Credential/balance failure was lost while pausing capture");
+            PublishReading();ProcessFailure(new Row {automatic=true,channel=-2},epoch,root,new Exception("STALE_SERVICE_FAILURE"));
+            if(lastFailure!=expected||!File.ReadAllText(file).Contains(Bridge.Hex(expected)))throw new Exception("Paused/stale request replaced persistent service cause");
+            if(payload.Contains(privateError)||payload.Contains(Bridge.Hex(privateError))||status.Text.Contains("PRIVATE_SERVICE_ERROR"))throw new Exception("Private service exception leaked");
+            key.Text=previousKey+"x";
+            if(serviceStatus!=null||File.ReadAllText(file).Contains("serviceState="))throw new Exception("Changing key did not clear stale service error");
+            key.Text=previousKey;
+        }
+        SelectProvider(TranslationServices.MyMemoryProvider);capture.Checked=true;
+        ProcessFailure(new Row {automatic=true,channel=-2},captureEpoch,root,new DeepSeekException(429,privateError,TranslationFailureKind.QuotaExhausted));
+        if(capture.Checked||serviceStatus==null||!serviceStatus.Message.Contains("今日免费额度已用完")||!File.ReadAllText(file).Contains("serviceState=\"error\""))throw new Exception("Confirmed daily quota did not pause with a visible cause");
+        SelectProvider(TranslationServices.GoogleProvider);
+        if(serviceStatus!=null||File.ReadAllText(file).Contains("serviceState="))throw new Exception("Switching provider retained old quota failure");
+        capture.Checked=true;ProcessFailure(new Row {automatic=true,channel=-2},captureEpoch,root,new DeepSeekException(429,privateError,TranslationFailureKind.QuotaOrRateLimited));
+        if(!capture.Checked||serviceStatus==null||serviceStatus.State!="warning"||serviceStatus.Message.Contains("今日")||(next-DateTime.UtcNow).TotalSeconds<25)throw new Exception("Temporary limit was treated as a daily quota or not backed off");
+        buffer.ClearQueue();Process(new Row {original="DPS",channel=-2,automatic=true}).GetAwaiter().GetResult();
+        if(serviceStatus==null||lastFailure!=serviceStatus.Message||!File.ReadAllText(file).Contains("serviceState="))throw new Exception("Local glossary result falsely cleared remote service failure");
+        capture.Checked=false;SelectProvider(TranslationServices.DeepSeekProvider);capture.Checked=true;
+        string saved=file+".service-fixture";File.Move(file,saved);Directory.CreateDirectory(file);
+        try {ProcessFailure(new Row {automatic=true,channel=-2},captureEpoch,root,new DeepSeekException(402,privateError));if(!servicePublishPending||serviceStatus==null)throw new Exception("Failed service publication was forgotten");}
+        finally {Directory.Delete(file);File.Move(saved,file);}
+        PublishService();if(servicePublishPending||!File.ReadAllText(file).Contains("serviceMessageGbk=\""+Bridge.Hex(serviceStatus.Message)+"\""))throw new Exception("Service publication retry lost paused error");
+        string valid=File.ReadAllText(file);
+        foreach(var invalid in new[]{new ServiceStatus {State="bad\"",Message="状态"},new ServiceStatus {State="error",Message=new string('中',251)},new ServiceStatus {State="warning",Message="第一行\n第二行"}}) {
+            bool rejected=false;try {Bridge.Publish(root,rows,false,true,3,22,0,null,null,invalid);}catch(IOException) {rejected=true;}
+            if(!rejected||File.ReadAllText(file)!=valid)throw new Exception("Invalid service state replaced valid game data");
+        }
+        capture.Checked=true;
+        if(serviceStatus!=null||File.ReadAllText(file).Contains("serviceState="))throw new Exception("Resume did not clear stale service failure");
+        capture.Checked=false;SelectProvider(previousProvider);key.Text=previousKey;next=DateTime.MinValue;buffer.ClearQueue();SetBusy(false);
+        Console.WriteLine("PASS: game service 401/402/daily quota cause survives pause/publication retries, transient backoff, key/provider/resume clear, bounded safe protocol and private error redaction; no network");
+    }
+    void ComposeFailureFixture(string root,string draftFile) {
+        const string privateError="PRIVATE_ERROR_SENTINEL https://private.invalid/?key=sk-private-fixture PRIVATE_CHAT_FIXTURE";
+        foreach(string provider in TranslationServices.ProviderIds) {
+            capture.Checked=true;gameReady=true;
+            var request=new ComposeRequest {Id=Guid.NewGuid().ToString("N"),Language="en",Root=root,Input="123456"};
+            var error=new DeepSeekException(429,privateError,provider==TranslationServices.MyMemoryProvider?TranslationFailureKind.QuotaExhausted:TranslationFailureKind.Unknown);
+            ReportDraftFailure(request,error,provider,false);string expected=TranslationServices.ComposeFailureMessage(error,provider);
+            string payload=File.ReadAllText(draftFile);
+            if(composeStatus.State!="failed"||composeStatus.Message!=expected||draftState.Text!=expected||lastFailure!=expected||!payload.Contains("composeMessageGbk=\""+Bridge.Hex(expected)+"\"")||!payload.Contains("composeRequestId=\""+request.Id+"\""))throw new Exception("Controlled compose failure did not reach the existing game protocol");
+            if(payload.Contains("PRIVATE_ERROR")||payload.Contains(Bridge.Hex(privateError))||status.Text.Contains("PRIVATE_ERROR")||draftState.Text.Contains("PRIVATE_ERROR")||pendingDraft!=null)throw new Exception("Compose exception details leaked or failure created a draft");
+        }
+        // Exercise the real async catch with a local neutral draft: no provider
+        // request is needed, but publishing Initial.lua genuinely fails on disk.
+        int previousProvider=providerChoice.SelectedIndex;providerChoice.SelectedIndex=0;capture.Checked=true;gameReady=true;
+        var fillRequest=new ComposeRequest {Id=Guid.NewGuid().ToString("N"),Language="en",Root=root,Epoch=captureEpoch,Input="765432"};
+        string original=draftFile+".failure-fixture";File.Move(draftFile,original);Directory.CreateDirectory(draftFile);
+        try {
+            DraftToGame(true,fillRequest).GetAwaiter().GetResult();
+            if(pendingDraft!=null||composeStatus.State!="failed"||!composeStatus.Message.Contains("译文已就绪")||!composeStatus.Message.Contains("未能填入")||CopyableDraft()!="765432"||!composePublishPending)throw new Exception("Actual publish failure lost the translated preview or reported translation failure");
+        }finally {Directory.Delete(draftFile);File.Move(original,draftFile);providerChoice.SelectedIndex=previousProvider;}
+        PublishCompose();string restored=File.ReadAllText(draftFile);
+        if(composePublishPending||!restored.Contains("composeState=\"failed\"")||!restored.Contains("composeMessageGbk=\""+Bridge.Hex(composeStatus.Message)+"\"")||restored.Contains("draftGbk"))throw new Exception("Recovered publish failed to deliver fill-stage error safely");
+        next=DateTime.MinValue;Console.WriteLine("PASS: game compose failure reason publication, private error redaction and real failed draft publication preserves copyable translation; no network");
+    }
     void ComposeFixture(string log,string root,string draftFile,string directory,string stem) {
+        ComposeFailureFixture(root,draftFile);
         string id=Guid.NewGuid().ToString("N"),revision=publishedRevision;
         string wire="CBRETURN|COMPOSE|"+id+"|en|"+revision+"|"+Bridge.HexDraft("123456");
         SetBusy(true);File.AppendAllText(log,wire+"\n");Tick().GetAwaiter().GetResult();
@@ -490,6 +704,103 @@ public sealed class App : Form {
         next=DateTime.MinValue;
         Console.WriteLine("PASS: game-origin CP936 compose through logs, busy/cooldown queue, standalone pending/in-flight takeover, cleanup-failure retry, native-chat waiting without completion, stale-receipt rejection, target-aware draft/copy cache, source echo, exact receipt, dedupe, bad encoding reply, stale revision, game cancel, timeout and pause; no provider/game/clipboard operations");
     }
+    void DiagnosticsFixture(string directory) {
+        const string privateText="PRIVATE_APP_DIAGNOSTICS_SENTINEL";
+        string previousKey=key.Text,previousLog=status.Text,previousInput=draftInput.Text,previousPreview=draftPreview.Text;
+        ServiceStatus previousService=serviceStatus;string previousServiceRoot=serviceStatusRoot;
+        Func<string> previousChooser=diagnosticsSavePath;int previousTab=tabs.SelectedIndex;bool previousVisible=runtimeDetails.Visible;
+        int queued=buffer.Count;long translated=buffer.Translated;bool capturing=capture.Checked;
+        try {
+            tabs.SelectedIndex=2;runtimeDetails.Visible=true;detailsToggle.Text="收起故障排查";
+            key.Text=privateText;status.AppendText(privateText);draftInput.Text=privateText;draftPreview.Text=privateText;
+            translationCache.Store(Provider,privateText,privateText);serviceStatus=new ServiceStatus {State="warning",Message=privateText};
+            string file=Path.Combine(directory,"diagnostics.json");diagnosticsSavePath=delegate {return file;};
+            SetBusy(true);diagnosticExport.PerformClick();SetBusy(false);
+            string json=File.ReadAllText(file);var values=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(json);
+            if(json.Contains(privateText)||System.Linq.Enumerable.Any(values.Values,delegate(object value) {string text=value as string;return text!=null&&(text.Contains(privateText)||text.Contains(currentRoot));})||values.Count!=24||(int)values["queue_depth"]!=queued||!(bool)values["busy"]||!diagnosticSummary.Text.Contains("已导出"))throw new InvalidOperationException("Actual App diagnostics leaked private fields or failed busy export.");
+            diagnosticsSavePath=delegate {return null;};diagnosticExport.PerformClick();
+            if(File.ReadAllText(file)!=json||Directory.GetFiles(directory,"diagnostics.json.*.previous").Length!=0)throw new InvalidOperationException("Cancelled diagnostic chooser wrote a file.");
+            diagnosticsSavePath=delegate {return Path.Combine(directory,"blocked.txt");};diagnosticExport.PerformClick();
+            if(!diagnosticSummary.Text.Contains("导出失败")||File.Exists(Path.Combine(directory,"blocked.txt")))throw new InvalidOperationException("Failed diagnostic export reported success.");
+            if(buffer.Count!=queued||buffer.Translated!=translated||capture.Checked!=capturing)throw new InvalidOperationException("Diagnostic export changed translation state.");
+            // Review a representative screenshot, not a private-sentinel test log.
+            status.Text=previousLog;draftInput.Text=previousInput;draftPreview.Text=previousPreview;
+            diagnosticSummary.Text="脱敏诊断导出已通过离线检查。";CaptureImage(Path.Combine(directory,"companion-diagnostics.png"),true);
+            Console.WriteLine("PASS: real App export button while busy, fixed privacy allowlist with private key/log/preview/cache sentinels, cancel/error and unchanged capture/queue; no clipboard or remote service");
+        }finally {
+            key.Text=previousKey;status.Text=previousLog;draftInput.Text=previousInput;draftPreview.Text=previousPreview;
+            serviceStatus=previousService;serviceStatusRoot=previousServiceRoot;diagnosticsSavePath=previousChooser;
+            runtimeDetails.Visible=previousVisible;detailsToggle.Text=previousVisible?"收起故障排查":"展开故障排查";tabs.SelectedIndex=previousTab;SetBusy(false);
+        }
+    }
+    void CacheFixture() {
+        const string input="Please wait at the gate.",translated="请在大门等候。";string value;
+        DateTime previousNext=next;long translatedBefore=buffer.Translated,hitsBefore=cacheHits;
+        translationCache.Store(Provider,input,translated);
+        ReportServiceFailure(new DeepSeekException(429,"SYNTHETIC CACHE FAILURE"),Provider,false);
+        ServiceStatus warning=serviceStatus;next=DateTime.UtcNow.AddSeconds(46);DateTime cooldown=next;
+        buffer.Observe(new CaptureEvent {Id="cache-remote",Channel=2,Row=new Row {original="Uncached quest instruction"}},true);
+        buffer.Observe(new CaptureEvent {Id="cache-first",Channel=2,Row=new Row {who="First player",original=input}},true);
+        buffer.Observe(new CaptureEvent {Id="cache-second",Channel=77,Row=new Row {who="Second player",original=input}},true);
+        Tick().GetAwaiter().GetResult();Tick().GetAwaiter().GetResult();
+        if(buffer.Count!=1||buffer.Translated!=translatedBefore+2||cacheHits!=hitsBefore+2||next!=cooldown||!Object.ReferenceEquals(serviceStatus,warning)||lastFailure!=warning.Message)throw new InvalidOperationException("Cached chat failed priority/cooldown/failure-state isolation.");
+        var first=rows[rows.Count-2];var second=rows[rows.Count-1];
+        if(first.original!=input||second.original!=input||first.chinese!=translated||second.chinese!=translated||first.who!="First player"||second.who!="Second player"||first.channel!=2||second.channel!=77||first.order>=second.order||first.id==second.id)throw new InvalidOperationException("Cached chat merged distinct messages or lost attribution/order.");
+        buffer.ClearQueue();ClearServiceStatus(true);lastFailure=null;next=previousNext;
+        string previousKey=key.Text;key.Text=previousKey+"x";
+        if(translationCache.Count!=0)throw new InvalidOperationException("Credential change retained cached chat.");key.Text=previousKey;
+        translationCache.Store(Provider,input,translated);
+        string root=currentRoot;AttachRoot(root);
+        if(translationCache.Count!=0||TryCachedTranslation(input,out value))throw new InvalidOperationException("New game attachment retained cached chat.");
+        gameReady=true;lastGameSeenUtc=DateTime.UtcNow;
+        Console.WriteLine("PASS: cached chat bypasses cooldown without clearing remote warnings, separate sender/channel/id/order, credential/attachment/exit clear; synthetic text only");
+    }
+    void AllChannelFixture(string log,string root) {
+        if(buffer.Count!=0||!capture.Checked||currentRoot!=root)throw new InvalidOperationException("All-channel fixture requires a connected idle capture.");
+        long readingRevision=settingsRevision,filteredBefore=buffer.Filtered,translatedBefore=buffer.Translated;int historyCount=rows.Count;
+        var legacy=new JavaScriptSerializer().Deserialize<UiPreferences>("{\"HiddenChannels\":[3021,-7654321],\"GameLanguage\":\"en\",\"ReadingFontSize\":26}");
+        if(legacy.GameLanguage!="en"||legacy.ReadingFontSize!=26||new JavaScriptSerializer().Serialize(legacy).Contains("HiddenChannels"))throw new InvalidOperationException("Legacy hidden channels were not ignored while preserving other preferences.");
+        string initialFile=Path.Combine(Bridge.Addon(root),"Initial.lua");
+        if(!Regex.IsMatch(File.ReadAllText(initialFile),@"hiddenChannels=\{\}"))throw new InvalidOperationException("Game publication must clear legacy hidden channels.");
+        File.AppendAllText(log,"CBRETURN|CHAT2|"+publishedRevision+"-1|1|3021||445053\n");Tick().GetAwaiter().GetResult();
+        if(!buffer.Channels.ContainsKey(3021)||buffer.Count!=0||buffer.Translated!=translatedBefore+1||rows.Count!=historyCount+1||rows[rows.Count-1].channel!=3021)throw new InvalidOperationException("A newly observed player channel did not translate immediately.");
+        DateTime previousNext=next;next=DateTime.UtcNow.AddMinutes(1);
+        buffer.Observe(new CaptureEvent{Id="all-channel-positive",Channel=3021,Row=new Row{original="queued channel fixture"}},true);
+        buffer.Observe(new CaptureEvent{Id="all-channel-negative",Channel=-7654321,Row=new Row{original="unknown channel fixture"}},true);
+        var active=new Row{channel=3021,original="active request fixture",automatic=true};
+        using(var request=new System.Threading.CancellationTokenSource()) {
+            activeAutomaticRow=active;activeRequest=request;busy=true;
+            File.AppendAllText(log,"CBRETURN|FILTER2|stale_revision|3021|1\nCBRETURN|FILTER2|"+publishedRevision+"|3021|1\nCBRETURN|FILTER2|"+publishedRevision+"|-7654321|1\n");Tick().GetAwaiter().GetResult();
+            if(request.IsCancellationRequested||buffer.Count!=2||buffer.Filtered!=filteredBefore)throw new InvalidOperationException("A legacy channel command suppressed queued or active player chat.");
+            activeRequest=null;activeAutomaticRow=null;busy=false;
+        }
+        if(buffer.Take().channel!=3021||buffer.Take().channel!=-7654321)throw new InvalidOperationException("All-channel queue lost message attribution/order.");
+        if(settingsRevision!=readingRevision||rows.Count!=historyCount+1||!Regex.IsMatch(File.ReadAllText(initialFile),@"hiddenChannels=\{\}"))throw new InvalidOperationException("Legacy channel commands changed font/history or restored hidden preferences.");
+        next=previousNext;
+        Console.WriteLine("PASS: legacy hidden preferences discarded, immediate new-channel translation, all signed player channels, obsolete FILTER2 ignored without queue loss or request cancellation, retained history/font revision; synthetic fixture only");
+    }
+    void LocalLanguageFixture(string root) {
+        string savedKeywords=initialHighlightKeywords,savedColor=initialHighlightColor,savedEditor=personalGlossaryEditor.Text;bool savedEnabled=initialHighlightEnabled;long savedRevision=highlightRevision;
+        Dictionary<string,string> savedTerms=GameGlossary.GetPersonalTerms();
+        try {
+            personalGlossaryEditor.Text="DPS=fixture translation";highlightEnabled.Checked=true;highlightKeywordsEditor.Text="saved-keyword";highlightColor.SelectedIndex=1;SaveLocalLanguageSettings();
+            if(!initialHighlightEnabled||initialHighlightKeywords!="saved-keyword"||initialHighlightColor!="cyan")throw new InvalidOperationException("Valid language settings did not apply.");
+            long appliedRevision=highlightRevision;string appliedHex=Bridge.HexDraft("saved-keyword"),initialFile=Path.Combine(Bridge.Addon(root),"Initial.lua");
+            var invalid=new List<string>();for(int i=0;i<21;i++)invalid.Add("keyword"+i);highlightKeywordsEditor.Text=String.Join(Environment.NewLine,invalid.ToArray());highlightEnabled.Checked=false;highlightColor.SelectedIndex=2;
+            RecordRevision(PublishRows(root,rows,capture.Checked),false);
+            string pending=File.ReadAllText(initialFile);if(!pending.Contains("highlightEnabled=true,highlightKeywordsGbk=\""+appliedHex+"\",highlightColor=\"cyan\"")||highlightRevision!=appliedRevision)throw new InvalidOperationException("Unsaved keyword edits changed or blocked publication.");
+            SaveLocalLanguageSettings();if(highlightRevision!=appliedRevision||initialHighlightKeywords!="saved-keyword"||!localLanguageStatus.Text.StartsWith("未保存：",StringComparison.Ordinal))throw new InvalidOperationException("Invalid keyword save changed applied settings.");
+            RecordRevision(PublishRows(root,rows,capture.Checked),false);
+            highlightKeywordsEditor.Text="new-keyword";SaveLocalLanguageSettings();
+            if(highlightRevision<=appliedRevision||initialHighlightEnabled||initialHighlightColor!="pink"||!File.ReadAllText(initialFile).Contains("highlightKeywordsGbk=\""+Bridge.HexDraft("new-keyword")+"\""))throw new InvalidOperationException("Saved keyword changes were not published.");
+            long beforeOversize=highlightRevision;var oversized=new System.Text.StringBuilder();for(int i=0;i<256;i++)oversized.Append("term").Append(i).Append('=').Append(new string('词',256)).Append('\n');personalGlossaryEditor.Text=oversized.ToString();
+            SaveLocalLanguageSettings();string translated;
+            if(highlightRevision!=beforeOversize||!localLanguageStatus.Text.Contains("128 KB")||!GameGlossary.TryTranslateExact("DPS",out translated)||translated!="fixture translation")throw new InvalidOperationException("Oversized personal glossary replaced saved settings.");
+            Console.WriteLine("PASS: unsaved/invalid keyword edits cannot interrupt publication; valid saves apply once; oversized personal glossary preserves applied settings");
+        } finally {
+            GameGlossary.SetPersonalTerms(savedTerms);personalGlossaryEditor.Text=savedEditor;initialHighlightKeywords=savedKeywords;initialHighlightColor=savedColor;initialHighlightEnabled=savedEnabled;highlightRevision=savedRevision;highlightKeywordsEditor.Text=savedKeywords;highlightEnabled.Checked=savedEnabled;highlightColor.SelectedIndex=savedColor=="cyan"?1:savedColor=="pink"?2:savedColor=="green"?3:0;RecordRevision(PublishRows(root,rows,capture.Checked),false);
+        }
+    }
     public void CaptureFixture(string file) {
         Theme.RunPaintTests();
         string temporary=Path.Combine(Path.GetTempPath(),"lb-modern-ui-"+Guid.NewGuid().ToString("N"));
@@ -514,6 +825,7 @@ public sealed class App : Form {
             next=DateTime.UtcNow.AddSeconds(46);DateTime cooldown=next;long translatedBefore=buffer.Translated;
             buffer.Observe(new CaptureEvent {Id="cooldown-remote",Channel=2,Row=new Row {original="An untranslated quest sentence"}},true);buffer.Observe(new CaptureEvent {Id="cooldown-local",Channel=2,Row=new Row {original="DPS"}},true);
             Tick().GetAwaiter().GetResult();if(buffer.Translated!=translatedBefore+1||buffer.Count!=1||next!=cooldown)throw new InvalidOperationException("Local glossary blocked by cooldown or reset remote rate limit.");buffer.ClearQueue();
+            CacheFixture();AllChannelFixture(log,temporary);LocalLanguageFixture(temporary);DiagnosticsFixture(directory);
             long olderOrder=++buffer.OrderSequence,newerOrder=++buffer.OrderSequence;
             Process(new Row {original="DPS",channel=77,automatic=true,order=newerOrder}).GetAwaiter().GetResult();
             Process(new Row {original="хил",channel=-2,automatic=true,order=olderOrder}).GetAwaiter().GetResult();
@@ -547,6 +859,8 @@ public sealed class App : Form {
             if(CanPublishAutomatic(captureEpoch,-10003)||CanPublishAutomatic(captureEpoch,-10004)||!CanPublishAutomatic(captureEpoch,-2)||!CanPublishAutomatic(captureEpoch,98765))throw new InvalidOperationException("Player chat scope leaked NPC or blocked a dynamic player channel.");
             var oldPreferences=new JavaScriptSerializer().Deserialize<UiPreferences>("{\"NpcOnly\":true,\"ReadingFontSize\":22,\"Provider\":\"google\"}");if(oldPreferences.ReadingFontSize!=22||oldPreferences.Provider!="google")throw new InvalidOperationException("Legacy NPC preference prevented migration of other choices.");
             runtimeDetails.Visible=false;detailsToggle.Text="展开故障排查";tabs.SelectedIndex=2;ReflowReading();Application.DoEvents();CaptureImage(Path.Combine(directory,stem+"-help.png"));
+            Func<Control,SoftButton> findFaq=null;findFaq=delegate(Control parent) {foreach(Control child in parent.Controls) {var button=child as SoftButton;if(button!=null&&button.AccessibleName=="常见问题")return button;var found=findFaq(child);if(found!=null)return found;}return null;};
+            SoftButton faqToggle=findFaq(tabs.TabPages[2]);if(faqToggle==null)throw new InvalidOperationException("Upgrade FAQ toggle missing.");faqToggle.PerformClick();CaptureImage(Path.Combine(directory,stem+"-help-upgrade.png"),true);faqToggle.PerformClick();
             tabs.SelectedIndex=3;ReflowReading();Application.DoEvents();
             if(aboutHistory.Parent.Visible||projectLink.Text!=Distribution.ProjectUrl||(string)projectLink.Tag!=Distribution.ProjectUrl||aboutVersion.Text.IndexOf(Distribution.Version,StringComparison.Ordinal)<0)throw new InvalidOperationException("About page lost its project address, current version or collapsed history.");
             CaptureImage(Path.Combine(directory,stem+"-about.png"));
@@ -560,7 +874,7 @@ public sealed class App : Form {
             tabs.SelectedIndex=0;Application.DoEvents();int oldEpoch=captureEpoch;activeRequest=new System.Threading.CancellationTokenSource();SetBusy(true);if(!start.Enabled)throw new InvalidOperationException("Pause inaccessible during request.");start.PerformClick();if(capture.Checked||!File.ReadAllText(Path.Combine(Bridge.Addon(temporary),"Initial.lua")).Contains("capture=false,auto=true"))throw new InvalidOperationException("Pause lost reconnect polling.");if(!activeRequest.IsCancellationRequested)throw new InvalidOperationException("Pause did not cancel remaining translation segments.");activeRequest.Dispose();activeRequest=null;
             ProcessFailure(new Row {automatic=true,channel=-2},oldEpoch,temporary,new Exception("STALE FAILURE FIXTURE"));if(lastFailure!=null)throw new InvalidOperationException("Stale failure replaced pause status.");capture.Checked=true;if(CanPublishAutomatic(oldEpoch,-2))throw new InvalidOperationException("Pre-pause request may publish.");
             File.AppendAllText(log,"CBRETURN|HEARTBEAT|"+loadedRevision+"|1\n");Tick().GetAwaiter().GetResult();if(gameReady)throw new InvalidOperationException("Previous epoch restored readiness.");
-            ProcessFailure(new Row {automatic=true,channel=-2},captureEpoch,temporary,new DeepSeekException(401,"FIXTURE KEY ERROR"));SetBusy(false);if(capture.Checked||!key.Enabled||lastFailure!="FIXTURE KEY ERROR")throw new InvalidOperationException("Credential failure did not pause and unlock key.");
+            ServiceFailureFixture(temporary,Path.Combine(Bridge.Addon(temporary),"Initial.lua"));
             capture.Checked=true;ProcessFailure(new Row {automatic=true,channel=-2},captureEpoch,temporary,new DeepSeekException(429,"FIXTURE RATE LIMIT"));if((next-DateTime.UtcNow).TotalSeconds<25)throw new InvalidOperationException("Rate limit not backed off.");buffer.ClearQueue();capture.Checked=false;SetBusy(false);
             foreach(string provider in TranslationServices.ProviderIds) {SelectProvider(provider);Application.DoEvents();ShowServiceSettings();CaptureImage(Path.Combine(directory,stem+"-"+provider+".png"));}SelectProvider(TranslationServices.DefaultProvider);
             Size fullSize=Size;Size=new Size(640,560);tabs.SelectedIndex=0;ReflowReading();Application.DoEvents();CaptureImage(Path.Combine(directory,stem+"-compact.png"));
@@ -576,7 +890,7 @@ public sealed class App : Form {
             SetCandidates(new[]{alternate});if(InstalledRoot!=null||uninstall.Enabled)throw new InvalidOperationException("Uninstall points at previously selected game.");
             Bridge.Install(alternate);SetBusy(false);if(InstalledRoot!=alternate||!uninstall.Enabled)throw new InvalidOperationException("Uninstall did not follow selected installed game.");
             SetCandidates(new[]{temporary});if(InstalledRoot!=temporary||!uninstall.Enabled)throw new InvalidOperationException("Uninstall did not return to first game.");
-            capture.Checked=true;QueueDraft("Final exit fixture","en");using(var exiting=new System.Threading.CancellationTokenSource()) {activeRequest=exiting;lifetime.ClosePrompt=delegate {return CloseDecision.Exit;};Close();if(!exiting.IsCancellationRequested||!closing||!lifetime.ShutdownCompleted||pendingDraft!=null||!File.ReadAllText(draftFile).Contains("capture=false")||File.ReadAllText(draftFile).Contains("draftGbk"))throw new InvalidOperationException("Confirmed exit did not cancel and disable translation.");activeRequest=null;}
+            translationCache.Store(Provider,"Exit cache sentinel","退出缓存哨兵");capture.Checked=true;QueueDraft("Final exit fixture","en");using(var exiting=new System.Threading.CancellationTokenSource()) {activeRequest=exiting;lifetime.ClosePrompt=delegate {return CloseDecision.Exit;};Close();if(!exiting.IsCancellationRequested||!closing||!lifetime.ShutdownCompleted||translationCache.Count!=0||pendingDraft!=null||!File.ReadAllText(draftFile).Contains("capture=false")||File.ReadAllText(draftFile).Contains("draftGbk"))throw new InvalidOperationException("Confirmed exit did not cancel and disable translation.");activeRequest=null;}
             Console.WriteLine("PASS: read-only conversation status, background/cancel preserve timer/request/draft and local translation, tray restoration, confirmed exit cleanup, compact home, about/project links/version and collapsed history, CP936 draft receipts and game compose; free/DeepSeek UI, game font, ordered history, atomic retry, epochs/heartbeat/reconnect and uninstall selection; no live services or real game");
         }finally {if(!IsDisposed)Close();if(Path.GetFullPath(temporary).StartsWith(Path.GetFullPath(Path.GetTempPath()),StringComparison.OrdinalIgnoreCase)&&Path.GetFileName(temporary).StartsWith("lb-modern-ui-",StringComparison.Ordinal)&&Directory.Exists(temporary))Directory.Delete(temporary,true);}
     }

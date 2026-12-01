@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import zipfile
 import build_package
+import theme_art
 import struct
 import zlib
 import xml.etree.ElementTree as ET
@@ -14,11 +15,50 @@ import xml.etree.ElementTree as ET
 HERE = Path(__file__).resolve().parent
 
 
+def verify_game_tiled_layouts(addon):
+    """Check the game constraints that AOUIEditor's renderer cannot model.
+
+    AOUIEditor/README.md quotes the game UI developer: nonzero MiddleX/Y
+    must be powers of two >= 32; zero MiddleX/Y requires zero RightX/BottomY.
+    The editor explicitly ignores MiddleX/Y while rendering, so checking
+    a pretty preview cannot detect the 16px-center large-panel regression.
+    """
+    count = 0
+    for path in addon.glob('*.(WidgetLayerTiledTexture).xdb'):
+        layer = ET.parse(path).getroot()
+        layout = layer.find('Layout')
+        assert layout is not None, 'tiled texture has no layout: ' + path.name
+        single = ET.parse(addon / layer.find('textureItem').get('href')).getroot()
+        texture = ET.parse(addon / single.find('singleTexture').get('href')).getroot()
+        for tags, extent in ((('LeftX', 'MiddleX', 'RightX'), 'realWidth'),
+                             (('TopY', 'MiddleY', 'BottomY'), 'realHeight')):
+            first, middle, last = [int(layout.findtext(tag, '0')) for tag in tags]
+            assert min(first, middle, last) >= 0, 'negative tiled slice: ' + path.name
+            assert middle == 0 or (middle >= 32 and middle & (middle-1) == 0), 'game requires middle=0 or power-of-two >=32: ' + path.name
+            assert middle != 0 or last == 0, 'zero tiled middle has a trailing slice: ' + path.name
+            assert first+middle+last <= int(texture.findtext(extent)), 'tiled layout exceeds real source extent: ' + path.name
+        count += 1
+    assert count >= 40, 'themed tiled layers are missing'
+    print('PASS: all tiled layers satisfy real-game middle/extent constraints (64px modern centers)')
+
+
 def verify_theme_resources(addon):
     files = {path.name for path in addon.iterdir() if path.is_file()}
-    assert 8 <= len(files) <= 128, 'generated resources exceed embedded bounds'
+    assert 8 <= len(files) <= 256, 'generated resources exceed embedded bounds'
+    assert all((addon / name).stat().st_size <= 262144 for name in files), 'individual resource exceeds embedded bound'
+    assert sum((addon / name).stat().st_size for name in files) <= 2097152, 'total resources exceed embedded bound'
     form = ET.parse(addon / 'MainForm.(WidgetForm).xdb').getroot()
     child_refs = [node.get('href') for node in form.findall('Children/Item')]
+    for global_alpha in ('Alpha', 'Opacity', 'Transparency', 'Color'):
+        assert form.find(global_alpha) is None, 'global transparency would also fade text: ' + global_alpha
+    removed = ('DensitySpacious', 'DensityCompact', 'DensityLabel', 'ChannelLabel',
+               'ChannelPage', 'ChannelPrev', 'ChannelNext', 'Width') + tuple('Channel' + str(i) for i in range(1, 7))
+    for name in removed:
+        assert not any(ref.startswith(name + '.(') for ref in child_refs), 'removed setting is still reachable: ' + name
+        assert not any(path.name.startswith(name + '.(') for path in addon.iterdir()), 'removed setting resource remains: ' + name
+    selector = ET.parse(addon / 'ThemeSelect.(WidgetButton).xdb').getroot()
+    assert child_refs.count('ThemeSelect.(WidgetButton).xdb') == 1, 'single theme dropdown selector missing'
+    assert selector.findtext('Visible') == 'false' and selector.findtext('Priority') == '300'
     for name, kind in (('ResizeHandle', 'WidgetPanel'), ('ResizeGrip', 'WidgetTextView')):
         resource = name + '.(' + kind + ').xdb'
         assert child_refs.count(resource) == 1, 'resize resource missing or duplicated: ' + name
@@ -30,7 +70,7 @@ def verify_theme_resources(addon):
     handle = ET.parse(addon / 'ResizeHandle.(WidgetPanel).xdb').getroot()
     grip = ET.parse(addon / 'ResizeGrip.(WidgetTextView).xdb').getroot()
     assert handle.findtext('TransparentInput') == 'false' and handle.findtext('PickChildrenOnly') == 'false', 'resize handle does not receive drag input'
-    assert handle.find('BackLayer').get('href') == 'SettingsButtonNormal.(WidgetLayerTiledTexture).xdb', 'resize handle lacks a visible local background'
+    assert handle.find('BackLayer') is None, 'resize input target still overlays the active theme with native artwork'
     assert grip.findtext('TransparentInput') == 'true', 'resize decoration intercepts drag input'
     assert int(grip.findtext('Priority')) > int(handle.findtext('Priority')), 'resize decoration is hidden by its background'
     for axis in ('X', 'Y'):
@@ -38,25 +78,140 @@ def verify_theme_resources(addon):
         assert grip.findtext('Placement/' + axis + '/Size') == handle.findtext('Placement/' + axis + '/Size')
     drag = ET.parse(addon / 'DragHandle.(WidgetPanel).xdb').getroot()
     assert drag.findtext('TransparentInput') == 'false' and drag.findtext('PickChildrenOnly') == 'false', 'title movement target was removed'
-    print('PASS: visible 24px resize target, transparent grip decoration and independent title drag input')
+    print('PASS: 24px resize input target, independent theme decoration and transparent grip, independent title drag input')
+    themes = {
+        'Warm': ('0x88392D23', '0xC0FFD18A'),
+        'Ice': ('0x881C2B3D', '0xC088C7FF'),
+        'Forest': ('0x8817352C', '0xD070D5A4'),
+        'Violet': ('0x8830243D', '0xD0C7A1F2'),
+        'Wine': ('0x882A1D24', '0xD0A97187'),
+        'Graphite': ('0x88242A33', '0xD0B4C3D8'),
+    }
+    verify_game_tiled_layouts(addon)
     surface_colors, border_colors = [], []
-    for theme in ('Warm', 'Ice'):
-        for suffix, reader in (('ReaderPanel', True), ('SettingsPanel', False)):
-            panel = ET.parse(addon / (theme + suffix + '.(WidgetPanel).xdb')).getroot()
-            assert panel.findtext('Visible') == 'false', 'optional theme is visible before Lua applies selection'
-            assert panel.findtext('TransparentInput') == ('true' if reader else 'false')
-            assert panel.findtext('Priority') == ('10' if reader else '100')
-            assert panel.find('BackLayer').get('href') == theme + 'Surface.(WidgetLayerSimpleTexture).xdb'
+    for theme in ('',) + tuple(themes):
+        resource = theme + 'ThemeMenuPanel.(WidgetPanel).xdb'
+        assert child_refs.count(resource) == 1, 'theme dropdown backdrop missing or duplicated: ' + resource
+        menu = ET.parse(addon / resource).getroot()
+        assert menu.findtext('Visible') == 'false', 'theme dropdown is open by default'
+        assert menu.findtext('Priority') == '400', 'dropdown backdrop does not cover settings controls'
+        assert menu.findtext('TransparentInput') == menu.findtext('PickChildrenOnly') == 'false', 'dropdown clicks leak to controls underneath'
+        menu_surface = (theme + 'MenuSurface' if theme else 'ThemeMenuSurface') + '.(WidgetLayerTiledTexture).xdb'
+        assert menu.find('BackLayer').get('href') == menu_surface
+        menu_layer = ET.parse(addon / menu_surface).getroot()
+        assert menu_layer.findtext('Color').startswith('0xEE'), 'dropdown should have a local readable surface'
+        resource = theme + 'ResizePanel.(WidgetPanel).xdb'
+        assert child_refs.count(resource) == 1, 'themed resize panel missing or duplicated: ' + resource
+        panel = ET.parse(addon / resource).getroot()
+        assert panel.findtext('Name') == theme + 'ResizePanel'
+        assert panel.findtext('Visible') == ('false' if theme else 'true'), 'resize theme default is not selection-safe'
+        assert panel.findtext('TransparentInput') == panel.findtext('PickChildrenOnly') == 'true', 'resize decoration intercepts dragging'
+        assert 250 < int(panel.findtext('Priority')) < int(handle.findtext('Priority')), 'resize decoration obscures input or is obscured by controls'
+        for axis in ('X', 'Y'):
+            assert panel.findtext('Placement/' + axis + '/Pos') == handle.findtext('Placement/' + axis + '/Pos')
+            assert panel.findtext('Placement/' + axis + '/Size') == handle.findtext('Placement/' + axis + '/Size')
+        expected = theme + 'CardSurface.(WidgetLayerTiledTexture).xdb' if theme else 'SettingsButtonNormal.(WidgetLayerTiledTexture).xdb'
+        assert panel.find('BackLayer').get('href') == expected, 'resize corner retains a different theme'
+        if theme:
             assert panel.find('FrontLayer').get('href') == theme + 'Background.(WidgetLayerTiledTexture).xdb'
-        surface = ET.parse(addon / (theme + 'Surface.(WidgetLayerSimpleTexture).xdb')).getroot()
-        assert surface.findtext('Scaling') == 'true'
-        assert surface.find('textureItem').get('href') == 'ThemeFill.(UISingleTexture).xdb'
-        surface_colors.append(surface.findtext('Color'))
+        else:
+            assert panel.find('FrontLayer') is None
+        for suffix, reader in (('ReaderPanel', True), ('SettingsPanel', False), ('ComposePanel', False)):
+            resource = theme + suffix + '.(WidgetPanel).xdb'
+            assert child_refs.count(resource) == 1, 'theme panel missing or duplicated in form: ' + resource
+            panel = ET.parse(addon / resource).getroot()
+            assert panel.findtext('Name') == theme + suffix
+            assert panel.findtext('Visible') == ('true' if not theme and reader else 'false'), 'theme visibility is not selection-safe'
+            assert panel.findtext('TransparentInput') == ('true' if reader else 'false')
+            assert panel.findtext('PickChildrenOnly') == ('true' if reader else 'false')
+            assert panel.findtext('Priority') == ('10' if reader else '100')
+            if suffix == 'SettingsPanel':
+                assert panel.findtext('Placement/Y/Size') == '218', 'removed settings left an oversized card'
+            if theme:
+                assert panel.find('BackLayer').get('href') == theme + ('Surface' if reader else 'CardSurface') + '.(WidgetLayerTiledTexture).xdb'
+                assert panel.find('FrontLayer').get('href') == theme + 'Background.(WidgetLayerTiledTexture).xdb'
+            else:
+                assert panel.find('BackLayer').get('href') == 'SettingsBackground.(WidgetLayerTiledTexture).xdb'
+                assert panel.find('FrontLayer') is None
+        button_name = 'Theme' + (theme or 'Native')
+        button_resource = button_name + '.(WidgetButton).xdb'
+        assert child_refs.count(button_resource) == 1, 'theme choice missing or duplicated: ' + button_name
+        button = ET.parse(addon / button_resource).getroot()
+        assert button.findtext('Name') == button_name
+        assert button.findtext('Visible') == 'false', 'theme choice leaked out of settings'
+        assert button.findtext('Priority') == '410', 'theme option is covered by the dropdown backdrop'
+        assert button.find('Variants/Item/TextFileRef').get('href') == button_name + '.txt'
+        assert (addon / (button_name + '.txt')).read_text(encoding='utf-16').strip(), 'theme choice has no label'
+        if not theme:
+            continue
+        surface = ET.parse(addon / (theme + 'Surface.(WidgetLayerTiledTexture).xdb')).getroot()
+        assert surface.tag == 'WidgetLayerTiledTexture'
+        assert surface.find('textureItem').get('href') == 'ModernFill.(UISingleTexture).xdb'
+        assert [surface.findtext('Layout/' + key) for key in ('LeftX', 'MiddleX', 'RightX', 'TopY', 'MiddleY', 'BottomY')] == ['8', '64', '8', '8', '64', '8'], 'solid surface hides the rounded frame corners'
+        surface_color = surface.findtext('Color')
+        surface_colors.append(surface_color)
+        assert surface_color.startswith('0x88'), 'theme reader no longer lets the game show through: ' + theme
+        assert surface.findtext('BlendEffect') == 'BLEND_EFFECT_ALPHABLND', 'reader alpha is not blended: ' + theme
         border = ET.parse(addon / (theme + 'Background.(WidgetLayerTiledTexture).xdb')).getroot()
-        border_colors.append(border.findtext('Color'))
-        assert border.find('textureItem').get('href') == 'MainFrame.(UISingleTexture).xdb'
-    assert surface_colors == ['0xFF7A4926', '0xFF2F6B9A'], 'themes lost their distinct opaque brown/blue surfaces'
-    assert border_colors == ['0xC0FFD18A', '0xC088C7FF'], 'themes lost their distinct frame tints'
+        border_color = border.findtext('Color')
+        border_colors.append(border_color)
+        assert (surface_color, border_color) == themes[theme], 'theme colors differ from the published palette: ' + theme
+        assert border.find('textureItem').get('href') == 'ModernFrame.(UISingleTexture).xdb'
+        assert [border.findtext('Layout/' + key) for key in ('LeftX', 'MiddleX', 'RightX', 'TopY', 'MiddleY', 'BottomY')] == ['8', '64', '8', '8', '64', '8'], 'modern frame is not a thin scalable border'
+    assert len(set(surface_colors)) == len(themes), 'themes share the same background tint'
+    assert len(set(border_colors)) == len(themes), 'themes share the same frame tint'
+    for theme in ('',) + tuple(themes):
+        resource = theme + 'ComposeInputPanel.(WidgetPanel).xdb'
+        assert child_refs.count(resource) == 1, 'input backdrop missing or duplicated: ' + resource
+        panel = ET.parse(addon / resource).getroot()
+        assert panel.findtext('Priority') == '210' and panel.findtext('TransparentInput') == 'true', 'input backdrop intercepts typing'
+        expected = theme + 'InputSurface.(WidgetLayerTiledTexture).xdb' if theme else 'ComposeInputBackground.(WidgetLayerSimpleTexture).xdb'
+        assert panel.find('BackLayer').get('href') == expected
+        if theme:
+            assert panel.find('FrontLayer').get('href') == theme + 'Background.(WidgetLayerTiledTexture).xdb'
+            card = ET.parse(addon / (theme + 'CardSurface.(WidgetLayerTiledTexture).xdb')).getroot()
+            entry = ET.parse(addon / expected).getroot()
+            assert card.findtext('Color').startswith('0xC8') and entry.findtext('Color').startswith('0xD0'), 'card/input transparency differs from the reading-safe defaults'
+            assert card.findtext('Color') != entry.findtext('Color'), 'input no longer stands out from its card'
+            for layer in (card, entry):
+                assert layer.tag == 'WidgetLayerTiledTexture' and layer.find('textureItem').get('href') == 'ModernFill.(UISingleTexture).xdb', 'card/input fills hide rounded corners'
+                assert [layer.findtext('Layout/' + key) for key in ('LeftX', 'MiddleX', 'RightX', 'TopY', 'MiddleY', 'BottomY')] == ['8', '64', '8', '8', '64', '8']
+    edit = ET.parse(addon / 'ComposeInput.(WidgetEditLine).xdb').getroot()
+    assert edit.find('BackLayer').get('href') == 'ComposeCursorHidden.(WidgetLayerSimpleTexture).xdb', 'input widget hides themed backdrop'
+    hidden = ET.parse(addon / edit.find('BackLayer').get('href')).getroot()
+    assert hidden.findtext('Color').startswith('0x00'), 'input widget background is not transparent'
+    for name in build_package.BUTTONS:
+        if name in ('Previous', 'Next'):
+            continue
+        button = ET.parse(addon / (name + '.(WidgetButton).xdb')).getroot()
+        variants = button.findall('Variants/Item')
+        assert len(variants) == 7, 'button does not support all seven themes: ' + name
+        states = ('StateNormal/LayerMain', 'StatePushed/LayerMain', 'LayerHighlight')
+        for index, variant in enumerate(variants):
+            for state in states:
+                layer = variant.find(state)
+                assert layer is not None and (addon / layer.get('href')).is_file(), 'button theme state missing: ' + name
+                if index:
+                    assert layer.get('href') != variants[0].find(state).get('href'), 'button retains native skin in themed variant: ' + name
+        for state in states:
+            assert len({variant.find(state).get('href') for variant in variants}) == 7, 'button themes share a state layer: ' + name
+    # Exercise actual rendered tint contrast in every modern button state.
+    # The white fill texture preserves the palette instead of darkening it.
+    def luminance(value):
+        rgb = [int(value[i:i + 2], 16) / 255 for i in (4, 6, 8)]
+        linear = [x / 12.92 if x <= .04045 else ((x + .055) / 1.055) ** 2.4 for x in rgb]
+        return sum(x * weight for x, weight in zip(linear, (.2126, .7152, .0722)))
+    for theme in themes:
+        colors = []
+        for state in ('Normal', 'Pressed', 'Highlighted'):
+            layer = ET.parse(addon / (theme + 'Button' + state + '.(WidgetLayerTiledTexture).xdb')).getroot()
+            assert layer.find('textureItem').get('href') == 'ModernFill.(UISingleTexture).xdb'
+            color = layer.findtext('Color')
+            assert color.startswith('0xFF'), 'modern button is translucent in a bright game scene'
+            colors.append(color)
+            contrast = (luminance(color) + .05) / (luminance('0xFF2A1D24') + .05)
+            assert contrast >= 4.5, 'modern button text is difficult to read: ' + theme + state
+        assert len(set(colors)) == 3, 'modern button hover/press states are indistinguishable'
     # Verify a complete opaque-white 32px DXT5 tile, not an arbitrary blob.
     fill = ET.parse(addon / 'ThemeFill.(UITexture).xdb').getroot()
     compressed = (addon / 'ThemeFill.(UITexture).bin').read_bytes()
@@ -65,14 +220,16 @@ def verify_theme_resources(addon):
     decoded = zlib.decompress(compressed)
     assert struct.unpack('<II', decoded[:8]) == (0, 1024)
     assert decoded[8:] == bytes.fromhex('FFFF000000000000FFFFFFFF00000000') * 64
-    print('PASS: native frame plus distinct opaque brown/gold and blue/ice theme surfaces, bounded embedded resources and valid DXT5 tile')
+    assert theme_art.validate_modern_art(addon), 'modern rounded texture validation failed'
+    print('PASS: seven themes with translucent reading surfaces, compact settings, floating dropdown with seven choices, no density/channel/width controls, themed cards/buttons and valid bounded resources')
 
 
 def main():
-    release = build_package.PACKAGE / 'LB_Allods_ChatBridge.exe'
+    release = build_package.PACKAGE / build_package.EXE_NAME
+    assert release.name == 'LB_Allods_ChatBridge-v' + build_package.VERSION + '.exe', 'release EXE filename must include its version'
     with zipfile.ZipFile(build_package.SHARE) as archive:
-        assert archive.namelist() == ['LB_Allods_ChatBridge.exe'], 'share archive must contain exactly one EXE, without duplicate or extra entries'
-        assert archive.read('LB_Allods_ChatBridge.exe') == release.read_bytes(), 'ZIP executable differs from release'
+        assert archive.namelist() == [build_package.EXE_NAME], 'share archive must contain exactly one versioned EXE, without duplicate or extra entries'
+        assert archive.read(build_package.EXE_NAME) == release.read_bytes(), 'ZIP executable differs from release'
     assert not (release.parent / '使用说明.txt').exists(), 'obsolete sidecar instructions remain in release folder'
     companion = (HERE / 'Companion.cs').read_text(encoding='utf-8-sig')
     assert '使用帮助' in companion and 'BuildHelp' in companion, 'graphical in-EXE help is missing'

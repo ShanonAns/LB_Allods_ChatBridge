@@ -16,6 +16,16 @@ local function deep(value)
   local result={};for key,item in pairs(value) do result[key]=deep(item) end;return result
 end
 local store={}
+local dndMode=nil
+local resizeThemes={
+  {'native','','ThemeNative','0xFFE6D3A0'},
+  {'warm','Warm','ThemeWarm','0xFFFFC766'},
+  {'ice','Ice','ThemeIce','0xFF7DBDFF'},
+  {'forest','Forest','ThemeForest','0xFF85DCB4'},
+  {'violet','Violet','ThemeViolet','0xFFD0ADF2'},
+  {'wine','Wine','ThemeWine','0xFFDEADBF'},
+  {'graphite','Graphite','ThemeGraphite','0xFFBCCDE3'},
+}
 userMods.GetGlobalConfigSection=function(name)
   if name=='LB_Allods_ChatBridgeDisplay' then return deep(saved) end
   return deep(store[name])
@@ -23,8 +33,8 @@ end
 userMods.SetGlobalConfigSection=function(name,value)
   if saveFails then error('fixture save failure') end
   if name=='LB_Allods_ChatBridgeDisplay' then
-    local allowed={fontSize=true,showOriginal=true,showNickname=true,theme=true,density=true,densityVersion=true,
-      wide=true,channel=true,partX=true,partY=true,remoteRevision=true,inlineVersion=true,clearedIds=true,
+    local allowed={fontSize=true,showOriginal=true,showNickname=true,theme=true,displayVersion=true,
+      partX=true,partY=true,remoteRevision=true,inlineVersion=true,clearedIds=true,
       windowWidth=true,windowHeight=true}
     for key in pairs(value) do assert(allowed[key],'private or unknown resize setting: '..key) end
     saved=deep(value)
@@ -33,6 +43,16 @@ end
 local function newForm()
   mainForm=__FORM__
   for _,item in pairs(mainForm.children) do
+    function item:DNDRegisterGeneric(dragOnly)
+      assert(dragOnly)
+      if dndMode=='all-error' then error('fixture DND unavailable') end
+      if self.name=='ResizeHandle' then
+        if dndMode=='resize-error' then error('fixture resize unavailable') end
+        if dndMode=='resize-nil' then return nil end
+        self.dndId=dndMode=='shared-id' and 77 or 78
+      else self.dndId=77 end
+      return self.dndId
+    end
     function item:Enable(value) self.enabled=value end
     function item:SetFocus(value) self.focus=value end
     function item:GetText() return self.editText or '' end
@@ -69,9 +89,37 @@ local function separate(first,second)
   local p,q=a.placement,b.placement
   assert(p.posX+p.sizeX<=q.posX+1 or q.posX+q.sizeX<=p.posX+1 or p.posY+p.sizeY<=q.posY+1 or q.posY+q.sizeY<=p.posY+1,first..' overlaps '..second)
 end
+local function assertResizeAffordance(available)
+  if available==nil then available=dndMode==nil end
+  local w=mainForm.children
+  local handle,grip=w.ResizeHandle,w.ResizeGrip
+  assert(handle and grip,'corner hit target or glyph missing')
+  assert(handle.visible==available and grip.visible==available,'corner hit target/glyph availability differs: '..tostring(dndMode))
+  local theme=saved and saved.theme or 'native'
+  local visibleCount=0
+  for _,choice in ipairs(resizeThemes) do
+    local name=choice[2]..'ResizePanel'
+    local panel=w[name];assert(panel,'corner theme panel missing: '..name)
+    assert(panel.visible==(available and choice[1]==theme),'stale/missing corner theme: '..name)
+    if panel.visible then visibleCount=visibleCount+1 end
+    for _,key in ipairs({'posX','posY','sizeX','sizeY'}) do
+      approx(panel.placement[key],handle.placement[key],name..' hit geometry '..key,0)
+    end
+    within(name,handle.placement)
+    if available and choice[1]==theme then
+      assert(grip.format:find("color='"..choice[4].."'",1,true),'corner glyph retained old theme color')
+    end
+  end
+  assert(visibleCount==(available and 1 or 0),'multiple resize theme panels visible')
+  if available then
+    within('ResizeHandle');within('ResizeGrip',handle.placement)
+    assert(handle.placement.sizeX>=23 and handle.placement.sizeY>=23,'scaled corner hit target is too small')
+  end
+end
 local function assertReadingBounds()
+  assertResizeAffordance()
   local p=mainForm.placement
-  for _,name in ipairs({'ReaderPanel','WarmReaderPanel','IceReaderPanel'}) do
+  for _,name in ipairs({'ReaderPanel','WarmReaderPanel','IceReaderPanel','ForestReaderPanel','VioletReaderPanel','WineReaderPanel','GraphiteReaderPanel'}) do
     local panel=mainForm.children[name]
     approx(panel.placement.sizeX,p.sizeX,name..' width not synchronized')
     approx(panel.placement.sizeY,p.sizeY,name..' height not synchronized')
@@ -120,7 +168,7 @@ local function resize(width,height,drop)
   resizeDelta(width-before.sizeX,height-before.sizeY,drop)
 end
 local function displayed(line)
-  return (line.values.value or '')..(line.format:find("name='original'",1,true) and (line.values.original or '') or '')
+  return ((line.values.value or ''):gsub('^%[[^%]]+%] ','',1))..(line.format:find("name='original'",1,true) and (line.values.original or '') or '')
 end
 local function collect()
   for iteration=1,1000 do
@@ -140,14 +188,14 @@ local function fresh(width,height,realScale)
   saved=nil;store={};logs={};reloads=0;CBReturnComposeMemory=nil
   converter={fullVirtualSizeX=width or 1920,fullVirtualSizeY=height or 1080,
     realSizeX=(width or 1920)*(realScale or 1),realSizeY=(height or 1080)*(realScale or 1)}
-  CBReturnData={revision='resize_fixture',capture=true,auto=false,rowOrder='oldest-first',rows={{id='a',who='',orig='',zh='68656C6C6F'}}}
+  CBReturnData={revision='resize_fixture',channelRevision=1,observedChannels={CHAT_TYPE_PARTY,CHAT_TYPE_RAID,CHAT_TYPE_ZONE,CHAT_TYPE_WHISPER,CHAT_TYPE_GUILD,CHAT_TYPE_SAY,CHAT_TYPE_CUSTOM_UNKNOWN,-23456},hiddenChannels={CHAT_TYPE_ZONE},capture=true,auto=false,rowOrder='oldest-first',rows={{id='a',who='',orig='',zh='68656C6C6F'}}}
   reload()
 end
 
--- A new install preserves the compact default until a player resizes it.
+-- A new install retains comfortable spacing until a player resizes it.
 fresh()
 assert(mainForm.placement.sizeX==700 and fontSize('Line1')==22,'resize changed default reader')
-assert(mainForm.children.ResizeHandle.visible and mainForm.children.ResizeGrip.visible,'resize affordance hidden')
+assertResizeAffordance()
 local initial=deep(mainForm.placement)
 events.EVENT_DND_PICK_ATTEMPT{srcId=999,kbFlags=0,posX=0,posY=0}
 events.EVENT_DND_DRAG_TO{srcId=999,posX=100,posY=100}
@@ -221,20 +269,134 @@ approx(mainForm.placement.sizeY,custom.sizeY,'font choice replaced player height
 
 -- Cards may temporarily grow the frame, then return to the custom reader.
 for _,name in ipairs({'Settings','Compose'}) do
-  click(name);assertOnscreen(name..' open')
+  click(name);assertOnscreen(name..' open');assertResizeAffordance()
   local w=mainForm.children
   if name=='Settings' then
-    for _,item in ipairs({'SettingsTitle','SettingsHint','FontLabel','DisplayLabel','ThemeLabel','DensityLabel','SettingsFooter','FontNormal','FontLarge','FontHuge','Original','Nickname','ThemeNative','ThemeWarm','ThemeIce','DensitySpacious','DensityCompact','Width','Restore','Refresh'}) do within(item,w.SettingsPanel.placement) end
+    for _,item in ipairs({'SettingsTitle','SettingsHint','FontLabel','DisplayLabel','ThemeLabel','SettingsFooter','FontNormal','FontLarge','FontHuge','Original','Nickname','ThemeSelect','Restore','Refresh'}) do within(item,w.SettingsPanel.placement) end
     separate('FontNormal','FontLarge');separate('FontLarge','FontHuge');separate('Original','Nickname')
-    separate('ThemeNative','ThemeWarm');separate('ThemeWarm','ThemeIce');separate('Width','Restore');separate('Restore','Refresh')
+    separate('ThemeSelect','Restore');separate('Restore','Refresh')
   else
     for _,item in ipairs({'ComposeTitle','ComposeInput','ComposeRu','ComposeEn','ComposeTranslate','ComposeCancel','ComposeFooter','ComposeState'}) do within(item,w.ComposePanel.placement) end
     assert(w.ComposeInput.placement.sizeY>20,'scaled composer input unusable')
     assert(tonumber(w.ComposeInput.textAttributes.fontsize)<20,'composer input font did not follow scale')
     separate('ComposeRu','ComposeEn');separate('ComposeInput','ComposeTranslate');separate('ComposeTranslate','ComposeCancel');separate('ComposeState','ComposeTranslate')
   end
-  click(name);approx(mainForm.placement.sizeX,custom.sizeX,name..' close width');approx(mainForm.placement.sizeY,custom.sizeY,name..' close height')
+  click(name);approx(mainForm.placement.sizeX,custom.sizeX,name..' close width');approx(mainForm.placement.sizeY,custom.sizeY,name..' close height');assertResizeAffordance()
 end
+
+-- The composer belongs at the bottom, with all reading/paging above it. Long
+-- service explanations get an independent full-width row, never a clipped
+-- side label; wrap without losing a CP936 byte across saved-size reloads.
+local function composerBounds(expected)
+  assertResizeAffordance()
+  local w=mainForm.children
+  local card=w.ComposePanel.placement
+  for _,item in ipairs({'ComposeTitle','ComposeInput','ComposeRu','ComposeEn','ComposeTranslate','ComposeCancel','ComposeState','ComposeFooter'}) do within(item,card) end
+  assert(card.posY>=w.Status.placement.posY+w.Status.placement.sizeY,'bottom composer covers header')
+  assert(card.posY+card.sizeY<=mainForm.placement.sizeY,'bottom composer leaves frame')
+  approx(mainForm.placement.sizeY-card.posY-card.sizeY,8*(w.ComposeInput.placement.sizeY/36),'composer not bottom anchored',2)
+  separate('ComposeInput','ComposeTranslate');separate('ComposeTranslate','ComposeCancel')
+  separate('ComposeState','ComposeTranslate');separate('ComposeState','ComposeCancel');separate('ComposeState','ComposeFooter')
+  assert(w.ComposeState.placement.posX==w.ComposeInput.placement.posX and w.ComposeState.placement.sizeX==w.ComposeInput.placement.sizeX,'service reason is not full width')
+  assert(w.ComposeState.placement.posY>=w.ComposeTranslate.placement.posY+w.ComposeTranslate.placement.sizeY,'service reason overlaps action row')
+  if w.Page.visible then
+    assert(w.Page.placement.posY+w.Page.placement.sizeY<=card.posY,'reading footer enters bottom composer')
+    for i=1,12 do local line=w['Line'..i];if line.visible then assert(line.placement.posY+line.placement.sizeY<=w.Page.placement.posY+1,'reading text enters paging/composer') end end
+    for _,item in ipairs({'Previous','Next'}) do local q=w[item];if q.visible then assert(q.placement.posY+q.placement.sizeY<=card.posY,'page button enters composer') end end
+  end
+  if expected then
+    local rendered=w.ComposeState.values.value
+    assert(rendered:gsub('\n','')==expected,'service reason lost or changed across wrap')
+    local lines=0
+    for line in (rendered..'\n'):gmatch('(.-)\n') do
+      lines=lines+1;local at=1
+      while at<=#line do local byte=line:byte(at);local size=byte>=129 and byte<=254 and 2 or 1;assert(at+size-1<=#line,'service wrap splits CP936 character');at=at+size end
+    end
+    assert(w.ComposeState.placement.sizeY>=lines*fontSize('ComposeState'),'service reason clipped vertically')
+  end
+end
+for _,size in ipairs({{420,170},{490,240},{700,210},{875,600}}) do
+  fresh();resize(size[1],size[2]);local originalHeight=mainForm.placement.sizeY
+  CBReturnData.rows={{id='top-reading',who='',orig='',zh=__CHINESE_HEX__}}
+  click('Compose');composerBounds()
+  assert(mainForm.children.Line1.placement.posY<mainForm.children.ComposePanel.placement.posY,'reading remains below composer')
+  click('Previous');composerBounds();click('Next');composerBounds()
+  click('Compose');approx(mainForm.placement.sizeY,originalHeight,'bottom composer changed stored reader height')
+  local id='00000000000000000000000000000001'
+  store.LB_Allods_ChatBridgeCompose={open=true,language='ru',counter={0,0,0,1},lastId=id}
+  CBReturnData.composeRequestId=id;CBReturnData.composeState='failed';CBReturnData.composeMessageGbk=__COMPOSE_ERROR_HEX__
+  reload();assertOnscreen('long service reason');composerBounds(__COMPOSE_ERROR__)
+  click('Compose');approx(mainForm.placement.sizeY,originalHeight,'long error changed saved reader height')
+  click('Compose');composerBounds(__COMPOSE_ERROR__)
+  store.LB_Allods_ChatBridgeCompose=nil;CBReturnData.composeRequestId=nil;CBReturnData.composeState=nil;CBReturnData.composeMessageGbk=nil
+end
+
+-- Theme surfaces follow both the resized reader and the bottom composer.
+-- Hidden alternative skins use the same geometry for an immediate switch.
+fresh();resize(490,240);click('Settings')
+local themes={{'','ThemeNative',0},{'Warm','ThemeWarm',1},{'Ice','ThemeIce',2},{'Forest','ThemeForest',3},{'Violet','ThemeViolet',4},{'Wine','ThemeWine',5},{'Graphite','ThemeGraphite',6}}
+for _,selected in ipairs(themes) do
+  click('ThemeSelect');click(selected[2]);assertResizeAffordance();click('Settings');click('Compose');composerBounds();assertReadingBounds()
+  for _,theme in ipairs(themes) do
+    for _,suffix in ipairs({'ReaderPanel','ComposePanel','ComposeInputPanel'}) do
+      local skin=mainForm.children[theme[1]..suffix]
+      assert(skin.visible==(theme==selected),'active composer theme differs: '..theme[1]..suffix)
+      local base=mainForm.children[suffix].placement
+      for _,key in ipairs({'posX','posY','sizeX','sizeY'}) do approx(skin.placement[key],base[key],'theme skin geometry '..theme[1]..suffix..' '..key) end
+    end
+  end
+  local input,backdrop=mainForm.children.ComposeInput.placement,mainForm.children[selected[1]..'ComposeInputPanel'].placement
+  for _,key in ipairs({'posX','posY','sizeX','sizeY'}) do approx(input[key],backdrop[key],'input skin geometry '..key) end
+  for _,name in ipairs({'ComposeRu','ComposeEn','ComposeTranslate','ComposeCancel'}) do assert(mainForm.children[name].variant==selected[3],'bottom composer button skin differs: '..name) end
+  click('Compose')
+  local moving=deep(mainForm.placement)
+  events.EVENT_DND_PICK_ATTEMPT{srcId=77,kbFlags=KBF_ALT,posX=100,posY=100}
+  events.EVENT_DND_DRAG_TO{srcId=77,posX=100+20*converter.realSizeX/converter.fullVirtualSizeX,posY=100+10*converter.realSizeY/converter.fullVirtualSizeY}
+  assertResizeAffordance();assertOnscreen('moving themed corner')
+  events.EVENT_DND_DROP_ATTEMPT{srcId=77};assertResizeAffordance()
+  approx(mainForm.placement.posX,moving.posX+20,'themed title move x')
+  approx(mainForm.placement.posY,moving.posY+10,'themed title move y')
+  resize(700,360,false);assertResizeAffordance();events.EVENT_DND_DRAG_CANCELLED();assertResizeAffordance()
+  resize(875,380);assertResizeAffordance();reload();assertReadingBounds();click('Settings');assertResizeAffordance()
+  assert(saved.theme==selected[1]:lower() or selected[1]=='' and saved.theme=='native','resized theme selection not restored')
+end
+click('Settings')
+
+-- Service errors are independent of a compose request and remain visible in
+-- reading, settings and bottom-composer modes, including a small game UI.
+local function serviceBounds(expected)
+  local w=mainForm.children
+  assert(w.ServiceAlert.visible,'service alert disappeared')
+  within('ServiceAlert')
+  assert(w.ServiceAlert.values.value:gsub('\n','')==expected,'service reason changed across banner wrap')
+  separate('ServiceAlert','Status');separate('ServiceAlert','Title')
+  for i=1,12 do separate('ServiceAlert','Line'..i) end
+  for _,name in ipairs({'SettingsPanel','ComposePanel','Page','Previous','Next'}) do separate('ServiceAlert',name) end
+  local card=w.SettingsPanel.placement
+  for _,name in ipairs({'FontLabel','DisplayLabel','ThemeLabel','ThemeSelect','Restore','Refresh'}) do within(name,card) end
+  local lines=0;for line in (w.ServiceAlert.values.value..'\n'):gmatch('(.-)\n') do
+    lines=lines+1;local at=1
+    while at<=#line do local byte=line:byte(at);local size=byte>=129 and byte<=254 and 2 or 1;assert(at+size-1<=#line,'service banner splits CP936 character');at=at+size end
+  end
+  assert(w.ServiceAlert.placement.sizeY>=lines*fontSize('ServiceAlert'),'service banner clipped vertically')
+end
+for _,viewport in ipairs({{1920,1080},{600,320},{480,300}}) do
+  fresh(viewport[1],viewport[2]);CBReturnData.serviceState='error';CBReturnData.serviceMessageGbk=__SERVICE_ERROR_HEX__
+  reload();assertOnscreen('service reading banner');serviceBounds(__SERVICE_ERROR__)
+  for _,name in ipairs({'Settings','Compose'}) do
+    click(name);assertOnscreen('service '..name);serviceBounds(__SERVICE_ERROR__)
+    click(name);assertOnscreen('service '..name..' close');serviceBounds(__SERVICE_ERROR__)
+  end
+  CBReturnData.serviceState='warning';reload();serviceBounds(__SERVICE_ERROR__)
+  assert(mainForm.children.ServiceAlert.format:find("color='0xFFFFD391'",1,true),'temporary warning uses fatal alert color')
+  CBReturnData.serviceState='ok';reload();assert(not mainForm.children.ServiceAlert.visible,'healthy service left stale error banner')
+end
+-- Reject oversized, malformed hex/CP936, control bytes and absent reasons.
+for _,bad in ipairs({'GG','A','81','817F','80','41420043',string.rep('41',501),''}) do
+  fresh();CBReturnData.serviceState='error';CBReturnData.serviceMessageGbk=bad;reload()
+  assert(not mainForm.children.ServiceAlert.visible,'invalid service reason reached banner: '..bad:sub(1,16))
+end
+fresh();CBReturnData.serviceState='error';reload();assert(not mainForm.children.ServiceAlert.visible,'missing service reason reached banner')
 
 -- Temporary card height must never become the player's saved reading height.
 -- Pointer dy always applies to the reader, even when the open card is taller.
@@ -267,13 +429,51 @@ for _,viewport in ipairs({{600,320,1},{600,320,2},{480,300,1}}) do
   converter={fullVirtualSizeX=viewport[1],fullVirtualSizeY=viewport[2],realSizeX=viewport[1]*viewport[3],realSizeY=viewport[2]*viewport[3]}
   reload();assertOnscreen('small viewport');assertReadingBounds()
   for _,name in ipairs({'Settings','Compose'}) do
-    click(name);assertOnscreen('small '..name)
+    click(name);assertOnscreen('small '..name);assertResizeAffordance()
     local panel=mainForm.children[name=='Settings' and 'SettingsPanel' or 'ComposePanel'].placement
-    local controls=name=='Settings' and {'FontNormal','FontLarge','FontHuge','Original','Nickname','ThemeNative','ThemeWarm','ThemeIce','DensitySpacious','DensityCompact','Width','Restore','Refresh'} or {'ComposeInput','ComposeRu','ComposeEn','ComposeTranslate','ComposeState','ComposeFooter'}
+    local controls=name=='Settings' and {'FontNormal','FontLarge','FontHuge','Original','Nickname','ThemeSelect','Restore','Refresh'} or {'ComposeInput','ComposeRu','ComposeEn','ComposeTranslate','ComposeState','ComposeFooter'}
     for _,item in ipairs(controls) do within(item,panel) end
-    click(name);assertOnscreen('small card close')
+    if name=='Settings' then
+      click('ThemeSelect');assertOnscreen('small theme dropdown')
+      local menu=mainForm.children.ThemeMenuPanel
+      assert(menu.visible,'small-screen theme dropdown did not open')
+      within('ThemeMenuPanel')
+      for _,theme in ipairs(resizeThemes) do
+        assert(mainForm.children[theme[3]].visible,'small-screen theme choice hidden')
+        within(theme[3],menu.placement)
+      end
+      for i=1,12 do assert(not mainForm.children['Line'..i].visible,'reading text overlaps small-screen dropdown') end
+      click('ThemeSelect');assert(not menu.visible,'small-screen theme dropdown did not close')
+    end
+    click(name);assertOnscreen('small card close');assertResizeAffordance()
   end
 end
+
+-- Every palette retains the same corner geometry even on small screens while
+-- settings/composer cards temporarily change the frame's physical scale.
+for _,viewport in ipairs({{600,320,1},{480,300,2}}) do
+  for _,theme in ipairs(resizeThemes) do
+    fresh(viewport[1],viewport[2],viewport[3])
+    click('Settings');click('ThemeSelect');click(theme[3]);assertResizeAffordance();click('Settings')
+    resizeDelta(-60,30,false);assertResizeAffordance();events.EVENT_DND_DRAG_CANCELLED();assertResizeAffordance()
+    click('Compose');composerBounds();assertOnscreen('small themed composer')
+    click('Compose');reload();assertResizeAffordance()
+  end
+end
+
+-- Unsupported DND APIs hide the decoration with the hit target in every
+-- palette; a resize ID collision must never turn the corner into a move.
+for _,mode in ipairs({'resize-error','resize-nil','shared-id','all-error'}) do
+  dndMode=mode
+  fresh()
+  assertResizeAffordance(false)
+  for _,theme in ipairs(resizeThemes) do
+    click('Settings');click('ThemeSelect');click(theme[3]);assertResizeAffordance(false);click('Settings')
+    click('Compose');assertResizeAffordance(false);click('Compose')
+    reload();assertResizeAffordance(false)
+  end
+end
+dndMode=nil;fresh();assertResizeAffordance()
 
 -- Screen changes cancel a transient resize instead of saving stale geometry.
 converter={fullVirtualSizeX=1920,fullVirtualSizeY=1080,realSizeX=3840,realSizeY=2160};reload()
@@ -282,10 +482,8 @@ resize(800,400,false);converter.fullVirtualSizeX=1200;converter.fullVirtualSizeY
 events.EVENT_POS_CONVERTER_CHANGED();assertOnscreen('resize converter cancellation')
 assert(saved.windowWidth==savedWidth and saved.windowHeight==savedHeight,'resolution change saved unfinished drag')
 
--- Legacy quick width/default commands deliberately leave custom-size mode.
-click('Settings');click('Width');assert(saved.windowWidth==nil and saved.windowHeight==nil,'width shortcut retained custom size')
-click('Settings');approx(mainForm.placement.sizeX,900,'legacy wide shortcut')
-assert(fontSize('Line1')==saved.fontSize,'legacy shortcut unexpectedly scales font')
+-- The width shortcut is removed; resizing retains its exact saved geometry.
+assert(not mainForm.children.Width,'removed width shortcut returned')
 resize(490,180)
 saved.clearedIds={'preserved'};saved.remoteRevision=123;reload()
 click('Settings');click('Restore');click('Settings')
@@ -293,7 +491,7 @@ assert(saved.windowWidth==nil and saved.windowHeight==nil and saved.fontSize==22
 assert(saved.clearedIds[1]=='preserved' and saved.remoteRevision==123,'restore discarded clear markers/remote revision')
 approx(mainForm.placement.sizeX,700,'default width after restore');assert(fontSize('Line1')==22,'default font after restore')
 
-print('PASS: free corner resize, independent DND IDs, 1x/2x coordinates, live scaled fonts/frame, drop persistence/fresh VM, cancel rollback, min/max and small-screen bounds, lossless CP936 pagination, stable custom height, scaled font presets and composer, temporary cards with horizontal/vertical reading-height preservation, safe reload suspension, converter cancellation, quick width/default recovery and UI-only saved fields')
+print('PASS: free corner resize, independent DND IDs, 1x/2x coordinates, live scaled fonts/frame, drop persistence/fresh VM, cancel rollback, min/max and small-screen bounds, lossless CP936 pagination, stable custom height, scaled font presets and composer, seven synchronized theme backdrops/corner targets, theme switches during drag and small-screen cards, unsupported/colliding DND hiding, persistent bottom compose errors, safe service banners in all modes, temporary cards with horizontal/vertical reading-height preservation, safe reload suspension, converter cancellation, removed width shortcut/default recovery and UI-only saved fields')
 '''
 
 
@@ -311,6 +509,23 @@ def main():
         assert handle.findtext('TransparentInput') == 'false'
         assert handle.findtext('PickChildrenOnly') == 'false'
         assert int(handle.findtext('Priority')) > 250, 'reader controls intercept resize handle'
+        for prefix in ('',) + tuple(theme[0] for theme in build_package.THEMES):
+            name = prefix + 'ResizePanel'
+            assert name + '.(WidgetPanel).xdb' in refs, 'theme resize panel absent from main form'
+            panel = ET.parse(addon / (name + '.(WidgetPanel).xdb')).getroot()
+            assert int(panel.findtext('Priority')) < int(handle.findtext('Priority')), 'resize decoration intercepts DND target'
+            assert panel.findtext('TransparentInput') == panel.findtext('PickChildrenOnly') == 'true'
+            for axis in ('X', 'Y'):
+                for field in ('Pos', 'Size'):
+                    key = 'Placement/' + axis + '/' + field
+                    assert panel.findtext(key) == handle.findtext(key), name + ' initial target geometry differs'
+        composer = ET.parse(addon / 'ComposePanel.(WidgetPanel).xdb').getroot()
+        form_height = int(form.findtext('Placement/Y/Size'))
+        composer_y = int(composer.findtext('Placement/Y/Pos'))
+        composer_height = int(composer.findtext('Placement/Y/Size'))
+        assert composer_y + composer_height == form_height - 8, 'generated composer baseline is not bottom anchored'
+        status = ET.parse(addon / 'ComposeState.(WidgetTextView).xdb').getroot()
+        assert int(status.findtext('Placement/X/Pos')) == 28 and int(status.findtext('Placement/X/Size')) == 644, 'generated service reason remains a narrow side label'
         prefix = test_display.HARNESS.split("CBReturnData={revision='fixture'", 1)[0]
         text = prefix + HARNESS
         values = {
@@ -320,6 +535,10 @@ def main():
             '__ORIGINAL__': fixture.lua_bytes(original.encode('gbk')),
             '__CHINESE_HEX__': fixture.literal(chinese.encode('gbk').hex().upper()),
             '__ORIGINAL_HEX__': fixture.literal(original.encode('gbk').hex().upper()),
+            '__SERVICE_ERROR__': fixture.lua_bytes('API Key 无效，请在助手中检查并更新 Key 后重试。'.encode('gbk')),
+            '__SERVICE_ERROR_HEX__': fixture.literal('API Key 无效，请在助手中检查并更新 Key 后重试。'.encode('gbk').hex().upper()),
+            '__COMPOSE_ERROR__': fixture.lua_bytes(('免费额度受限，请等待服务额度恢复后重试，或在助手中切换其他翻译服务。' * 5).encode('gbk')),
+            '__COMPOSE_ERROR_HEX__': fixture.literal(('免费额度受限，请等待服务额度恢复后重试，或在助手中切换其他翻译服务。' * 5).encode('gbk').hex().upper()),
         }
         for key, value in values.items():
             text = text.replace(key, value)

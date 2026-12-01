@@ -12,7 +12,7 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 namespace ChatBridgeReturn {
-public sealed class Row { public string id, who, original, chinese; public long order; public int channel=-1,attempts; public bool automatic; }
+public sealed class Row { public string id, who, original, chinese; public long order; public int channel=-1,attempts; public bool automatic; public DateTime queuedUtc; }
 public sealed class GameDraft {
     public readonly string Id,Text,Gbk,Language;
     public readonly DateTime CreatedUtc;
@@ -174,12 +174,34 @@ public static class Bridge {
         for(int i=0;i<rows.Count;i++)if(rows[i].order==0)rows[i].order=i+1;
         return rows;
     }
-    public static string Publish(string root, IList<Row> rows, bool capture, bool auto, int refreshSeconds=3, int gameFontSize=22, long settingsRevision=0, GameDraft draft=null,ComposeStatus compose=null) {
+    static void AppendChannels(StringBuilder lua,string name,IList<int> channels) {
+        var values=new SortedSet<int>();
+        if(channels!=null)foreach(int channel in channels) {
+            if(channel < -999999999 || channel > 999999999 || CaptureProtocol.IsNpcChannel(channel))continue;
+            values.Add(channel);
+        }
+        while(values.Count>64)values.Remove(values.Max);
+        lua.Append(",").Append(name).Append("={");
+        foreach(int channel in values)lua.Append(channel.ToString(CultureInfo.InvariantCulture)).Append(',');
+        lua.Append("}");
+    }
+    public static string Publish(string root, IList<Row> rows, bool capture, bool auto, int refreshSeconds=3, int gameFontSize=22, long settingsRevision=0, GameDraft draft=null,ComposeStatus compose=null,ServiceStatus service=null,IList<int> observedChannels=null,IList<int> hiddenChannels=null,long channelRevision=0,long highlightRevision=0,bool highlightEnabled=false,string highlightKeywords="",string highlightColor="gold",int queueCount=0,int queueCapacity=200,int oldestWaitSeconds=0,string queueState=null) {
         string target=Addon(root);Plain(target);
         if(!OwnedMarker(target)) throw new IOException("请先安装 LB_Allods_ChatBridge。");
         string revision=DateTime.UtcNow.ToString("yyyyMMddHHmmssfff")+Guid.NewGuid().ToString("N").Substring(0,4);
-        refreshSeconds=Math.Max(2,Math.Min(60,refreshSeconds));gameFontSize=gameFontSize>=28?30:gameFontSize>=24?26:22;settingsRevision=Math.Max(0,settingsRevision);
-        var lua=new StringBuilder("-- Generated data only; never contains API credentials.\nGlobal(\"CBReturnData\",{revision=\""+revision+"\",capture="+(capture?"true":"false")+",auto="+(auto?"true":"false")+",refreshSeconds="+refreshSeconds+",settingsRevision="+settingsRevision.ToString(CultureInfo.InvariantCulture));
+        refreshSeconds=Math.Max(2,Math.Min(60,refreshSeconds));gameFontSize=gameFontSize>=28?30:gameFontSize>=24?26:22;settingsRevision=Math.Max(0,settingsRevision);channelRevision=Math.Max(0,Math.Min(channelRevision,9999999999999L));highlightRevision=Math.Max(0,Math.Min(highlightRevision,9999999999999L));
+        queueCapacity=Math.Max(1,Math.Min(5000,queueCapacity));if(queueCount<0||queueCount>queueCapacity||oldestWaitSeconds<0||oldestWaitSeconds>359999)throw new IOException("翻译队列状态无效。");
+        queueState=queueState??(capture?"idle":"paused");if(!Regex.IsMatch(queueState,@"\A(idle|waiting|processing|paused)\z"))throw new IOException("翻译队列状态无效。");
+        var highlightColors=new HashSet<string>(StringComparer.Ordinal){"gold","cyan","pink","green"};if(!highlightColors.Contains(highlightColor))throw new IOException("重点词颜色无效。");
+        List<string> highlightTerms;try {highlightTerms=GameGlossary.ParseHighlightKeywords(highlightKeywords);}catch(ArgumentException ex) {throw new IOException("重点词设置无效。",ex);}
+        string highlightHex=HexDraft(String.Join("\n",highlightTerms.ToArray()));
+        var lua=new StringBuilder("-- Generated data only; never contains API credentials.\nGlobal(\"CBReturnData\",{revision=\""+revision+"\",capture="+(capture?"true":"false")+",auto="+(auto?"true":"false")+",refreshSeconds="+refreshSeconds+",settingsRevision="+settingsRevision.ToString(CultureInfo.InvariantCulture)+",highlightRevision="+highlightRevision.ToString(CultureInfo.InvariantCulture)+",queueState=\""+queueState+"\",queueCount="+queueCount+",queueCapacity="+queueCapacity+",oldestWaitSeconds="+oldestWaitSeconds+",channelRevision="+channelRevision.ToString(CultureInfo.InvariantCulture));
+        AppendChannels(lua,"observedChannels",observedChannels);AppendChannels(lua,"hiddenChannels",null);
+        if(service!=null) {
+            string message=service.Message??"";
+            if(!Regex.IsMatch(service.State??"",@"\A(error|warning)\z")||String.IsNullOrWhiteSpace(message)||GameDraftEncoding.GetByteCount(message)>500||Regex.IsMatch(message,@"[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]"))throw new IOException("翻译服务状态无效。");
+            lua.Append(",serviceState=\"").Append(service.State).Append("\",serviceMessageGbk=\"").Append(Hex(message)).Append("\"");
+        }
         if(draft!=null) {
             if(!Regex.IsMatch(draft.Id,@"\A[a-f0-9]{32}\z")||draft.Gbk.Length>16000)throw new IOException("聊天草稿无法编码，未填入游戏。");
             lua.Append(",gameEncoding=936,draftRevision=\"").Append(draft.Id).Append("\",draftGbk=\"").Append(draft.Gbk).Append("\"");
@@ -191,7 +213,7 @@ public static class Bridge {
                .Append("\",composeMessageGbk=\"").Append(Hex(compose.Message)).Append("\",composeInputGbk=\"").Append(String.IsNullOrEmpty(compose.Input)?"":HexDraft(ComposeRequest.ValidateInput(compose.Input))).Append("\"");
             if(draft!=null&&draft.Id==compose.DraftRevision)lua.Append(",composeDraftRevision=\"").Append(draft.Id).Append("\"");
         }
-        lua.Append(",settings={fontSize=").Append(gameFontSize).Append("},rowOrder=\"oldest-first\",rows={\n");
+        lua.Append(",settings={fontSize=").Append(gameFontSize).Append(",highlightEnabled=").Append(highlightEnabled?"true":"false").Append(",highlightKeywordsGbk=\"").Append(highlightHex).Append("\",highlightColor=\"").Append(highlightColor).Append("\"},rowOrder=\"oldest-first\",rows={\n");
         var ids=new HashSet<string>(StringComparer.Ordinal);
         for(int i=Math.Max(0,rows.Count-MaximumHistoryRows);i<rows.Count;i++) {
             Row r=rows[i];if(!ValidRowId(r.id)||!ids.Add(r.id)) {r.id=Guid.NewGuid().ToString("N");ids.Add(r.id);}
@@ -285,6 +307,8 @@ public static class Program {
             if(args.Length==1&&args[0]=="--package-tests") {Distribution.RunPackageTests();return 0;}
             if(args.Length==1&&args[0]=="--discovery-tests") {DiscoveryTests.Run();return 0;}
             if(args.Length==1&&args[0]=="--provider-tests") {TranslationServices.RunTests();return 0;}
+            if(args.Length==1&&args[0]=="--cache-tests") {TranslationCache.RunTests();return 0;}
+            if(args.Length==1&&args[0]=="--diagnostics-tests") {RuntimeDiagnostics.RunTests();return 0;}
             if(args.Length==1&&args[0]=="--lifetime-tests") {Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);AppLifetime.RunTests();return 0;}
             if(args.Length==2&&args[0]=="--ui-fixture") {Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);using(var app=new App(null,false,true))app.CaptureFixture(args[1]);return 0;}
             if(args.Length>=1&&args[0]=="--probe") {
@@ -329,7 +353,11 @@ public static class HistoryTests {
             var rows=Bridge.ReadRows(root);Check(rows.Count==Bridge.MaximumHistoryRows&&rows[0].who=="player3"&&rows[7].who=="player10","legacy newest-first history was not normalized to the latest eight in chat order");
             Check(rows[0].id=="legacy-legacy094-8"&&rows[7].id=="legacy-legacy094-1"&&rows[0].order==1&&rows[7].order==8,"legacy ids or normalized orders do not match Lua migration");
             string firstId=rows[0].id;rows[0].order=1234567890123L;rows[7].order=9000000000000000L;
-            Bridge.Publish(root,rows,true,true);string published=File.ReadAllText(file);Check(published.Contains("rowOrder=\"oldest-first\"")&&published.Contains("id=\""+firstId+"\""),"publication has no explicit chat order or stable id");
+            var observed=new List<int>();for(int channel=70;channel>=0;channel--)observed.Add(channel);observed.Add(-10003);observed.Add(1000000000);
+            Bridge.Publish(root,rows,true,true,3,22,0,null,null,null,observed,new List<int>{3021,3021,-10003,1000000000},42);string published=File.ReadAllText(file);Check(published.Contains("rowOrder=\"oldest-first\"")&&published.Contains("id=\""+firstId+"\""),"publication has no explicit chat order or stable id");
+            Match observedMatch=Regex.Match(published,@"observedChannels=\{(?<items>[^}]*)\}");Match hiddenMatch=Regex.Match(published,@"hiddenChannels=\{(?<items>[^}]*)\}");var expectedChannels=new List<string>();for(int channel=0;channel<64;channel++)expectedChannels.Add(channel.ToString(CultureInfo.InvariantCulture));
+            Check(observedMatch.Success&&observedMatch.Groups["items"].Value==String.Join(",",expectedChannels)+","&&hiddenMatch.Success&&hiddenMatch.Groups["items"].Value=="", "published observations were not bounded or legacy hidden channels were retained");
+            Check(published.Contains("channelRevision=42"),"publication lost independent channel revision");
             var restored=Bridge.ReadRows(root);Check(restored.Count==Bridge.MaximumHistoryRows,"roundtrip lost history");
             for(int i=0;i<rows.Count;i++)Check(restored[i].id==rows[i].id&&restored[i].order==rows[i].order&&restored[i].who==rows[i].who&&restored[i].channel==rows[i].channel&&restored[i].original==rows[i].original&&restored[i].chinese==rows[i].chinese,"roundtrip changed a history field");
             Bridge.Publish(root,restored,false,true);var republished=Bridge.ReadRows(root);Check(republished[0].id==firstId&&republished[0].order==1234567890123L,"republish/restart changed a stable message id or order");

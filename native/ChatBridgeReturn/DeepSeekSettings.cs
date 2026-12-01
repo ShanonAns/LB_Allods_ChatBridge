@@ -5,7 +5,12 @@ using System.Text;
 using System.Web.Script.Serialization;
 
 namespace ChatBridgeReturn {
-public sealed class DeepSeekException : IOException {public readonly int Status;public DeepSeekException(int status,string message):base(message) {Status=status;}}
+public enum TranslationFailureKind { Unknown, RequestInterval, QuotaExhausted, QuotaOrRateLimited }
+public sealed class DeepSeekException : IOException {
+    public readonly int Status;public readonly TranslationFailureKind Kind;
+    public DeepSeekException(int status,string message):this(status,message,TranslationFailureKind.Unknown) {}
+    public DeepSeekException(int status,string message,TranslationFailureKind kind):base(message) {Status=status;Kind=kind;}
+}
 public static class DeepSeekSettings {
     public const string Endpoint="https://api.deepseek.com/chat/completions";
     public const string Model="deepseek-flash";
