@@ -144,7 +144,7 @@ CBReturnData.rowOrder='oldest-first'
 CBReturnData.highlightRevision=1
 CBReturnData.queueState='processing';CBReturnData.queueCount=2;CBReturnData.queueCapacity=200;CBReturnData.oldestWaitSeconds=17
 CBReturnData.settings={highlightEnabled=true,highlightKeywordsGbk=__HIGHLIGHTS_HEX__,highlightColor='cyan'}
-CBReturnData.rows={{id='linked',channel=77,who='',orig=__ORIGINAL_HEX__,zh=__LINKED_WITH_KEYWORDS_HEX__}}
+CBReturnData.rows={{id='linked',channel=77,who='',orig=__ORIGINAL_HEX__,zh=__LINKED_WITH_KEYWORDS_HEX__,objects=__ORIGINAL_OBJECTS__,translatedObjects=__TRANSLATED_OBJECTS__}}
 reload()
 local colored,originalColored,originalRendered={}, {}, {}
 local seenItem,seenMedal,seenOriginalItem,seenOriginalMedal=false,false,false,false
@@ -158,10 +158,10 @@ local function collectPage()
       for color,index in line.format:gmatch("<span color='([^']+)'><r name='part(%d+)' parsing='no'/></span>") do
         local value=line.values['part'..index]
         assert(value,'valued object fragment missing')
-        if color=='0xFFD6A6FF' or color=='0xFFFFD778' then colored[#colored+1]=value end
-        seenItem=seenItem or color=='0xFFD6A6FF';seenMedal=seenMedal or color=='0xFFFFD778'
+        if color=='0xFF00E526' or color=='0xFFFFD778' then colored[#colored+1]=value end
+        seenItem=seenItem or color=='0xFF00E526';seenMedal=seenMedal or color=='0xFFFFD778'
         if color=='0xFF56D5E4' then
-          assert(value:lower()~='xlfm' and not value:find(__ITEM_LABEL__,1,true),'keyword color overrode category color or matched an abbreviation substring')
+          assert(value:lower()~='xlfm' and not value:find(__ITEM_LABEL__,1,true),'keyword color overrode object quality color or matched an abbreviation substring')
           assert(value:lower()=='lfm' or value:lower()=='wtb' or value==__COIN__,'unexpected translation keyword highlight')
           seenTranslationHighlight=seenTranslationHighlight or value:lower()=='lfm' or value:lower()=='wtb' or value==__COIN__
           translationHighlightCount=translationHighlightCount+1
@@ -170,8 +170,8 @@ local function collectPage()
       for color,index in line.format:gmatch("<span color='([^']+)'><r name='originalPart(%d+)' parsing='no'/></span>") do
         local value=line.values['originalPart'..index]
         assert(value,'valued original fragment missing')
-        if color=='0xFFD6A6FF' or color=='0xFFFFD778' then originalColored[#originalColored+1]=value end
-        seenOriginalItem=seenOriginalItem or color=='0xFFD6A6FF';seenOriginalMedal=seenOriginalMedal or color=='0xFFFFD778'
+        if color=='0xFF00E526' or color=='0xFFFFD778' then originalColored[#originalColored+1]=value end
+        seenOriginalItem=seenOriginalItem or color=='0xFF00E526';seenOriginalMedal=seenOriginalMedal or color=='0xFFFFD778'
         if color=='0xFF56D5E4' then
           assert(value:lower()=='lfm' or value:lower()=='wtb' or value==__COIN__,'unexpected original keyword highlight')
           seenOriginalHighlight=seenOriginalHighlight or value:lower()=='lfm' or value:lower()=='wtb' or value==__COIN__;originalHighlightCount=originalHighlightCount+1
@@ -201,11 +201,11 @@ for attempt=1,100 do
   if before==mainForm.children.Page.values.value then break end
 end
 assert(seenItem and seenMedal,'items/achievements did not receive independent colors')
-assert(seenOriginalItem and seenOriginalMedal,'original item/achievement labels did not receive category colors')
+assert(seenOriginalItem and seenOriginalMedal,'original item/achievement labels did not receive object quality colors')
 assert(seenTranslationHighlight and seenOriginalHighlight,'user keywords were not highlighted in both translation and original')
 assert(translationHighlightCount==3 and originalHighlightCount==3,'ASCII abbreviation matching or CP936 keyword boundaries failed')
 assert(table.concat(colored):gsub('\n','')==__LINKED__,'long safe object labels lost text or color at pagination boundary')
-assert(table.concat(originalColored):gsub('\n','')==__LINKED__,'original object labels lost category colors at pagination boundary')
+assert(table.concat(originalColored):gsub('\n','')==__LINKED__,'original object labels lost object quality colors at pagination boundary')
 assert(table.concat(originalRendered):gsub('\n','')==' ('..__ORIGINAL__..')','original parentheses or text were not preserved')
 assert(sendCount==0,'draft test sent player chat')
 local highlightedRows=CBReturnData.rows
@@ -240,7 +240,7 @@ assert(not w.SettingsPanel.visible and not w.WarmSettingsPanel.visible and not w
 click('Settings');click('ThemeSelect');click('ThemeNative')
 assert(w.ReaderPanel.visible and not w.WarmReaderPanel.visible and not w.IceReaderPanel.visible and w.SettingsPanel.visible,'native theme backgrounds failed to restore')
 
-print('PASS: native input hidden/protected wait without consuming, delayed frame sync, model AND visible text confirmation, silent no-op/model-only failure, strict CP936, GUID IDs, durable single write across timer/reload, config failures, no sending; queue states, persistent literal keyword highlights, original/category coloring and parentheses, safe object values and theme backgrounds')
+print('PASS: native input hidden/protected wait without consuming, delayed frame sync, model AND visible text confirmation, silent no-op/model-only failure, strict CP936, GUID IDs, durable single write across timer/reload, config failures, no sending; queue states, persistent literal keyword highlights, original/object quality coloring and parentheses, safe object values and theme backgrounds')
 '''
 
 
@@ -251,6 +251,11 @@ def main():
     item = '【物品：' + '神秘长剑' * 40 + '<rs>danger</rs>】'
     medal = '【成就：旅行者】'
     linked = item + medal
+    visible_linked = '[' + item[4:-1] + ']' + '[' + medal[4:-1] + ']'
+    def object_metadata(prefix):
+        start = len(prefix.encode('gbk')) + 1
+        item_size, medal_size = len(item.encode('gbk')), len(medal.encode('gbk'))
+        return f'{start},{item_size},FF00E526;{start + item_size},{medal_size},FFFFD778'
     original = 'LFM ' + linked + ' WTB 金币'
     translated = 'lfm XLFM 金币 ' + linked + ' wTb'
     with tempfile.TemporaryDirectory(prefix='cb-draft-') as directory:
@@ -263,7 +268,7 @@ def main():
             '__BRIDGE__': fixture.literal((addon / 'Bridge.lua').as_posix()),
             '__RUSSIAN__': fixture.lua_bytes(russian.encode('gbk')),
             '__RUSSIAN_HEX__': fixture.literal(russian.encode('gbk').hex().upper()),
-            '__LINKED__': fixture.lua_bytes(linked.encode('gbk')),
+            '__LINKED__': fixture.lua_bytes(visible_linked.encode('gbk')),
             '__LINKED_HEX__': fixture.literal(linked.encode('gbk').hex().upper()),
             '__ORIGINAL_HEX__': fixture.literal(original.encode('gbk').hex().upper()),
             '__LINKED_WITH_KEYWORDS_HEX__': fixture.literal(translated.encode('gbk').hex().upper()),
@@ -275,7 +280,9 @@ def main():
             '__QUEUE_WAITING__': fixture.lua_bytes('队列:待处理'.encode('gbk')),
             '__QUEUE_PAUSED__': fixture.lua_bytes('队列:已暂停'.encode('gbk')),
             '__QUEUE_IDLE__': fixture.lua_bytes('队列:空闲'.encode('gbk')),
-            '__ORIGINAL__': fixture.lua_bytes(original.encode('gbk')),
+            '__ORIGINAL__': fixture.lua_bytes(('LFM ' + visible_linked + ' WTB 金币').encode('gbk')),
+            '__ORIGINAL_OBJECTS__': fixture.literal(object_metadata('LFM ')),
+            '__TRANSLATED_OBJECTS__': fixture.literal(object_metadata('lfm XLFM 金币 ')),
         }
         for key, value in values.items():
             text = text.replace(key, value)

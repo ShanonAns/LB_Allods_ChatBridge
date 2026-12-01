@@ -12,12 +12,35 @@ end
 local function hex(value)
   return (value:gsub(".",function(c) return string.format("%02X",string.byte(c)) end))
 end
--- The transport only carries plain CP936 text. Keep object kind explicit so
--- an item or medal is not indistinguishable from ordinary message prose. These
--- are visible labels, not claims of a recreated native tooltip/link.
+-- Keep object kind explicit in the plain CP936 text. CHAT3 also carries bounded
+-- object metadata; player text is never interpreted as a format or an object.
 local itemOpen=string.char(0xA1,0xBE,0xCE,0xEF,0xC6,0xB7,0xA3,0xBA)
 local medalOpen=string.char(0xA1,0xBE,0xB3,0xC9,0xBE,0xCD,0xA3,0xBA)
 local objectClose=string.char(0xA1,0xBF)
+-- Client-supplied ModdingDocuments: ValuedObject:GetId() returns an ObjectId
+-- for items, itemLib.GetQuality(id) returns {quality=ITEM_QUALITY_...}, and
+-- EnumItemQuality documents the matching UI RGB values. Compare runtime
+-- constants rather than assuming their numeric enum values or guessing by name.
+local qualityColors={
+  {"ITEM_QUALITY_JUNK","FF999999"},{"ITEM_QUALITY_GOODS","FFDCDCDC"},
+  {"ITEM_QUALITY_COMMON","FF00E526"},{"ITEM_QUALITY_UNCOMMON","FF2080FF"},
+  {"ITEM_QUALITY_RARE","FFC040FF"},{"ITEM_QUALITY_EPIC","FFFF8000"},
+  {"ITEM_QUALITY_LEGENDARY","FF00FFD2"},{"ITEM_QUALITY_RELIC","FFE0FF40"},
+  {"ITEM_QUALITY_DRAGON","FFFB5EAD"},
+}
+local function itemColor(value)
+  if not itemLib or type(itemLib.GetQuality)~="function" then return "00000000" end
+  local ok,info=pcall(function() return itemLib.GetQuality(value:GetId()) end)
+  if ok and type(info)=="table" and info.quality~=nil then
+    for _,entry in ipairs(qualityColors) do
+      local quality=_G[entry[1]]
+      if quality~=nil and quality==info.quality then return entry[2] end
+    end
+  end
+  -- A remote/expired item can be unavailable. Keep the message and use a
+  -- neutral display fallback instead of inventing a purple item quality.
+  return "00000000"
+end
 local sequence,clock=0,0
 local generation=1
 local function persistCaptureState()
@@ -62,7 +85,13 @@ local function emit(item)
     end
     who=who:sub(1,last)
   end
-  log("CHAT2|"..prefix.."|"..hex(who).."|"..hex(item.body))
+  if item.spans and #item.spans>0 then
+    local encoded={}
+    for _,span in ipairs(item.spans) do
+      encoded[#encoded+1]=span.start..","..span.length..","..span.color
+    end
+    log("CHAT3|"..prefix.."|"..hex(who).."|"..hex(item.body).."|"..table.concat(encoded,";"))
+  else log("CHAT2|"..prefix.."|"..hex(who).."|"..hex(item.body)) end
 end
 local pending={}
 local previousTime=0
@@ -98,11 +127,11 @@ local function accept(item)
   end
   pending[#pending+1]=item
 end
-local function identity(p,source,body,objects)
+local function identity(p,source,body,objects,spans)
   local channel=tonumber(p.chatType) or -1
   if channel~=math.floor(channel) or math.abs(channel)>999999999 then channel=-1 end
   local who=text(p.sender)
-  return {channel=channel,who=who,body=body,source=source,objects=objects,
+  return {channel=channel,who=who,body=body,source=source,objects=objects,spans=spans,
     envelope=tostring(channel).."\30"..who.."\30"..text(p.recipient).."\30"..tostring(p.isEcho==true)}
 end
 local function plain(p)
@@ -115,25 +144,31 @@ local function rich(p)
   local indices={}
   for index in pairs(p.messages) do if type(index)=="number" and index>=0 and index==math.floor(index) then indices[#indices+1]=index end end
   table.sort(indices)
-  local parts,objects={},false
+  local parts,objects,spans,size={},false,{},0
+  local function append(value) parts[#parts+1]=value;size=size+#value end
   for _,index in ipairs(indices) do
     local part=p.messages[index]
     if type(part)=="table" then
-      if part.text then parts[#parts+1]=text(part.text) end
+      if part.text then append(text(part.text)) end
       for _,kind in ipairs({"item","medal"}) do
         if part[kind] then
           objects=true
           local ok,value=pcall(function() return part[kind]:GetText() end)
           if ok then
             local label=kind=="item" and itemOpen or medalOpen
-            parts[#parts+1]=label..text(value)..objectClose
+            local formatted=label..text(value)..objectClose
+            if #spans<32 then
+              spans[#spans+1]={start=size+1,length=#formatted,
+                color=kind=="item" and itemColor(part[kind]) or "00000000"}
+            end
+            append(formatted)
           else failure("object_text") end
         end
       end
     end
   end
   local body=table.concat(parts)
-  if body~="" then accept(identity(p,"rich",body,objects)) end
+  if body~="" then accept(identity(p,"rich",body,objects,spans)) end
 end
 local function emote(p)
   if type(p)~="table" then return end

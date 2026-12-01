@@ -12,7 +12,7 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 namespace ChatBridgeReturn {
-public sealed class Row { public string id, who, original, chinese; public long order; public int channel=-1,attempts; public bool automatic; public DateTime queuedUtc; }
+public sealed class Row { public string id, who, original, chinese, objects, translatedObjects; public long order; public int channel=-1,attempts; public bool automatic; public DateTime queuedUtc; }
 public sealed class GameDraft {
     public readonly string Id,Text,Gbk,Language;
     public readonly DateTime CreatedUtc;
@@ -163,11 +163,12 @@ public static class Bridge {
         string data=File.ReadAllText(file);
         var revision=Regex.Match(data,@"\brevision=""([A-Za-z0-9_-]{1,80})""");string oldRevision=revision.Success?revision.Groups[1].Value:"empty";
         bool oldestFirst=Regex.IsMatch(data,@"\browOrder=""oldest-first""");int index=0;
-        foreach(Match m in Regex.Matches(data,@"\{who=""(?<who>[0-9A-F]*)"",orig=""(?<orig>[0-9A-F]*)"",zh=""(?<zh>[0-9A-F]*)""(?:,channel=(?<channel>-?\d+))?(?:,id=""(?<id>[^""\r\n]*)"")?(?:,order=(?<order>-?\d+))?\}")) {
+        foreach(Match m in Regex.Matches(data,@"\{who=""(?<who>[0-9A-F]*)"",orig=""(?<orig>[0-9A-F]*)"",zh=""(?<zh>[0-9A-F]*)""(?:,channel=(?<channel>-?\d+))?(?:,id=""(?<id>[^""\r\n]*)"")?(?:,order=(?<order>-?\d+))?(?:,objects=""(?<objects>[0-9A-Fa-f,;]*)"",translatedObjects=""(?<translatedObjects>[0-9A-Fa-f,;]*)"")?\}")) {
             index++;int channel=-1;if(m.Groups["channel"].Success)Int32.TryParse(m.Groups["channel"].Value,out channel);
             string id=m.Groups["id"].Success?m.Groups["id"].Value:null;if(!ValidRowId(id))id="legacy-"+oldRevision+"-"+index.ToString(CultureInfo.InvariantCulture);
             long order=0;if(m.Groups["order"].Success)Int64.TryParse(m.Groups["order"].Value,out order);if(order<0||order>MaximumRowOrder)order=0;
-            rows.Add(new Row{id=id,order=order,channel=channel,who=Unhex(m.Groups["who"].Value),original=Unhex(m.Groups["orig"].Value),chinese=Unhex(m.Groups["zh"].Value)});
+            var row=new Row{id=id,order=order,channel=channel,who=Unhex(m.Groups["who"].Value),original=Unhex(m.Groups["orig"].Value),chinese=Unhex(m.Groups["zh"].Value),objects=m.Groups["objects"].Value,translatedObjects=m.Groups["translatedObjects"].Value};
+            List<ChatObjectSpan> spans;if(!ChatObjects.TryRead(row.original,row.objects,out spans))row.objects=null;if(!ChatObjects.TryRead(row.chinese,row.translatedObjects,out spans))row.translatedObjects=null;rows.Add(row);
         }
         if(!oldestFirst) {if(rows.Count>MaximumHistoryRows)rows.RemoveRange(MaximumHistoryRows,rows.Count-MaximumHistoryRows);rows.Reverse();}
         else if(rows.Count>MaximumHistoryRows)rows.RemoveRange(0,rows.Count-MaximumHistoryRows);
@@ -220,7 +221,8 @@ public static class Bridge {
             if(r.order<=0||r.order>MaximumRowOrder)r.order=i+1;
             string who=Hex(r.who),original=Hex(r.original),chinese=Hex(r.chinese);
             if(who.Length>16000||original.Length>16000||chinese.Length>16000)throw new IOException("译文字段超过安全大小上限，未更新游戏文件。");
-            lua.Append("{who=\""+who+"\",orig=\""+original+"\",zh=\""+chinese+"\",channel="+r.channel+",id=\""+r.id+"\",order="+r.order.ToString(CultureInfo.InvariantCulture)+"},\n");
+            ChatObjects.Read(r.original,r.objects);ChatObjects.Read(r.chinese,r.translatedObjects);
+            lua.Append("{who=\""+who+"\",orig=\""+original+"\",zh=\""+chinese+"\",channel="+r.channel+",id=\""+r.id+"\",order="+r.order.ToString(CultureInfo.InvariantCulture)+",objects=\""+(r.objects??"")+"\",translatedObjects=\""+(r.translatedObjects??"")+"\"},\n");
         }
         lua.Append("}})\n");string payload=lua.ToString();
         if(Encoding.UTF8.GetByteCount(payload)>MaximumInitialBytes)throw new IOException("译文数据超过安全大小上限，未更新游戏文件。");
@@ -303,6 +305,7 @@ public static class Program {
         try {
             if(args.Length==2&&args[0]=="--install-only") {Bridge.Install(Bridge.Root(args[1]));Console.WriteLine("LB_Allods_ChatBridge installed/upgraded; existing data preserved; no game process started.");return 0;}
             if(args.Length==1&&args[0]=="--history-tests") {HistoryTests.Run();return 0;}
+            if(args.Length==1&&args[0]=="--object-tests") {ChatObjectTests.Run();return 0;}
             if(args.Length==1&&args[0]=="--transport-tests") {TransportTests.Run();return 0;}
             if(args.Length==1&&args[0]=="--package-tests") {Distribution.RunPackageTests();return 0;}
             if(args.Length==1&&args[0]=="--discovery-tests") {DiscoveryTests.Run();return 0;}

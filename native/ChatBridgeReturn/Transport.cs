@@ -45,9 +45,18 @@ public sealed class ComposeRequest {
 }
 public static class CaptureProtocol {
     static readonly Regex Current = new Regex(@"CBRETURN\|(?<kind>CHAT2|SEEN2)\|(?<session>[A-Za-z0-9_-]{1,80})\|(?<seq>\d{1,12})\|(?<channel>-?\d{1,9})(?:\|(?<who>[A-Fa-f0-9]{0,480})\|(?<text>[A-Fa-f0-9]{2,16000}))?\s*$", RegexOptions.Compiled);
+    static readonly Regex Objects = new Regex(@"CBRETURN\|CHAT3\|(?<session>[A-Za-z0-9_-]{1,80})\|(?<seq>\d{1,12})\|(?<channel>-?\d{1,9})\|(?<who>[A-Fa-f0-9]{0,480})\|(?<text>[A-Fa-f0-9]{2,16000})\|(?<objects>[0-9A-Fa-f,;]{1,1024})[ \t\r]*$",RegexOptions.Compiled);
     static readonly Regex Legacy = new Regex(@"CBRETURN\|CHAT\|(-?\d{1,9})\|([A-Fa-f0-9]{0,480})\|([A-Fa-f0-9]{2,16000})\s*$", RegexOptions.Compiled);
     public static bool TryRead(string line, out CaptureEvent result) {
-        result=null; var m=Current.Match(line); int channel;
+        result=null;if(line==null||line.Length>18000)return false;int channel;var rich=Objects.Match(line);
+        if(rich.Success&&Int32.TryParse(rich.Groups["channel"].Value,out channel)) {
+            try {
+                var row=new Row{channel=channel,who=Bridge.Unhex(rich.Groups["who"].Value),original=Bridge.Unhex(rich.Groups["text"].Value),objects=rich.Groups["objects"].Value,automatic=true};
+                List<ChatObjectSpan> spans;if(!ChatObjects.TryRead(row.original,row.objects,out spans)||spans.Count==0)return false;
+                result=new CaptureEvent{Channel=channel,Id=rich.Groups["session"].Value+":"+rich.Groups["seq"].Value,Row=row};return true;
+            }catch(FormatException) {return false;}
+        }
+        var m=Current.Match(line);
         if(m.Success && Int32.TryParse(m.Groups["channel"].Value,out channel)) {
             bool payload=m.Groups["kind"].Value=="CHAT2";
             if(payload && !m.Groups["text"].Success) return false;
@@ -103,7 +112,11 @@ public static class TranslationLanguage {
             else if(Char.IsLetter(prose,i)&&!(scalar>='A'&&scalar<='Z'||scalar>='a'&&scalar<='z'))return false;
             if(Char.IsSurrogatePair(prose,i))i++;
         }
-        var words=LatinWords.Matches(prose);bool signal=false,gameIntent=false,gameWord=false;int letters=0,proseWords=0,proseLetters=0;
+        var words=LatinWords.Matches(prose);
+        // Object names and labels are not Chinese prose. A short foreign body
+        // must remain eligible exactly as it is without a linked object.
+        if(han==0&&words.Count>0)return false;
+        bool signal=false,gameIntent=false,gameWord=false;int letters=0,proseWords=0,proseLetters=0;
         foreach(Match word in words) {
             letters+=word.Length;if(EnglishSignals.Contains(word.Value))signal=true;
             if(GameIntents.Contains(word.Value))gameIntent=true;
@@ -143,13 +156,15 @@ public sealed class ChatBuffer {
         Payloads++;
         string original=item.Row.original;
         if(String.IsNullOrWhiteSpace(original)) {Filtered++;return true;}
-        if(TranslationLanguage.ShouldSkipChinese(original)) {ChineseSkipped++;Filtered++;return true;}
+        var objectSpans=ChatObjects.Read(original,item.Row.objects);
+        if(objectSpans.Count==0&&TranslationLanguage.ShouldSkipChinese(original)) {ChineseSkipped++;Filtered++;return true;}
         if(!AcceptsChannel(item.Channel)) {ContentFiltered++;Filtered++;return true;}
         // Split long input without splitting UTF-16 surrogate pairs; never silently truncate.
         for(int start=0;start<original.Length;) {
             int length=Math.Min(1500,original.Length-start);
+            foreach(var span in objectSpans)if(span.Start<start+length&&span.Start+span.Length>start+length) {length=span.Start>start?span.Start-start:span.Length;break;}
             if(start+length<original.Length && Char.IsHighSurrogate(original[start+length-1])) length--;
-            var row=new Row {who=item.Row.who,original=original.Substring(start,length),channel=item.Channel,automatic=true,order=++OrderSequence,queuedUtc=DateTime.UtcNow};
+            var row=new Row {who=item.Row.who,original=original.Substring(start,length),objects=ChatObjects.Slice(original,objectSpans,start,length),channel=item.Channel,automatic=true,order=++OrderSequence,queuedUtc=DateTime.UtcNow};
             if(pending.Count>=Capacity) Dropped++; else pending.AddLast(row);
             start+=length;
         }
@@ -303,6 +318,12 @@ public static class TransportTests {
             Check(TranslationLanguage.ShouldSkipChinese(chinese),"Chinese text/name/item unnecessarily translated: "+chinese);
         foreach(string foreign in new[]{"Привет, герой!","Hello, where is the castle?","李明: Привет, where is the group?","你好，please help me find the portal.","李明 hello friend","Привет [中文物品]","勇士 こんにちは","勇士 안녕하세요","你好，Where is it?","李明 LFM astral","李明 WTS mount","张三 tank heal pls","张三 TANK HEAL PLS","队员 WTB gear","李明 lfg heroic","李明 pls invite"})
             Check(!TranslationLanguage.ShouldSkipChinese(foreign),"foreign/mixed speech was suppressed: "+foreign);
+        foreach(string objectOnly in new[]{"【物品：印戒 战争遗产】","[印戒 战争遗产]","【物品：印戒 战争遗产】 【物品：第二件装备】","123 【物品：印戒 战争遗产】","出售【物品：印戒 战争遗产】","你好，获得【物品：Sword of Light】。"})
+            Check(TranslationLanguage.ShouldSkipChinese(objectOnly),"Chinese/object-only content unnecessarily translated: "+objectOnly);
+        foreach(string itemSpeech in new[]{"hi guys 【物品：印戒 战争遗产】","guys [印戒 战争遗产]","hi 【物品：印戒 战争遗产】","DPS 【物品：印戒 战争遗产】","gg 【成就：中文成就】","【物品：印戒 战争遗产】 nice","hi 【物品：印戒 战争遗产】 guys 【物品：第二件装备】","Привет 【物品：印戒 战争遗产】"})
+            Check(!TranslationLanguage.ShouldSkipChinese(itemSpeech),"Short foreign speech with a linked object was suppressed: "+itemSpeech);
+        var equipment=new ChatBuffer();equipment.Observe(Payload("lang:item",77,"hi guys 【物品：印戒 战争遗产】"),true);
+        Check(equipment.Count==1&&equipment.ChineseSkipped==0&&equipment.Take().original=="hi guys 【物品：印戒 战争遗产】","Equipment speech was lost before translation");
         var buffer=new ChatBuffer();buffer.Observe(Payload("lang:1",77,"玩家已经在说中文。"),true);buffer.Observe(Payload("lang:2",-10003,"Привет, герой!"),true);buffer.Observe(Payload("lang:3",-10004,"Story dialogue"),true);
         Check(buffer.Received==3&&buffer.ChineseSkipped==1&&buffer.Filtered==3&&buffer.ContentFiltered==2&&buffer.Count==0,"Chinese player chat or legacy NPC was not filtered");
         Check(CaptureProtocol.ChannelName(-10003)=="NPC 说话"&&CaptureProtocol.ChannelName(-10004)=="NPC 剧情对话","Legacy NPC categories no longer recognizable");

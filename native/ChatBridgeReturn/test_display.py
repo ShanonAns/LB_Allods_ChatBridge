@@ -373,6 +373,61 @@ CBReturnData.rowOrder='oldest-first'
   end
   saved.theme='native';assert(loadfile(__BRIDGE__))()
 end
+-- Captured object byte ranges retain their own quality independently from
+-- translated prose, channel CSS, muted originals and all seven themes.
+local qualityRows,qualityOriginal,qualityTheme=CBReturnData.rows,saved.showOriginal,saved.theme
+local itemOpening=string.char(0xA1,0xBE,0xCE,0xEF,0xC6,0xB7,0xA3,0xBA)
+local itemClosing=string.char(0xA1,0xBF)
+local itemName=string.char(0xD3,0xA1,0xBD,0xE4)
+local linkedItem=itemOpening..'['..itemName..']'..itemClosing
+local function hexValue(value) return (value:gsub('.',function(c) return string.format('%02X',c:byte()) end)) end
+local function qualityRow(color)
+  local translation,original='ok '..linkedItem,'hi guys '..linkedItem
+  return {id='quality',channel=CHAT_TYPE_PARTY,who='',orig=hexValue(original),zh=hexValue(translation),
+    objects='9,'..#linkedItem..','..color,translatedObjects='4,'..#linkedItem..','..color}
+end
+saved.showOriginal=true
+for _,color in ipairs({'FF999999','FFDCDCDC','FF00E526','FF2080FF','FFC040FF','FFFF8000','FF00FFD2','FFE0FF40','FFFB5EAD'}) do
+  for _,theme in ipairs(themes) do
+    saved.theme=theme[1];CBReturnData.rows={qualityRow(color)}
+    assert(loadfile(__BRIDGE__))()
+    assert(bodyValue(w.Line1)=='ok ['..itemName..']','captured item has missing/doubled brackets or its internal label leaked')
+    assert(w.Line1.values.original==' (hi guys ['..itemName..'])','original metadata used translated offsets or lost the item')
+    assert(w.Line1.values.part2=='['..itemName..']' and w.Line1.values.originalPart2=='['..itemName..']','quality format no longer binds to literal item values')
+    assert(w.Line1.format:find("color='0x"..color.."'",1,true),'actual quality color missing in '..theme[1])
+    assert(w.Line1.classValues.channel_style=='LogColorBlue','item quality overwrote prose channel identity')
+    assert(w.Line1.format:find("name='part2' parsing='no'",1,true) and w.Line1.format:find("name='originalPart2' parsing='no'",1,true),'object names became parsed rich text')
+  end
+end
+saved.showOriginal=false;saved.theme='native'
+local unbracketed=itemOpening..'Sword'..itemClosing
+local bracketed=itemOpening..'[Sword]'..itemClosing
+local twoItems='ok '..unbracketed..' '..bracketed
+CBReturnData.rows={{id='two-quality',channel=CHAT_TYPE_PARTY,who='',orig='',zh=hexValue(twoItems),
+  translatedObjects='4,'..#unbracketed..',FF00E526;'..(5+#unbracketed)..','..#bracketed..',FFFF8000'}}
+assert(loadfile(__BRIDGE__))()
+assert(bodyValue(w.Line1)=='ok [Sword] [Sword]','multiple same-named objects lost order or duplicated brackets')
+assert(w.Line1.values.part2=='[Sword]' and w.Line1.values.part4=='[Sword]','same-named objects merged across separate quality spans')
+assert(w.Line1.format:find("color='0xFF00E526'",1,true) and w.Line1.format:find("color='0xFFFF8000'",1,true),'multiple item qualities were replaced with one common color')
+CBReturnData.rows={qualityRow('00000000')};assert(loadfile(__BRIDGE__))()
+assert(bodyValue(w.Line1)=='ok ['..itemName..']' and not w.Line1.format:find('0xFFD6A6FF',1,true),'unknown quality was guessed as purple or hidden')
+local qualityBody='ok '..linkedItem
+for _,bad in ipairs({'4,99999,FF00E526','5,'..#linkedItem..',FF00E526','4,'..#linkedItem..',00FFFFFF',
+  '4,'..#linkedItem..',FF00E526;', '4,'..#linkedItem..',FF00E526;4,'..#linkedItem..',FFFF8000',
+  '4,'..#linkedItem..',FF00E526X',string.rep('4,'..#linkedItem..',FF00E526;',33),'<span color="red">'}) do
+  local row=qualityRow('FF00E526');row.translatedObjects=bad;CBReturnData.rows={row};assert(loadfile(__BRIDGE__))()
+  assert(bodyValue(w.Line1)==qualityBody,'invalid quality metadata changed or hid literal chat text')
+  assert(not w.Line1.format:find('0xFF00E526',1,true),'invalid metadata entered the quality format')
+end
+local malicious=itemOpening..'<rs>x</rs>'..itemClosing
+CBReturnData.rows={{id='quality-literal',channel=77,who='',orig='',zh=hexValue(malicious),translatedObjects='1,'..#malicious..',FF00E526'}}
+assert(loadfile(__BRIDGE__))()
+assert(bodyValue(w.Line1)=='[<rs>x</rs>]' and not w.Line1.format:find('<rs>x</rs>',1,true),'item text was executed as rich markup')
+CBReturnData.rows={{id='quality-legacy',channel=77,who='',orig='',zh=hexValue(linkedItem)}}
+assert(loadfile(__BRIDGE__))()
+assert(bodyValue(w.Line1)==linkedItem and not w.Line1.format:find('0xFFD6A6FF',1,true),'legacy/typed object labels fabricated a quality color')
+CBReturnData.rows=qualityRows;saved.showOriginal=qualityOriginal;saved.theme=qualityTheme
+assert(loadfile(__BRIDGE__))()
 local exportedGlobals=_G
 _G=nil
 CBReturnData.rows[1].channel=CHAT_TYPE_PARTY

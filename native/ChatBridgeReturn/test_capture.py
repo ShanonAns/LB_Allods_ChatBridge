@@ -19,6 +19,10 @@ local dateCalls=0
 local talking=false
 local currentCue=nil
 local npcQueries=0
+local qualityEnums={'JUNK','GOODS','COMMON','UNCOMMON','RARE','EPIC','LEGENDARY','RELIC','DRAGON'}
+for index,name in ipairs(qualityEnums) do _G['ITEM_QUALITY_'..name]=index*37 end
+local qualityQueries=0
+itemLib={GetQuality=function(id) qualityQueries=qualityQueries+1;assert(type(id)=='number','invalid fixture item id');return {quality=id} end}
 Global=function(name,value) _G[name]=value end
 common={
   LogInfo=function(_,value) logs[#logs+1]=value end,
@@ -73,7 +77,9 @@ local function records()
   local result={}
   for _,value in ipairs(logs) do
     local session,seq,channel,who,body=value:match('^CBRETURN|CHAT2|([^|]+)|(%d+)|(-?%d+)|(%x*)|(%x+)$')
-    if session then result[#result+1]={session=session,seq=tonumber(seq),channel=tonumber(channel),who=who,body=body} end
+    local spans=nil
+    if not session then session,seq,channel,who,body,spans=value:match('^CBRETURN|CHAT3|([^|]+)|(%d+)|(-?%d+)|(%x*)|(%x+)|([%dA-F,;]+)$') end
+    if session then result[#result+1]={session=session,seq=tonumber(seq),channel=tonumber(channel),who=who,body=body,spans=spans} end
   end
   return result
 end
@@ -90,7 +96,7 @@ assert(saved.generation==1,'initial session generation incorrect')
 clear()
 plain('PRIVATE_FIXTURE_BODY',-2,'PRIVATE_FIXTURE_WHO')
 flush()
-assert(count('SEEN2')==1 and count('CHAT2')==0,'disabled capture emitted payload or lost reception statistic')
+assert(count('SEEN2')==1 and count('CHAT2')==0 and count('CHAT3')==0,'disabled capture emitted payload or lost reception statistic')
 for _,value in ipairs(logs) do
   assert(not value:find('PRIVATE_FIXTURE',1,true) and not value:find(hex('PRIVATE_FIXTURE_BODY'),1,true) and not value:find(hex('PRIVATE_FIXTURE_WHO'),1,true),'disabled capture leaked text/name')
 end
@@ -151,6 +157,64 @@ flush()
 all=records()
 local itemMedalBody=hex('prefix')..'A1BECEEFC6B7A3BA'..hex('[Item]')..'A1BF'..'A1BEB3C9BECDA3BA'..hex('[Medal]')..'A1BF'..hex('tail')
 assert(#all==1 and all[1].body==itemMedalBody,'zero-index/sparse parts, object order, or item/medal labels lost')
+assert(all[1].spans=='7,16,00000000;23,17,00000000','object byte spans or unknown-quality fallback incorrect')
+clear()
+local expectedColors={'FF999999','FFDCDCDC','FF00E526','FF2080FF','FFC040FF','FFFF8000','FF00FFD2','FFE0FF40','FFFB5EAD'}
+local chinese=string.char(0xD6,0xD0)
+local itemName=string.char(0xBD,0xE4,0xD6,0xB8)
+for index,name in ipairs(qualityEnums) do
+  local itemId=_G['ITEM_QUALITY_'..name]
+  events.EVENT_CHAT_MESSAGE_WITH_OBJECTS{sender='QualityFixture',chatType=5,messages={
+    [0]={text=chinese..'hi '},
+    [1]={item={GetText=function() return itemName end,GetId=function() return itemId end},color='FFFF0000'},
+    [2]={text=' tail'},
+  }}
+end
+flush();all=records()
+assert(#all==#qualityEnums and qualityQueries==#qualityEnums,'documented quality lookup was not used once per item')
+for index,row in ipairs(all) do
+  assert(row.spans=='6,14,'..expectedColors[index],'official quality RGB or 1-based CP936 span damaged')
+  assert(row.body==hex(chinese..'hi ')..'A1BECEEFC6B7A3BA'..hex(itemName)..'A1BF'..hex(' tail'),'quality capture changed visible text')
+end
+clear()
+events.EVENT_CHAT_MESSAGE_WITH_OBJECTS{sender='QualityFixture',chatType=5,messages={
+  [0]={item={GetText=function() return 'same' end,GetId=function() return ITEM_QUALITY_COMMON end}},
+  [1]={text=' + '},
+  [2]={item={GetText=function() return 'same' end,GetId=function() return ITEM_QUALITY_RARE end}},
+}}
+flush();all=records()
+assert(#all==1 and all[1].spans=='1,14,FF00E526;18,14,FFC040FF','duplicate names with different real qualities conflated')
+clear()
+local function fallbackItem(getId)
+  events.EVENT_CHAT_MESSAGE_WITH_OBJECTS{sender='FallbackFixture',chatType=5,messages={
+    [0]={text='hi guys '},[1]={item={GetText=function() return itemName end,GetId=getId}},
+  }}
+  flush();local rows=records()
+  assert(#rows==1 and rows[1].spans=='9,14,00000000','unavailable quality lost item or invented quality')
+  clear()
+end
+fallbackItem(function() return 999999 end) -- new/unknown quality
+fallbackItem(function() error('remote or expired item id') end)
+fallbackItem(nil) -- an older object implementation
+local savedLib=itemLib;itemLib=nil;fallbackItem(function() return ITEM_QUALITY_COMMON end);itemLib=savedLib
+local savedGetQuality=itemLib.GetQuality;itemLib.GetQuality=function() error('quality unavailable') end
+fallbackItem(function() return ITEM_QUALITY_COMMON end);itemLib.GetQuality=savedGetQuality
+local savedCommon=ITEM_QUALITY_COMMON;ITEM_QUALITY_COMMON=nil
+fallbackItem(function() return savedCommon end);ITEM_QUALITY_COMMON=savedCommon
+local many={}
+for index=0,39 do many[index]={item={GetText=function() return 'X' end,GetId=function() return ITEM_QUALITY_COMMON end}} end
+events.EVENT_CHAT_MESSAGE_WITH_OBJECTS{sender='BoundFixture',chatType=5,messages=many}
+flush();all=records()
+local spanCount=0;for _ in all[1].spans:gmatch('[^;]+') do spanCount=spanCount+1 end
+assert(#all==1 and spanCount==32,'object metadata was not bounded to 32 spans')
+clear();CBReturnData.capture=false
+events.EVENT_CHAT_MESSAGE_WITH_OBJECTS{sender='PRIVATE_FIXTURE_WHO',chatType=5,messages={
+  [0]={item={GetText=function() return 'PRIVATE_FIXTURE_BODY' end,GetId=function() return ITEM_QUALITY_COMMON end}},
+}}
+flush()
+assert(count('SEEN2')==1 and count('CHAT2')==0 and count('CHAT3')==0,'disabled rich capture leaked object data')
+for _,value in ipairs(logs) do assert(not value:find(hex('PRIVATE_FIXTURE_BODY'),1,true) and not value:find(hex('PRIVATE_FIXTURE_WHO'),1,true),'disabled rich capture leaked object name/sender') end
+CBReturnData.capture=true
 clear()
 events.EVENT_CUSTOM_EMOTE{id=123,text='waves'}
 events.EVENT_GLOBAL_NOTICE{msg='Fixture announcement'}
@@ -208,7 +272,7 @@ local second=records()[1]
 assert(first.session~=second.session,'plugin reload reused transport event ids')
 clear();localizedNpcEvents()
 if mode=='date' or mode=='throw' then assert(dateCalls>0,'documented date fallback not used') end
-print('PASS: capture '..mode..' clock, 2500 messages, privacy off, dynamic channels, paired source dedupe, legitimate repeats, zero/sparse object fragments, ordered item/medal labels, emote/notice, localized NPC sources unsubscribed/no API reads, CP936 boundaries, visible errors, timer flush, session reload')
+print('PASS: capture '..mode..' clock, 2500 messages, privacy off, dynamic channels, paired source dedupe, legitimate repeats, zero/sparse object fragments, ordered item/medal labels, nine official quality colors, CP936 object spans, unavailable quality fallback, 32-object bound, emote/notice, localized NPC sources unsubscribed/no API reads, CP936 boundaries, visible errors, timer flush, session reload')
 '''
 
 

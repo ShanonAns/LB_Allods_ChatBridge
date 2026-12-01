@@ -17,7 +17,7 @@ import theme_art
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-VERSION = '1.0.7'
+VERSION = '1.0.8'
 EXE_NAME = 'LB_Allods_ChatBridge-v' + VERSION + '.exe'
 PACKAGE = ROOT / ('build/LB_Allods_ChatBridge-v' + VERSION)
 ADDON = HERE / 'Addon'
@@ -27,7 +27,7 @@ BUILD_MANIFEST = PACKAGE / 'build-manifest.json'
 SOURCE_NAMES = ('Program.cs', 'Companion.cs', 'AppLifetime.cs', 'Transport.cs',
                 'Distribution.cs', 'GameDiscovery.cs', 'UiTheme.cs',
                 'DeepSeekSettings.cs', 'TranslationServices.cs', 'TranslationCache.cs',
-                'GameGlossary.cs', 'RuntimeDiagnostics.cs')
+                'GameGlossary.cs', 'RuntimeDiagnostics.cs', 'ChatObjects.cs', 'ChatObjectTests.cs')
 BUTTONS = {
     'Compose': '中文发言', 'ComposeRu': '俄语', 'ComposeEn': '英语',
     'ComposeTranslate': '翻译并填入', 'ComposeCancel': '取消等待',

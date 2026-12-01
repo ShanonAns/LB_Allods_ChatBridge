@@ -446,20 +446,40 @@ end
 local itemOpen=bytes("A1BECEEFC6B7A3BA")
 local medalOpen=bytes("A1BEB3C9BECDA3BA")
 local objectClose=bytes("A1BF")
-local function translatedSpans(value)
-  local spans,at={},1
-  while at<=#value do
-    local itemAt=value:find(itemOpen,at,true)
-    local medalAt=value:find(medalOpen,at,true)
-    local first=itemAt and (not medalAt or itemAt<medalAt) and itemAt or medalAt
-    if not first then spans[#spans+1]={value=value:sub(at)};break end
-    local last=value:find(objectClose,first+8,true)
-    if not last then spans[#spans+1]={value=value:sub(at)};break end
+-- Metadata describes only actual captured objects. Never infer a quality from
+-- typed brackets, an item name, the channel, or the active theme.
+local function translatedSpans(value,metadata)
+  if type(metadata)~="string" or metadata=="" then return {{value=value}} end
+  if #metadata>1024 then return {{value=value}} end
+  local boundaries,index={[1]=true},1
+  while index<=#value do
+    local lead,trail=value:byte(index),value:byte(index+1)
+    if lead>=129 and lead<=254 and trail and trail>=64 and trail<=254 and trail~=127 then index=index+2
+    else index=index+1 end
+    boundaries[index]=true
+  end
+  local spans,at,count={},1,0
+  for record in (metadata..";"):gmatch("([^;]*);") do
+    local first,length,color=record:match("^(%d+),(%d+),([A-Fa-f0-9]+)$")
+    first,length=tonumber(first),tonumber(length)
+    count=count+1
+    if not first or not length or count>32 or #color~=8 then return {{value=value}} end
+    local last=first+length-1
+    color=color:upper()
+    if first<at or length<10 or last>#value or not boundaries[first] or not boundaries[last+1]
+      or (color~="00000000" and color:sub(1,2)~="FF") then return {{value=value}} end
+    local object=value:sub(first,last)
+    local opening=object:sub(1,#itemOpen)==itemOpen and itemOpen or object:sub(1,#medalOpen)==medalOpen and medalOpen or nil
+    if not opening or object:sub(-#objectClose)~=objectClose then return {{value=value}} end
+    local label=object:sub(#opening+1,-#objectClose-1)
+    if label=="" then return {{value=value}} end
+    if label:sub(1,1)~="[" or label:sub(-1)~="]" then label="["..label.."]" end
     if first>at then spans[#spans+1]={value=value:sub(at,first-1)} end
-    last=last+#objectClose-1
-    spans[#spans+1]={value=value:sub(first,last),color=first==itemAt and "0xFFD6A6FF" or "0xFFFFD778"}
+    spans[#spans+1]={value=label,color=color~="00000000" and ("0x"..color) or nil,noHighlight=true}
     at=last+1
   end
+  if count==0 then return {{value=value}} end
+  if at<=#value then spans[#spans+1]={value=value:sub(at)} end
   return spans
 end
 local function appendRun(piece,text,color,original)
@@ -536,7 +556,7 @@ local function highlightSpans(span)
   if start<=#span.value then result[#result+1]={value=span.value:sub(start),original=span.original} end
   return result
 end
-local function entryPieces(translation,original,columns,color,style,prefix)
+local function entryPieces(translation,original,columns,color,style,prefix,translationObjects,originalObjects)
   local result,current,used,line={}, {text="",originalText="",runs={},originalRuns={},color=color,style=style},0,1
   local function newline(original)
     local field=original and "originalText" or "text"
@@ -552,8 +572,12 @@ local function entryPieces(translation,original,columns,color,style,prefix)
   end
   local sourceSpans={}
   if prefix and prefix~="" then sourceSpans[#sourceSpans+1]={value=prefix,noHighlight=true} end
-  for _,span in ipairs(translatedSpans(translation)) do sourceSpans[#sourceSpans+1]=span end
-  for _,span in ipairs(translatedSpans(original)) do span.original=true;sourceSpans[#sourceSpans+1]=span end
+  for _,span in ipairs(translatedSpans(translation,translationObjects)) do sourceSpans[#sourceSpans+1]=span end
+  if original~="" then
+    sourceSpans[#sourceSpans+1]={value=" (",original=true,noHighlight=true}
+    for _,span in ipairs(translatedSpans(original,originalObjects)) do span.original=true;sourceSpans[#sourceSpans+1]=span end
+    sourceSpans[#sourceSpans+1]={value=")",original=true,noHighlight=true}
+  end
   local spans={}
   for _,span in ipairs(sourceSpans) do
     for _,part in ipairs(highlightSpans(span)) do spans[#spans+1]=part end
@@ -747,9 +771,8 @@ local function render()
       local who=bytes(row.who or "")
       local prefix="["..channelCaption(channel).."] "..(settings.showNickname and who~="" and (who..": ") or "")
       local original=settings.showOriginal and bytes(row.orig or "") or ""
-      if original~="" then original=" ("..original..")" end
       local rowColor,rowStyle=channelColor(channel)
-      for _,piece in ipairs(entryPieces(bytes(row.zh or ""),original,columns,rowColor,rowStyle,prefix)) do
+      for _,piece in ipairs(entryPieces(bytes(row.zh or ""),original,columns,rowColor,rowStyle,prefix,row.translatedObjects,row.objects)) do
         pieces[#pieces+1]=piece
       end
     end
