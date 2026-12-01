@@ -10,26 +10,8 @@ import test_support as fixture
 
 
 def widget_expression(path):
-    """Load actual button variant labels so SetVariant resets match the game."""
-    path = Path(path)
-    root = ET.parse(path).getroot()
-    children = [widget_expression(path.parent / item.attrib['href']) for item in root.findall('Children/Item')]
-    arguments = [fixture.literal(root.findtext('Name')), '{' + ','.join(children) + '}']
-    variants = root.findall('Variants/Item')
-    if variants:
-        labels = []
-        for index, variant in enumerate(variants):
-            reference = variant.find('TextFileRef')
-            # Non-text controls (for example the discrete scrollbar thumb)
-            # legitimately have skinned variants without a TextFileRef.
-            # They never receive dynamic button_label values in this harness.
-            if reference is None:
-                continue
-            label = (path.parent / reference.attrib['href']).read_text(encoding='utf-16')
-            labels.append('[%d]=%s' % (index, fixture.lua_bytes(label.encode('gbk'))))
-        if labels:
-            arguments.extend(('{' + ','.join(labels) + '}', fixture.literal(root.findtext('TextTag'))))
-    return 'widget(%s)' % ','.join(arguments)
+    """Use the shared native hierarchy and load button labels from resources."""
+    return fixture.widget_expression(path, load_labels=True)
 
 
 HARNESS = r'''
@@ -46,47 +28,7 @@ KBF_ALT=2
 local saved,saveFails=nil,false
 local reloads=0
 local converter={fullVirtualSizeX=1920,fullVirtualSizeY=1080,realSizeX=3840,realSizeY=2160}
-local function copy(value) local result={} for k,v in pairs(value) do result[k]=v end return result end
-local function widget(name,children,variantLabels,textTag)
-  local w={name=name,children={},values={},visible=true,variantLabels=variantLabels,textTag=textTag,placement={posX=0,posY=0,sizeX=100,sizeY=30}}
-  for _,child in ipairs(children or {}) do w.children[child.name]=child end
-  function w:GetName() return self.name end
-  function w:GetChildUnchecked(name)
-    if self.name=='ScrollBar' and name=='__Slider' and mainForm and mainForm.children then return mainForm.children.ScrollSlider end
-    return self.children[name]
-  end
-  function w:SetPlacementPlain(value) self.placement=copy(value) end
-  function w:GetPlacementPlain() return copy(self.placement) end
-  function w:SetFormat(value) self.format=value;self.classValues={} end
-  function w:SetClassVal(name,value) self.classValues[name]=value end
-  function w:SetVal(name,value) self.values[name]=value end
-  function w:SetMultiline(value) self.multiline=value end
-  function w:SetWrapText(value) self.wrap=value end
-  function w:SetEllipsis(value) self.ellipsis=value end
-  function w:Show(value) self.visible=value end
-  function w:SetStepsCount(value) self.stepsCount=value end
-  function w:SetPos(value) self.pos=value end
-  function w:GetPos() return self.pos or 0 end
-  function w:SetVariant(value)
-    self.variant=value
-    -- ButtonSafe:SetVariant restores the selected template's TextFileRef into
-    -- TextTag. A subsequent SetVal must restore every dynamic player label.
-    if self.variantLabels then
-      assert(self.variantLabels[value]~=nil,'unknown button variant: '..self.name)
-      self.values[self.textTag]=self.variantLabels[value]
-      self.variantResets=(self.variantResets or 0)+1
-    end
-  end
-  function w:DNDRegisterGeneric(dragOnly) assert(dragOnly);self.dndId=self.name=='ResizeHandle' and 78 or 77;return self.dndId end
-  function w:DNDConfirmPickAttempt() self.picked=true end
-  function w:DNDConfirmDropAttempt() self.dropped=true end
-  function w:DNDCancelDrag() events.EVENT_DND_DRAG_CANCELLED() end
-  function w:SetTextAttributes(_,_,values)
-    self.textAttributes=copy(values)
-    for key,value in pairs(values) do assert(type(key)=='string' and type(value)=='string','text attributes violate WString/string API') end
-  end
-  return w
-end
+''' + fixture.WIDGET_HARNESS + r'''
 common={
   LogInfo=function(_,value) logs[#logs+1]=value end,
   RegisterReactionHandler=function(fn,name) reactions[name]=fn end,
@@ -193,7 +135,7 @@ for _,name in ipairs(cardNames) do
 end
 assert(card.posY>w.DragHandle.placement.posY+w.DragHandle.placement.sizeY,'settings backdrop covers drag handle')
 assert(w.Line1.placement.posY>=card.posY+card.sizeY,'reading overlaps settings backdrop')
-assert(card.sizeY==260 and w.Original.placement.posY==128 and w.Nickname.placement.posY==128 and w.Timestamp.placement.posY==165 and w.Channel.placement.posY==165 and w.ThemeSelect.placement.posY==202,'settings card is not grouped into font, display and theme rows')
+assert(card.sizeY==260 and w.Original.placement.posY==card.posY+72 and w.Nickname.placement.posY==card.posY+72 and w.Timestamp.placement.posY==card.posY+109 and w.Channel.placement.posY==card.posY+109 and w.ThemeSelect.placement.posY==card.posY+146,'settings card is not grouped into font, display and theme rows')
 for _,name in ipairs({'DensityLabel','DensitySpacious','DensityCompact','ChannelLabel','ChannelPage','Channel1','Channel2','Channel3','Channel4','Channel5','Channel6','ChannelPrev','ChannelNext','Width','ChannelAll','ChannelPlayers','ChannelNpc'}) do
   assert(not w[name],'removed setting is still generated: '..name)
 end
@@ -283,23 +225,85 @@ selectTheme('ThemeIce');assert(saved.theme=='ice' and w.Line1.format:find("heade
 selectTheme('ThemeNative');assert(saved.theme=='native' and w.Line1.classValues.channel_style=='LogColorBlue' and w.Title.format:find("color='0xFFE6D3A0'",1,true) and w.Line1.format:find("color='0xFFAAA79F'",1,true),'native channel colors were not restored')
 assert(loadfile(__BRIDGE__))();assert(saved.theme=='native' and saved.showNickname,'player appearance choices did not persist on reload');click('Settings')
 for key in pairs(saved) do
-  assert(key=='fontSize' or key=='showOriginal' or key=='showNickname' or key=='showTimestamp' or key=='showChannel' or key=='theme' or key=='displayVersion' or key=='partX' or key=='partY' or key=='remoteRevision' or key=='inlineVersion' or key=='clearedIds' or key=='windowWidth' or key=='windowHeight','unexpected private setting')
+  assert(key=='fontSize' or key=='showOriginal' or key=='showNickname' or key=='showTimestamp' or key=='showChannel' or key=='theme' or key=='displayVersion' or key=='partX' or key=='partY' or key=='remoteRevision' or key=='inlineVersion' or key=='clearedIds' or key=='windowWidth' or key=='windowHeight' or key=='view' or key=='viewVersion' or key=='showRoutine' or key=='showCombat','unexpected private setting')
 end
-CBReturnData.rows={{channel=999,who='',orig='',zh='414141'},{channel=-10003,who='',orig='',zh='424242'},{channel=-10004,who='',orig='',zh='434343'}}
-click('Original');assert(saved.showOriginal==false)
-assert(saved.channel==nil and saved.hiddenChannels==nil,'removed channel preferences are still persisted')
-assert(bodyValue(w.Line1)=='AAA' and not w.Line2.visible,'player filter did not retain unknown channels or hid historical NPC rows incorrectly')
-assert(#CBReturnData.rows==3 and CBReturnData.rows[2].zh=='424242' and CBReturnData.rows[3].zh=='434343','display filter modified private history')
-click('Settings');assert(not w.FontDown.visible and not w.SettingsTitle.visible,'settings did not collapse')
-assert(not w.Previous.visible and not w.Next.visible,'single-page navigation clutter remains')
+-- Mixed reading uses one immutable chronological source list. The default
+-- comprehensive view retains conversations/important notices without loot/XP
+-- or combat spam; dedicated views still expose all matching rows.
+saved.showOriginal=true;saved.view='all';saved.showRoutine=false;saved.showCombat=false;saved.viewVersion=1
+CBReturnData.rowOrder='oldest-first';CBReturnData.rows={
+ {id='mix-player',channel=999,who='',orig='414141',zh='414141'},
+ {id='mix-npc',channel=-10003,who='',orig='424242',zh='424242'},
+ {id='mix-warning',channel=-10112,who='',orig='5741524E',zh='5741524E'},
+ {id='mix-routine',channel=-10101,who='',orig='4441494C59',zh='4441494C59'},
+ {id='mix-item',channel=-10102,who='',orig='4C4F4F54',zh='4C4F4F54'},
+ {id='mix-npc-private',channel=-10005,who='',orig='434343',zh='434343'},
+ {id='mix-friend',channel=-10103,who='',orig='465249454E44',zh='465249454E44'},
+ {id='mix-combat',channel=-10200,who='',orig='484954',zh='484954'},
+ {id='mix-astral',channel=-10201,who='',orig='53544152',zh='53544152'},
+ {id='mix-unknown',channel=-23456,who='',orig='554E4B4E4F574E',zh='554E4B4E4F574E'},
+ {id='mix-npc-shout',channel=-10006,who='',orig='53484F5554',zh='53484F5554'},
+ {id='mix-error',channel=-10113,who='',orig='4552524F52',zh='4552524F52'},
+}
+assert(loadfile(__BRIDGE__))()
+local defaultMixed='AAABBBWARNCCCFRIENDUNKNOWNSHOUTERROR'
+assert(collect()==defaultMixed,'default mixed view dropped important messages or included routine/combat spam')
+local viewButtons={'ViewAll','ViewPlayers','ViewSystem','ViewNpc','ViewCombat'}
+assertSelected(viewButtons,'ViewAll')
+for i,name in ipairs(viewButtons) do
+  local p=w[name].placement
+  assert(w[name].visible and p.posY>=w.Status.placement.posY+w.Status.placement.sizeY,'reading filter overlaps status: '..name)
+  if i>1 then local q=w[viewButtons[i-1]].placement;assert(p.posX>=q.posX+q.sizeX,'reading filters overlap') end
+  assert(p.posY+p.sizeY<=w.Line1.placement.posY,'reading filter overlaps messages')
+end
+click('ViewSystem');assert(saved.view=='system' and collect()=='WARNDAILYLOOTFRIENDERROR','system view did not expose routine categories chronologically')
+assertSelected(viewButtons,'ViewSystem')
+assert(w.Line1.classValues.channel_style=='LogColorOrange','warning lost its native orange classification')
+assert(w.Line5.classValues.channel_style=='LogColorRed','error lost its native red classification')
+click('ViewNpc');assert(collect()=='BBBCCCSHOUT','NPC say/private/shout was not preserved or echoed as its own original')
+click('ViewCombat');assert(collect()=='HITSTAR','combat and astral records are unavailable in their dedicated view')
+click('ViewPlayers');assert(collect()=='AAAUNKNOWN','unknown signed player channel was misclassified')
 assert(w.Line1.values.value:find('[#999] ',1,true),'unknown player channel label is missing')
--- Old NPC-only appearance preferences migrate without losing the reading style
--- or position. Existing history is filtered on display, never rewritten.
+assert(#CBReturnData.rows==12 and CBReturnData.rows[4].zh=='4441494C59' and CBReturnData.rows[9].zh=='53544152','view switching altered source history')
+click('ViewAll');click('Settings')
+for _,name in ipairs(viewButtons) do assert(not w[name].visible,'reading filter leaked over the settings card') end
+assert(w.Routine.visible and w.Combat.visible,'comprehensive display switches missing')
+click('Routine');assert(saved.showRoutine and not saved.showCombat,'routine switch changed combat preference')
+click('Settings');assert(collect()=='AAABBBWARNDAILYLOOTCCCFRIENDUNKNOWNSHOUTERROR','routine opt-in did not extend the comprehensive view')
+click('Settings');click('Combat');click('Settings')
+assert(collect()=='AAABBBWARNDAILYLOOTCCCFRIENDHITSTARUNKNOWNSHOUTERROR','combat opt-in did not extend the comprehensive view')
+assert(loadfile(__BRIDGE__))();assert(saved.view=='all' and saved.showRoutine and saved.showCombat,'reading choices were not persisted')
+-- Clear only affects the selected view; category changes recover other rows.
+click('ViewCombat');click('Clear');click('ViewPlayers');assert(collect()=='AAAUNKNOWN','clearing a category cleared another category')
+assert(#CBReturnData.rows==12,'category clear rewrote incoming history')
+saved.clearedIds={}
+-- Old NPC story rows retain their identity after the separate shout channel
+-- was introduced; both still belong to the NPC reading view.
+local mixedRows=CBReturnData.rows
+CBReturnData.rows={
+ {id='legacy-npc-story',channel=-10004,who='',orig='53544F5259',zh='53544F5259'},
+ {id='native-npc-shout',channel=-10006,who='',orig='53484F5554',zh='53484F5554'},
+}
+assert(loadfile(__BRIDGE__))();click('ViewNpc')
+assert(collect()=='STORYSHOUT','legacy NPC story or new shout channel was misclassified')
+assert(w.Line1.values.value:find('['..string.char(78,80,67,190,231,199,233)..'] ',1,true),'legacy NPC story was relabeled as shouting')
+assert(w.Line2.values.value:find('['..string.char(78,80,67,186,244,186,176)..'] ',1,true),'new NPC shout label is missing')
+-- Resolve official notice constants dynamically, including legacy imported
+-- records that have not been normalized by capture to internal -10002.
+CBReturnData.rows={{id='native-notice',channel=CHAT_TYPE_NOTICE,who='',orig='4E4F54494345',zh='4E4F54494345'}}
+assert(loadfile(__BRIDGE__))();click('ViewPlayers');assert(collect()==__WAITING__,'official notice leaked into player-only view')
+click('ViewSystem');assert(collect()=='NOTICE','official notice is absent from system view')
+CBReturnData.rows=mixedRows;click('ViewAll')
+assert(collect()=='AAABBBWARNDAILYLOOTCCCFRIENDHITSTARUNKNOWNSHOUTERROR','temporary category checks altered mixed history or comprehensive preferences')
+-- Old NPC-only preferences are appearance migration data, not new filters.
 saved.channel='npc';saved.fontSize=22;saved.density='compact';saved.densityVersion=2;saved.wide=true;saved.hiddenChannels={[999]=true};saved.pendingChannels={[999]=true};saved.partX=0.08;saved.partY=0.16
+saved.view=nil;saved.viewVersion=nil;saved.showRoutine=nil;saved.showCombat=nil
 assert(loadfile(__BRIDGE__))()
 assert(saved.channel==nil and saved.hiddenChannels==nil and saved.pendingChannels==nil and saved.fontSize==22 and saved.wide==nil and saved.partX==0.08 and saved.partY==0.16 and saved.theme=='native' and saved.showNickname and saved.density==nil and saved.displayVersion==3 and mainForm.placement.sizeX==700,'removed density/width/filter preferences were not migrated')
-assert(bodyValue(w.Line1)=='AAA' and not w.Line2.visible and #CBReturnData.rows==3,'legacy NPC range still masks player chat or changes history')
+assert(saved.view=='all' and saved.viewVersion==1 and saved.showRoutine==false and saved.showCombat==false and collect()==defaultMixed,'new mixed reading defaults were not migrated independently of old NPC preferences')
 assert(w.Line1.format:find("fontsize='22'",1,true),'migrated font not applied')
+saved.view='invalid-view';assert(loadfile(__BRIDGE__))()
+assert(saved.view=='all' and collect()==defaultMixed,'invalid saved view was not repaired to the comprehensive default')
 -- Both old saves and new payloads display chronological entries, with the
 -- latest page selected automatically. Message values never become markup.
 saved.showOriginal=true
@@ -359,11 +363,12 @@ end
 local densityChunk,densityError=loadfile(__BRIDGE__);assert(densityChunk,densityError);densityChunk()
 local visibleCount=0
 for index=1,12 do if w['Line'..index].visible then visibleCount=visibleCount+1 end end
-assert(visibleCount==12 and bodyValue(w.Line12)=='message-13' and w.Previous.visible and w.Next.visible and w.Page.values.value:find('2/13',1,true),'overflow paging controls or latest history selection failed at 450px height')
+local densityPageRows=visibleCount
+assert(visibleCount>=8 and visibleCount<=12 and bodyValue(w['Line'..visibleCount])=='message-13' and w.Previous.visible and w.Next.visible and w.Page.values.value:find(tostring(14-visibleCount)..'/13',1,true),'overflow paging controls or latest history selection failed at 450px height')
 click('Previous');visibleCount=0
 for index=1,12 do if w['Line'..index].visible then visibleCount=visibleCount+1 end end
-assert(visibleCount==12 and bodyValue(w.Line1)=='message-1' and w.Page.values.value:find('1/13',1,true),'older-page navigation did not move by one visible page')
-click('Next');assert(bodyValue(w.Line12)=='message-13','newer-page navigation lost the latest message')
+assert(visibleCount==densityPageRows and bodyValue(w.Line1)=='message-1' and w.Page.values.value:find('1/13',1,true),'older-page navigation did not move by one visible page')
+click('Next');assert(bodyValue(w['Line'..densityPageRows])=='message-13','newer-page navigation lost the latest message')
 converter=previousConverter;CBReturnData.rowOrder=previousOrder;CBReturnData.rows=previousRows
 assert(loadfile(__BRIDGE__))()
 CBReturnData.rowOrder=nil;CBReturnData.rows={CBReturnData.rows[2],CBReturnData.rows[1]}
@@ -546,11 +551,34 @@ CBReturnData.revision='bad revision';CBReturnData.rowOrder=nil;CBReturnData.rows
 assert(loadfile(__BRIDGE__))();click('Clear')
 CBReturnData.revision='republished';CBReturnData.rowOrder='oldest-first';CBReturnData.rows[1].id='legacy-empty-1'
 assert(loadfile(__BRIDGE__))();assert(bodyValue(w.Line1)==__WAITING__,'invalid legacy revision differs from EXE empty fallback')
-for index=1,70 do
+-- A full published 80-row history must clear as one batch, persist after
+-- reload, and remain idempotent when the same category is cleared again.
+saved.clearedIds={};saved.view='all';CBReturnData.rowOrder='oldest-first';CBReturnData.rows={}
+for index=1,80 do CBReturnData.rows[index]={id='batch80-'..index,channel=77,who='',orig='',zh='626F6479'} end
+assert(loadfile(__BRIDGE__))();click('Clear')
+assert(#saved.clearedIds==80 and #CBReturnData.rows==80 and collect()==__WAITING__,'clearing the complete 80-row history resurrected early messages')
+assert(loadfile(__BRIDGE__))();assert(collect()==__WAITING__,'80-row clear did not survive reload')
+click('Clear');assert(#saved.clearedIds==80,'repeated clear duplicated stable tombstone IDs')
+-- With a full mixed history, clearing players leaves system rows available;
+-- clearing that second view still keeps every source row intact.
+saved.clearedIds={};saved.view='players';CBReturnData.rows={}
+for index=1,40 do
+  CBReturnData.rows[#CBReturnData.rows+1]={id='mixed80-player-'..index,channel=77,who='',orig='',zh='50'}
+  CBReturnData.rows[#CBReturnData.rows+1]={id='mixed80-system-'..index,channel=-10100,who='',orig='',zh='53'}
+end
+assert(loadfile(__BRIDGE__))();click('Clear')
+assert(#saved.clearedIds==40 and collect()==__WAITING__,'full-history category clear missed a player')
+click('ViewSystem');assert(collect()==string.rep('S',40),'player clear removed system history')
+assert(loadfile(__BRIDGE__))();assert(collect()==string.rep('S',40),'system history changed after reloading a player clear')
+click('ViewPlayers');assert(collect()==__WAITING__,'cleared players returned after a category switch')
+click('ViewSystem');click('Clear');click('ViewAll')
+assert(#saved.clearedIds==80 and #CBReturnData.rows==80 and collect()==__WAITING__,'clearing two views rewrote history or lost tombstones')
+for index=1,170 do
   CBReturnData.rows={{id='bounded-'..index,channel=77,who='',orig='',zh='626F6479'}}
   assert(loadfile(__BRIDGE__))();click('Clear')
 end
-assert(#saved.clearedIds==64 and saved.clearedIds[1]=='bounded-7' and saved.clearedIds[64]=='bounded-70','clear tombstones are unbounded or evict wrong IDs')
+assert(#saved.clearedIds==160 and saved.clearedIds[1]=='bounded-11' and saved.clearedIds[160]=='bounded-170','clear tombstones are unbounded or evict wrong IDs')
+assert(loadfile(__BRIDGE__))();assert(#saved.clearedIds==160 and collect()==__WAITING__,'bounded clear history was truncated or resurrected after reload')
 for _,id in ipairs(saved.clearedIds) do assert(not id:find('body',1,true),'clear persisted private text') end
 CBReturnData.revision='fixture';CBReturnData.rows={{id='resume',channel=999,who='',orig='',zh='414141'}}
 assert(loadfile(__BRIDGE__))()
@@ -588,7 +616,7 @@ saveFails=false;click('Restore')
 assert(saved.fontSize==22 and saved.showOriginal and saved.wide==nil and saved.channel==nil and saved.displayVersion==3,'one-click defaults failed')
 for i=1,5 do events.EVENT_SECOND_TIMER() end
 local heartbeat=false
-for _,entry in ipairs(logs) do if entry=='CBRETURN|HEARTBEAT|fixture|0' then heartbeat=true end end
+for _,entry in ipairs(logs) do if entry=='CBRETURN|HEARTBEAT|fixture|0|0' then heartbeat=true end end
 assert(heartbeat,'privacy-safe liveness heartbeat missing')
 click('Refresh');assert(reloads==1,'official self refresh no longer works')
 -- Remote preview applies once. Local game choices survive same-revision reloads.
@@ -640,12 +668,359 @@ assert(restoreChoice.posX+restoreChoice.sizeX<=refreshChoice.posX,'narrow settin
 for i=1,12 do assert(not w['Line'..i].visible,'low-screen card overlaps reading rows') end
 assert(not w.Page.visible and not w.Previous.visible and not w.Next.visible,'low-screen pagination overlaps settings card')
 click('Settings')
-assert(not w.SettingsPanel.visible and w.Line1.visible and w.Line1.placement.posY==60 and mainForm.placement.sizeY<=320,'low-screen reading did not resume')
+assert(not w.SettingsPanel.visible and w.Line1.visible and w.Line1.placement.posY>=w.Status.placement.posY+w.Status.placement.sizeY and mainForm.placement.sizeY<=320,'low-screen reading did not resume below the wrapped status')
 assert(w.Title.values.value==__TITLE__ and w.Title.placement.sizeX>0,'narrow-screen title lost its version')
 assert(w.Title.placement.posX+w.Title.placement.sizeX<=w.Compose.placement.posX,'narrow-screen versioned title overlaps compose button')
-print('PASS: chronological chat and legacy order, persistent clear with new same-text records, safe bracketed inline originals, native ChatLog CSS/default/custom colors with lazy constants and denied-access fallbacks, player-configurable font/nickname/seven transparent themes with a collapsible dropdown, fixed comfortable spacing, persistent settings and migration, fixed player chat with unknown channels, compact transparent reading, low-screen layout, transparent compact UI, Alt-only official scaled drag/drop/cancel/persistence, remote font revision, historical NPC display filtering, lossless CP936 pagination, configurable 2..60s safe auto-refresh')
+print('PASS: chronological chat and legacy order, persistent clear with new same-text records, safe bracketed inline originals, native ChatLog CSS/default/custom colors with lazy constants and denied-access fallbacks, player-configurable font/nickname/seven transparent themes with a collapsible dropdown, fixed comfortable spacing, persistent settings and migration, mixed chronological player/system/NPC/combat views with routine/combat opt-ins and display-only passthrough, compact transparent reading, low-screen layout, transparent compact UI, Alt-only official scaled drag/drop/cancel/persistence, remote font revision, category-scoped clear without source-history mutation, lossless CP936 pagination, configurable 2..60s safe auto-refresh')
 '''
 
+
+SCROLL_HARNESS = r'''
+local function hex(value) return (value:gsub('.',function(c) return string.format('%02X',c:byte()) end)) end
+local function click(name) reactions.button_click{widget=mainForm.children[name]} end
+local function fresh(width,height,total,realScale)
+  saved={fontSize=22,showOriginal=false,showNickname=false,showChannel=false,theme='native',
+    inlineVersion=1,displayVersion=3,windowWidth=width,windowHeight=height,partX=0.02,partY=0.12}
+  CBReturnComposeMemory=nil
+  converter={fullVirtualSizeX=1920,fullVirtualSizeY=1080,realSizeX=1920*(realScale or 1),realSizeY=1080*(realScale or 1)}
+  local rows={};for index=1,total do rows[index]={id='scroll-'..index,channel=77,who='',orig='',zh=hex('message-'..index)} end
+  CBReturnData={revision='scroll-fixture',rowOrder='oldest-first',rows=rows,capture=false,auto=false}
+  mainForm=__FORM__
+  local bar=mainForm.children.ScrollBar
+  assert(not bar.visible and not bar.children.__Slider:IsVisibleEx(),'initially hidden bar leaked native children')
+  assert(not mainForm.children.ScrollSlider and not mainForm.children.ScrollSliderThumb and not mainForm.children.ScrollSliderButton,'native scrollbar templates were instantiated as top-level widgets')
+  assert(loadfile(__BRIDGE__))()
+end
+local function controls()
+  local bar=mainForm.children.ScrollBar
+  local slider=bar:GetChildUnchecked('__Slider')
+  local thumb=slider and slider:GetChildUnchecked('__Button')
+  assert(slider and thumb,'native scrollbar hierarchy was not instantiated from resource references')
+  assert(slider.parent==bar and thumb.parent==slider,'native scrollbar instance has the wrong parent')
+  return bar,slider,thumb
+end
+local function viewport()
+  local value=mainForm.children.Page.values.value or ''
+  local first,total=value:match('(%d+)%s*/%s*(%d+)%s*$')
+  return tonumber(first),tonumber(total)
+end
+local function renderCount()
+  local count=0;for _,value in ipairs(logs) do if value:find('CBRETURN|RENDER|',1,true)==1 then count=count+1 end end
+  return count
+end
+local function noRenderFailure()
+  for _,value in ipairs(logs) do assert(value~='CBRETURN|RENDER_FAILED','scroll fixture hit caught rendering failure') end
+end
+local function geometry()
+  local bar,slider,thumb=controls()
+  local p,q,t=bar.placement,slider.placement,thumb.placement
+  assert(p.posX>mainForm.placement.sizeX*0.9,'scrollbar is not at the right edge')
+  assert(q.posX==0 and q.posY==0 and q.sizeX==p.sizeX and q.sizeY==p.sizeY,'native track did not stretch with its parent')
+  assert(t.posX==0 and t.sizeX==q.sizeX,'native thumb did not follow track width')
+  assert(t.sizeY>0 and t.sizeY<=q.sizeY,'native thumb exceeds its track')
+  assert(t.posY>=0 and t.posY+t.sizeY<=q.sizeY,'native thumb leaves its moving range')
+  if bar:IsVisibleEx() then
+    assert(slider:IsVisibleEx() and thumb:IsVisibleEx(),'visible bar lost its native track or thumb')
+    if q.sizeY>1 then assert(t.sizeY<q.sizeY,'scrollable history has no thumb travel') end
+    local w=mainForm.children
+    assert(w.ScrollTop.placement.posY+w.ScrollTop.placement.sizeY<=p.posY+1,'top arrow overlaps track')
+    assert(p.posY+p.sizeY<=w.ScrollLatest.placement.posY+1,'track overlaps latest arrow')
+    assert(w.ScrollLatest.placement.posY+w.ScrollLatest.placement.sizeY<=w.Page.placement.posY+1,'latest arrow overlaps footer')
+    local first,total=viewport();assert(total==80,'scroll fixture unexpectedly reflowed short messages')
+    assert(slider.stepsCount>=1 and slider:GetPos()==first-1,'native slider position and visible rows differ')
+    local pageRows=total-slider.stepsCount
+    local scale=mainForm.placement.sizeX/700
+    scale=math.max(0.65,math.min(1.25,scale))
+    local minimum=math.min(math.max(1,math.floor(q.sizeY/2)),math.max(1,math.floor(24*scale+0.5)))
+    local expected=math.min(q.sizeY,math.max(minimum,math.floor(q.sizeY*pageRows/total+0.5)))
+    assert(t.sizeY==expected,'native thumb does not represent visible fraction of history')
+  else
+    assert(not slider:IsVisibleEx() and not thumb:IsVisibleEx(),'hidden bar leaked a child')
+  end
+  noRenderFailure()
+end
+local function dragTo(position)
+  local _,slider=controls()
+  slider:SetPos(position)
+  reactions.reader_scroll_changed{widget=slider}
+end
+for _,realScale in ipairs({1,2}) do
+  for _,size in ipairs({{420,170},{490,240},{700,390},{875,600}}) do
+    fresh(size[1],size[2],80,realScale);geometry()
+    local _,slider=controls()
+    local first,total=viewport();assert(first>1 and slider:GetPos()==slider.stepsCount,'initial view is not latest')
+    reactions.reader_wheel_up();assert(viewport()==first-1,'wheel up did not show the previous row');geometry()
+    reactions.reader_wheel_down();assert(viewport()==first,'wheel down did not restore the latest row')
+    dragTo(0);assert(viewport()==1,'dragging to top did not show the first row');geometry()
+    local before=renderCount();reactions.reader_wheel_up();assert(renderCount()==before and viewport()==1,'top wheel boundary rerendered or moved')
+    dragTo(math.floor(slider.stepsCount/2));local middle=viewport();assert(middle==slider:GetPos()+1,'middle drag did not update visible rows');geometry()
+    click('Previous');dragTo(2);assert(viewport()==3,'previous-page navigation blocked slider drag')
+    click('Next');dragTo(1);assert(viewport()==2,'next-page navigation blocked slider drag')
+    click('ScrollLatest');assert(slider:GetPos()==slider.stepsCount,'latest button failed to sync thumb');geometry()
+    before=renderCount();reactions.reader_wheel_down();assert(renderCount()==before,'bottom wheel boundary rerendered')
+    click('Settings');local bar=controls();geometry()
+    if bar:IsVisibleEx() then
+      local card=mainForm.children.SettingsPanel.placement
+      assert(bar.placement.posY>=card.posY+card.sizeY,'scrollbar overlays expanded settings')
+    end
+    click('ThemeSelect');assert(not bar:IsVisibleEx(),'theme menu leaked a scrollbar')
+    local hidden=renderCount();slider:SetPos(0);reactions.reader_scroll_changed{widget=slider}
+    assert(renderCount()==hidden,'hidden slider changed reading state')
+    click('ThemeSelect');click('Settings');geometry()
+    click('Compose');geometry();local card=mainForm.children.ComposePanel.placement
+    if bar:IsVisibleEx() then assert(bar.placement.posY+bar.placement.sizeY<=card.posY,'scrollbar enters composer') end
+    click('Compose');geometry()
+    local oldSlider=slider;fresh(size[1],size[2],80,realScale)
+    before=renderCount();reactions.reader_scroll_changed{widget=oldSlider};reactions.reader_scroll_changed{};reactions.reader_scroll_changed(nil)
+    assert(renderCount()==before,'stale or malformed scroll reaction changed current rows')
+  end
+end
+-- Increasing only height must lengthen the actual internal track and update
+-- the visible fraction, not leave a 220px template floating in the new frame.
+fresh(700,240,80);local _,slider,thumb=controls();local shortTrack=slider.placement.sizeY;local shortThumb=thumb.placement.sizeY
+fresh(700,600,80);local _,tallSlider,tallThumb=controls();geometry()
+assert(tallSlider.placement.sizeY>shortTrack and tallThumb.placement.sizeY>shortThumb,'height change did not resize native track and thumb')
+-- Scripted SetPos is silent per SDK. Inject synchronous and delayed echoes as
+-- defensive cases: neither can recurse forever or move the selected viewport.
+local echoCount,queued=0,{}
+local originalPos,originalSteps=tallSlider.SetPos,tallSlider.SetStepsCount
+local function echoed(self)
+  echoCount=echoCount+1;assert(echoCount<50,'scroll synchronization entered reaction loop')
+  reactions.reader_scroll_changed{widget=self};queued[#queued+1]=self
+end
+function tallSlider:SetPos(value) originalPos(self,value);echoed(self) end
+function tallSlider:SetStepsCount(value) originalSteps(self,value);echoed(self) end
+click('ScrollTop');assert(viewport()==1,'synchronous native echo changed intended scroll target')
+local before=renderCount()
+for _,value in ipairs(queued) do reactions.reader_scroll_changed{widget=value} end
+assert(renderCount()==before and viewport()==1,'delayed native echo rerendered or moved rows')
+geometry()
+for _,total in ipairs({0,1,2}) do
+  fresh(700,390,total);local bar,slider,thumb=controls()
+  assert(not bar:IsVisibleEx() and not slider:IsVisibleEx() and not thumb:IsVisibleEx(),'fitting chat exposed scrollbar templates')
+end
+print('PASS: native scrollbar hierarchy, inherited visibility, partial placements and BOTH stretching, right edge geometry across 1x/2x and 420..875px, proportional thumbs including short tracks, wheel/drag/page transitions, top/latest limits, settings/composer bounds, stale reactions and bounded synchronous/asynchronous echoes')
+'''
+
+
+
+STATUS_HARNESS = r'''
+-- An active assistant needs enabled capture, a game receipt and fresh data.
+local clockMs,sequence=1796083200000,0
+local function hex(value) return (value:gsub('.',function(c) return string.format('%02X',c:byte()) end)) end
+local function click(name) reactions.button_click{widget=mainForm.children[name]} end
+local function status() return mainForm.children.Status.values.value or '' end
+local function has(value) return status():find(value,1,true)~=nil end
+local function expect(value) assert(has(value),'missing status text: '..hex(value)..' in '..hex(status())) end
+local function absent(value) assert(not has(value),'unexpected status text: '..hex(value)..' in '..hex(status())) end
+local function red()
+  local color=(mainForm.children.Status.format or ''):match("color='0xFF(%x%x%x%x%x%x)'")
+  assert(color,'status has no explicit color')
+  local r,g,b=tonumber(color:sub(1,2),16),tonumber(color:sub(3,4),16),tonumber(color:sub(5,6),16)
+  assert(r>=200 and r-g>=40 and r-b>=40,'inactive/unconfirmed status is not red: '..color)
+end
+local function active()
+  expect(__STATUS_ACTIVE__)
+  absent(__STATUS_NOT_STARTED__);absent(__STATUS_WAIT_CONNECTION__);absent(__STATUS_UNCONFIRMED__)
+end
+local function inactive(value) expect(value);absent(__STATUS_ACTIVE__);red() end
+local function fresh(options)
+  options=options or {};sequence=sequence+1;clockMs=1796083200000
+  saved={fontSize=22,showOriginal=false,showNickname=false,showChannel=false,theme='native',inlineVersion=1,displayVersion=3,
+    windowWidth=options.width or 700,windowHeight=options.height or 390,partX=0.02,partY=0.12}
+  CBReturnComposeMemory=nil;mainForm=__FORM__
+  common.GetLocalDateTimeMs=function() return clockMs end
+  common.GetLocalDateTime=nil;common.GetMsFromDateTime=nil
+  if options.clock=='fallback' or options.clock=='throw-fallback' then
+    if options.clock=='throw-fallback' then common.GetLocalDateTimeMs=function() error('primary clock unavailable') end
+    else common.GetLocalDateTimeMs=nil end
+    common.GetLocalDateTime=function() return {fixtureDate=true} end
+    common.GetMsFromDateTime=function(value) assert(value.fixtureDate,'fallback lost native date value');return clockMs end
+  elseif options.clock=='missing' then common.GetLocalDateTimeMs=nil
+  elseif options.clock=='throw' then common.GetLocalDateTimeMs=function() error('clock unavailable') end end
+  local rows={};for index=1,50 do rows[index]={id='status-'..index,channel=77,who='',orig='',zh=hex('message-'..index)} end
+  CBReturnData={revision='status-'..sequence,rowOrder='oldest-first',rows=rows,capture=true,assistantConnected=true,
+    auto=false,refreshSeconds=3,publishedAtMs=clockMs,processingStartedAtMs=clockMs-5000,
+    queueState='processing',queueCount=2,queueCapacity=200,oldestWaitSeconds=17}
+  if options.confirmedClock then
+    CBReturnData.gameClockConfirmed=true
+    CBReturnData.gamePublishedAtMs=clockMs+(options.clockOffset or 0)
+  end
+  for key,value in pairs(options.fields or {}) do CBReturnData[key]=value end
+  if options.omitTimestamp then CBReturnData.publishedAtMs=nil end
+  if options.omitGameTimestamp then CBReturnData.gamePublishedAtMs=nil end
+  if options.omitConnected then CBReturnData.assistantConnected=nil end
+  if options.clockOffset then clockMs=clockMs+options.clockOffset end
+  if options.age then clockMs=clockMs+options.age end
+  assert(loadfile(__BRIDGE__))()
+  for _,value in ipairs(logs) do assert(value~='CBRETURN|RENDER_FAILED','status fixture hit a caught render error') end
+end
+local function tick(count,delta)
+  for index=1,count or 1 do clockMs=clockMs+(delta or 0);events.EVENT_SECOND_TIMER() end
+end
+local function waitFor(seconds) expect(__STATUS_OLDEST__..seconds..__STATUS_SECONDS__) end
+local function processingFor(seconds) expect(__STATUS_USED__..seconds..__STATUS_SECONDS__) end
+fresh();active();waitFor(17);processingFor(5)
+expect('Alt');expect(__STATUS_TITLE__);expect(__STATUS_RESIZE__)
+absent(__STATUS_ETA__);absent(__STATUS_REMAINING__)
+tick();active();waitFor(18);processingFor(6)
+tick(3);waitFor(21);processingFor(9)
+fresh{age=5500};active();waitFor(22);processingFor(10)
+tick();waitFor(23);processingFor(11)
+for _,mode in ipairs({'fallback','throw-fallback'}) do fresh{clock=mode};active();tick();waitFor(18) end
+for _,mode in ipairs({'missing','throw'}) do
+  fresh{clock=mode};inactive(__STATUS_UNCONFIRMED__);expect(__STATUS_QUEUE_STALE__);absent(__STATUS_OLDEST__);absent(__STATUS_USED__)
+end
+for _,value in ipairs({false,1,'true'}) do fresh{fields={capture=value}};inactive(__STATUS_NOT_STARTED__) end
+for _,value in ipairs({false,1,'true'}) do fresh{fields={assistantConnected=value}};inactive(__STATUS_WAIT_CONNECTION__) end
+fresh{omitConnected=true};inactive(__STATUS_WAIT_CONNECTION__)
+fresh{omitTimestamp=true};inactive(__STATUS_UNCONFIRMED__)
+for _,invalid in ipairs({0,-1,1.25,'1796083200000',true,math.huge,0/0,9007199254740992}) do
+  fresh{fields={publishedAtMs=invalid}};inactive(__STATUS_UNCONFIRMED__)
+  expect(__STATUS_QUEUE_STALE__);absent(__STATUS_OLDEST__);absent(__STATUS_USED__)
+end
+fresh{fields={publishedAtMs=1796083205000,processingStartedAtMs=0}};active()
+fresh{fields={publishedAtMs=1796083205001,processingStartedAtMs=0}};inactive(__STATUS_UNCONFIRMED__)
+-- The boundary is inclusive; only a strictly older snapshot expires.
+for _,case in ipairs({{2,15},{3,15},{30,40},{60,70}}) do
+  fresh{fields={refreshSeconds=case[1]}};tick(case[2]);active()
+  tick();inactive(__STATUS_UNCONFIRMED__);expect(__STATUS_QUEUE_STALE__)
+  absent(__STATUS_OLDEST__);absent(__STATUS_USED__)
+  local expired=status();tick(10);assert(status()==expired,'expired queue age continued counting')
+end
+-- Stopped/backwards clocks cannot grant an old publication extra life.
+fresh();clockMs=clockMs+5000;tick();waitFor(22)
+clockMs=clockMs-100000;tick()
+local afterRollback=tonumber(status():match(__STATUS_OLDEST__..'(%d+)'..__STATUS_SECONDS__))
+assert(afterRollback and afterRollback>=22,'queue age moved backwards with the game clock')
+tick(15);inactive(__STATUS_UNCONFIRMED__)
+fresh();clockMs=clockMs+20000;tick();inactive(__STATUS_UNCONFIRMED__)
+clockMs=clockMs-20000;tick();inactive(__STATUS_UNCONFIRMED__)
+fresh();tick(16);inactive(__STATUS_UNCONFIRMED__)
+clockMs=clockMs+16000;assert(loadfile(__BRIDGE__))();inactive(__STATUS_UNCONFIRMED__)
+CBReturnData.publishedAtMs=clockMs;CBReturnData.revision='status-new-heartbeat'
+assert(loadfile(__BRIDGE__))();active()
+-- Explicit helper acknowledgement uses the game's own clock domain, not a
+-- guessed fixed timezone correction. Processing start remains in UTC.
+for _,offset in ipairs({28800000,-19800000}) do
+  fresh{confirmedClock=true,clockOffset=offset};active();waitFor(17);processingFor(5)
+  tick();active();waitFor(18);processingFor(6)
+  fresh{confirmedClock=true,clockOffset=offset,age=5500};active();waitFor(22);processingFor(10)
+  for _,mode in ipairs({'fallback','throw-fallback'}) do
+    fresh{confirmedClock=true,clockOffset=offset,clock=mode};active();tick();waitFor(18);processingFor(6)
+  end
+  for _,mode in ipairs({'missing','throw'}) do
+    fresh{confirmedClock=true,clockOffset=offset,clock=mode};inactive(__STATUS_UNCONFIRMED__)
+  end
+  -- Retained chat rows or a timestamp alone cannot confirm an offset clock.
+  fresh{clockOffset=offset,fields={gamePublishedAtMs=1796083200000+offset}}
+  inactive(__STATUS_UNCONFIRMED__);expect(__STATUS_QUEUE_STALE__)
+  for _,invalid in ipairs({false,1,'true'}) do
+    fresh{clockOffset=offset,fields={gameClockConfirmed=invalid,gamePublishedAtMs=1796083200000+offset}}
+    inactive(__STATUS_UNCONFIRMED__)
+  end
+  fresh{confirmedClock=true,clockOffset=offset,omitGameTimestamp=true};inactive(__STATUS_UNCONFIRMED__)
+  fresh{confirmedClock=true,clockOffset=offset,omitTimestamp=true};inactive(__STATUS_UNCONFIRMED__)
+  fresh{confirmedClock=true,clockOffset=offset,fields={capture=false}}
+  inactive(__STATUS_NOT_STARTED__);absent(__STATUS_USED__);absent(__STATUS_OLDEST__)
+  fresh{confirmedClock=true,clockOffset=offset,fields={assistantConnected=false}}
+  inactive(__STATUS_WAIT_CONNECTION__)
+  local future=1796083200000+offset
+  fresh{confirmedClock=true,clockOffset=offset,fields={gamePublishedAtMs=future+5000}};active()
+  fresh{confirmedClock=true,clockOffset=offset,fields={gamePublishedAtMs=future+5001}}
+  inactive(__STATUS_UNCONFIRMED__)
+  -- A cached acknowledgement has the same finite lease, even after reload.
+  fresh{confirmedClock=true,clockOffset=offset,age=15000};active()
+  tick();inactive(__STATUS_UNCONFIRMED__)
+  clockMs=clockMs+1000;assert(loadfile(__BRIDGE__))();inactive(__STATUS_UNCONFIRMED__)
+  fresh{confirmedClock=true,clockOffset=offset,age=16000};inactive(__STATUS_UNCONFIRMED__)
+  assert(loadfile(__BRIDGE__))();inactive(__STATUS_UNCONFIRMED__)
+  fresh{confirmedClock=true,clockOffset=offset};clockMs=clockMs+20000;tick()
+  inactive(__STATUS_UNCONFIRMED__)
+  clockMs=clockMs-20000;tick();inactive(__STATUS_UNCONFIRMED__)
+  fresh{confirmedClock=true,clockOffset=offset};clockMs=clockMs+6000;tick();waitFor(23)
+  clockMs=clockMs-100000;tick();waitFor(23);tick(15);inactive(__STATUS_UNCONFIRMED__)
+end
+-- A malformed acknowledged anchor fails closed even when legacy UTC happens
+-- to match; unacknowledged legacy snapshots keep their old bounded behaviour.
+for _,invalid in ipairs({0,-1,1.25,'1796083200000',true,math.huge,0/0,9007199254740992}) do
+  fresh{confirmedClock=true,fields={gamePublishedAtMs=invalid}}
+  inactive(__STATUS_UNCONFIRMED__);expect(__STATUS_QUEUE_STALE__)
+  fresh{confirmedClock=true,fields={publishedAtMs=invalid}};inactive(__STATUS_UNCONFIRMED__)
+end
+fresh{fields={gameClockConfirmed=false,gamePublishedAtMs=0}};active()
+fresh{confirmedClock=true,omitGameTimestamp=true};inactive(__STATUS_UNCONFIRMED__)
+-- Every load sends a clock receipt immediately. Auto reload at three seconds
+-- must not starve the five-second heartbeat or require chat traffic.
+local function expectedHeartbeat(enabled)
+  return 'CBRETURN|HEARTBEAT|'..CBReturnData.revision..'|'..enabled..'|'..string.format('%.0f',clockMs)
+end
+for iteration=1,4 do
+  fresh{clockOffset=28800000,fields={auto=true}}
+  assert(logs[#logs]==expectedHeartbeat('1'),'sub-five-second reload lost its immediate clock heartbeat')
+  tick(2)
+end
+fresh{confirmedClock=true,clockOffset=-19800000}
+assert(logs[#logs]==expectedHeartbeat('1'),'negative-offset clock heartbeat was not an exact integer')
+local lastHeartbeat=logs[#logs]
+tick(4,1000);assert(logs[#logs]==lastHeartbeat,'periodic heartbeat fired before five seconds')
+tick(1,1000);assert(logs[#logs]==expectedHeartbeat('1'),'periodic heartbeat did not refresh its game clock sample')
+for _,mode in ipairs({'missing','throw'}) do
+  fresh{clock=mode}
+  assert(logs[#logs]=='CBRETURN|HEARTBEAT|'..CBReturnData.revision..'|1|0','unavailable clock did not use a safe zero sample')
+end
+for _,invalid in ipairs({false,1,'true'}) do
+  fresh{fields={capture=invalid}}
+  assert(logs[#logs]==expectedHeartbeat('0'),'heartbeat treated a non-true capture flag as enabled')
+end
+fresh{fields={queueState='idle',queueCount=0,processingStartedAtMs=0}}
+active();expect(__STATUS_QUEUE_IDLE__);absent(__STATUS_OLDEST__);absent(__STATUS_USED__)
+for _,invalid in ipairs({0,-1,1.25,'1796083195000',true,math.huge,1796083200001}) do
+  fresh{fields={processingStartedAtMs=invalid}};active();absent(__STATUS_USED__)
+end
+fresh{fields={queueState='waiting',processingStartedAtMs=1796083195000}};active();absent(__STATUS_USED__)
+fresh{fields={queueCount=0}};active();processingFor(5);absent(__STATUS_OLDEST__)
+fresh{fields={oldestWaitSeconds=359999,processingStartedAtMs=1795723201000}}
+active();waitFor(359999);processingFor(359999);tick();waitFor(359999);processingFor(359999)
+
+-- A second timer changes only Status, without reflowing rows or controls.
+local function guardedTicks(count)
+  local writes,statusWrites=0,0
+  local methods={'SetPlacementPlain','SetFormat','SetVariant','SetVal','Show','SetTextAttributes'}
+  for name,value in pairs(mainForm.children) do
+    for _,method in ipairs(methods) do
+      local original=value[method]
+      if original then value[method]=function(self,...)
+        if name=='Status' then statusWrites=statusWrites+1 else writes=writes+1 end
+        return original(self,...)
+      end end
+    end
+  end
+  local pageBefore=mainForm.children.Page.values.value
+  local reloadsBefore=reloads
+  tick(count)
+  assert(writes==0,'status timer mutated reading/controls/layout')
+  assert(statusWrites>=count,'status did not update every second')
+  assert(mainForm.children.Page.values.value==pageBefore,'status timer moved the selected history page')
+  assert(reloads==reloadsBefore,'status timer bypassed managed refresh blocking')
+end
+fresh();guardedTicks(3);waitFor(20);processingFor(8)
+fresh();click('Previous');guardedTicks(3)
+fresh();click('Settings');guardedTicks(3)
+fresh();events.EVENT_DND_PICK_ATTEMPT{srcId=mainForm.children.ResizeHandle.dndId,posX=500,posY=300}
+assert(mainForm.children.ResizeHandle.picked,'status drag fixture did not pick the resize corner')
+guardedTicks(3);events.EVENT_DND_DRAG_CANCELLED()
+for _,width in ipairs({420,490,700,875}) do
+  fresh{width=width};active()
+  local w=mainForm.children;local p=w.Status.placement
+  assert(w.Status.multiline and w.Status.wrap and not w.Status.ellipsis,'status cannot wrap its connection/timing hints')
+  assert(p.posY>=w.Title.placement.posY+w.Title.placement.sizeY-1,'status overlaps the title')
+  for index=1,12 do local line=w['Line'..index];if line.visible then assert(line.placement.posY>=p.posY+p.sizeY-1,'wrapped status overlaps chat rows') end end
+  click('Settings');p=w.Status.placement
+  assert(w.SettingsPanel.placement.posY>=p.posY+p.sizeY-1,'wrapped status overlaps settings')
+end
+print('PASS: assistant/capture/fresh heartbeat gate, explicit +8h/-5h30m game-clock acknowledgement, immediate/reload/periodic clock receipts, strict flags and timestamp rejection, legacy fallback, finite cached-anchor leases, future/rollback expiry, UTC processing ages, stale queue freeze, no ETA, Status-only updates and wrapped layout')
+'''
 
 ITEM_HARNESS = r'''
 -- Native equipment links are exercised through the real display script.
@@ -890,8 +1265,39 @@ do
   assert(table.concat(original)=='['..name..']','CP936 wrapping lost or duplicated original equipment name bytes')
 end
 do
+  -- Exact equipment paging can leave only one item on the final automatic
+  -- page. Keep room for both arrows and the native track in that small frame.
+  local rows={};for index=1,13 do rows[index]=itemRow(4101,'Sword');rows[index].id='single-last-'..index end
+  fresh(rows);button('Previous');button('Next')
+  assert((w.Page.values.value or ''):match('13/13$') and w.Line1.visible and not w.Line2.visible,'single-row item final page was not exercised')
+  local bar=w.ScrollBar;local track=bar:GetChildUnchecked('__Slider');local thumb=track:GetChildUnchecked('__Button')
+  assert(bar:IsVisibleEx() and track:IsVisibleEx(),'single-row final page lost scrollbar')
+  assert(w.ScrollTop.placement.posY+w.ScrollTop.placement.sizeY<=bar.placement.posY+1,'single-row page top arrow overlaps track')
+  assert(bar.placement.posY+bar.placement.sizeY<=w.ScrollLatest.placement.posY+1,'single-row page track overlaps latest arrow')
+  assert(w.ScrollLatest.placement.posY+w.ScrollLatest.placement.sizeY<=w.Page.placement.posY+1,'single-row page latest arrow overlaps footer')
+  assert(thumb.placement.sizeY<track.placement.sizeY,'single-row page has no thumb travel')
+end
+
+do
   local rows={};for index=1,30 do rows[index]=itemRow(4101,'Sword');rows[index].id='cleanup-'..index end
-  fresh(rows);local link=visibleLinks()[1];hover(link,true);button('Previous')
+  fresh(rows)
+  button('Previous')
+  local first=tonumber((w.Page.values.value or ''):match('(%d+)/30$'))
+  assert(first and first>1,'item wheel fixture did not reach an older explicit page')
+  reactions.reader_wheel_up()
+  assert(tonumber((w.Page.values.value or ''):match('(%d+)/30$'))==first-1,'item pageStart wheel jumped away from the visible row')
+  reactions.reader_wheel_down()
+  assert(tonumber((w.Page.values.value or ''):match('(%d+)/30$'))==first,'item wheel failed to return one row')
+  fresh(rows)
+  -- Item pagination uses pageStart; a subsequent slider drag must leave that
+  -- explicit page and return to continuous scrolling at the chosen row.
+  button('Previous')
+  local slider=w.ScrollBar:GetChildUnchecked('__Slider')
+  slider:SetPos(0);reactions.reader_scroll_changed{widget=slider}
+  assert((w.Page.values.value or ''):match('1/30$'),'item pageStart blocked dragging to first row')
+  button('Next');slider:SetPos(1);reactions.reader_scroll_changed{widget=slider}
+  assert((w.Page.values.value or ''):match('2/30$'),'item pageStart blocked dragging to second row')
+  local link=visibleLinks()[1];hover(link,true);button('Previous')
   assert(tooltips[#tooltips].show==false,'page change retained equipment tooltip');noOpen(function() clicked(link) end,'page change retained an old item binding')
   link=visibleLinks()[1];hover(link,true);button('Clear')
   assert(tooltips[#tooltips].show==false and #visibleLinks()==0,'clear retained an item tooltip or binding');noOpen(function() clicked(link) end,'cleared equipment remained clickable')
@@ -912,6 +1318,24 @@ do
   common.CallTooltip=function() error('fixture tooltip failure') end;hover(link,true)
   events.EVENT_SECOND_TIMER();events.EVENT_SECOND_TIMER();common.CallTooltip=nativeTooltip
   assert(reloads==before+1,'failed native tooltip suppressed automatic refresh')
+end
+-- Active heartbeat counters keep ticking while a genuine item tooltip blocks
+-- automatic managed refresh; they must not rebuild valued-object bindings.
+common.GetLocalDateTimeMs=function() return 1796083200000 end
+fresh({(itemRow(4101,'Sword'))},{auto=true})
+CBReturnData.assistantConnected=true;CBReturnData.publishedAtMs=1796083200000
+CBReturnData.processingStartedAtMs=1796083195000;CBReturnData.queueState='processing'
+CBReturnData.queueCount=2;CBReturnData.oldestWaitSeconds=17;reload()
+do
+  local link=visibleLinks()[1];hover(link,true)
+  local calls,createdBefore,reloadsBefore=#tooltips,#created,reloads
+  local values=w.Line1.classValues
+  for second=1,3 do events.EVENT_SECOND_TIMER() end
+  local oldest=string.char(0xD7,0xEE,0xBE,0xC3);local seconds=string.char(0xC3,0xEB)
+  assert(w.Status.values.value:find(oldest..'20'..seconds,1,true),'queue timer froze while equipment tooltip was open')
+  assert(#tooltips==calls and tooltips[#tooltips].show and #created==createdBefore and w.Line1.classValues==values,'status update rebuilt or hid active equipment tooltip')
+  assert(reloads==reloadsBefore,'status update interrupted tooltip reading with addon reload')
+  hover(link,false)
 end
 assert(common.CreateValuedObject==nativeCreate and common.CallTooltip==nativeTooltip,'equipment fixture leaked native UI overrides')
 assert(itemLib.IsItem==nativeIsItem and itemLib.GetValuedObject==nativeObject and mission.GetWorldTimeMs==nativeWorld and mission.GetPlayTimeMs==nativePlay,'equipment fixture leaked native identity overrides')
@@ -943,7 +1367,7 @@ def main():
                   '__LATIN_WRAP__': fixture.lua_bytes(('Hello friends welcome to the next dungeon party! ' * 9).encode('gbk')),
                   '__LATIN_WRAP_HEX__': fixture.literal(('Hello friends welcome to the next dungeon party! ' * 9).encode('gbk').hex().upper()),
                   '__MIXED_WRAP__': fixture.lua_bytes(('中文【物品：星辉法杖】 （全角１） Привет Ёжик WWW αβγ ' * 25).encode('gbk')),
-                  '__WAITING__': fixture.lua_bytes('等待新译文'.encode('gbk')),
+                  '__WAITING__': fixture.lua_bytes('暂无此类消息'.encode('gbk')),
                   '__SELECTED__': fixture.literal('[x] '),
                   '__EXPANDED__': fixture.literal('[-] '),
                   '__SAVED_LABEL__': fixture.lua_bytes('修改自动保存'.encode('gbk'))}
@@ -959,6 +1383,32 @@ def main():
         item_test = directory / 'display_items.lua'
         item_test.write_text(item_text, encoding='ascii')
         subprocess.run([str(fixture.COMPILER), str(item_test)], check=True)
+        scroll_text = HARNESS.split("CBReturnData={revision='fixture'", 1)[0] + SCROLL_HARNESS
+        scroll_text = scroll_text.replace('__FORM__', widget_expression(addon / 'MainForm.(WidgetForm).xdb'))
+        for key, value in values.items():
+            scroll_text = scroll_text.replace(key, value)
+        scroll_test = directory / 'display_scroll.lua'
+        scroll_test.write_text(scroll_text, encoding='ascii')
+        subprocess.run([str(fixture.COMPILER), str(scroll_test)], check=True)
+        status_text = HARNESS.split("CBReturnData={revision='fixture'", 1)[0] + STATUS_HARNESS
+        status_text = status_text.replace('__FORM__', widget_expression(addon / 'MainForm.(WidgetForm).xdb'))
+        status_values = {
+            '__STATUS_ACTIVE__': '自动翻译中', '__STATUS_NOT_STARTED__': '未开启翻译',
+            '__STATUS_WAIT_CONNECTION__': '等待助手连接', '__STATUS_UNCONFIRMED__': '连接未确认',
+            '__STATUS_QUEUE_STALE__': '队列:状态待刷新', '__STATUS_QUEUE_IDLE__': '队列:空闲',
+            '__STATUS_OLDEST__': '最久', '__STATUS_USED__': '已用', '__STATUS_SECONDS__': '秒',
+            '__STATUS_TITLE__': '标题', '__STATUS_RESIZE__': '右下角拉伸',
+            '__STATUS_ETA__': '预计', '__STATUS_REMAINING__': '剩余',
+        }
+        for key, value in status_values.items():
+            status_text = status_text.replace(key, fixture.lua_bytes(value.encode('gbk')))
+        for key, value in values.items():
+            status_text = status_text.replace(key, value)
+        status_test = directory / 'display_status.lua'
+        status_test.write_text(status_text, encoding='ascii')
+        subprocess.run([str(fixture.COMPILER), str(status_test)], check=True)
+        from test_package import verify_scroll_resources
+        verify_scroll_resources(addon)
         main_form = ET.parse(addon / 'MainForm.(WidgetForm).xdb').getroot()
         assert main_form.findtext('Name') == 'LB_Allods_ChatBridge'
         child_refs = {item.get('href') for item in main_form.findall('Children/Item')}

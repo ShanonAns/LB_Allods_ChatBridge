@@ -142,6 +142,10 @@ assert(fillCount==8 and sendCount==0 and lastDraftLog()=='CBRETURN|DRAFT_APPLIED
 CBReturnData.draftRevision=nil;CBReturnData.draftGbk=nil
 CBReturnData.rowOrder='oldest-first'
 CBReturnData.highlightRevision=1
+-- These static queue assertions represent a fresh, enabled assistant. The
+-- independent display status fixture covers stale and unconnected snapshots.
+common.GetLocalDateTimeMs=function() return 1796083200000 end
+CBReturnData.capture=true;CBReturnData.assistantConnected=true;CBReturnData.publishedAtMs=1796083200000
 CBReturnData.queueState='processing';CBReturnData.queueCount=2;CBReturnData.queueCapacity=200;CBReturnData.oldestWaitSeconds=17
 CBReturnData.settings={highlightEnabled=true,highlightKeywordsGbk=__HIGHLIGHTS_HEX__,highlightColor='cyan'}
 CBReturnData.rows={{id='linked',channel=77,who='',orig=__ORIGINAL_HEX__,zh=__LINKED_WITH_KEYWORDS_HEX__,objects=__ORIGINAL_OBJECTS__,translatedObjects=__TRANSLATED_OBJECTS__}}

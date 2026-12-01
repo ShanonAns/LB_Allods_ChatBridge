@@ -77,10 +77,25 @@ public static class CaptureProtocol {
         if(channel==-10001) return "玩家动作";
         if(channel==-10002) return "游戏公告";
         if(channel==-10003) return "NPC 说话";
-        if(channel==-10004) return "NPC 剧情对话";
+        if(channel==-10004) return "NPC 剧情";
+        if(channel==-10005) return "NPC 私聊";
+        if(channel==-10006) return "NPC 呼喊";
+        switch(channel) {
+            case -10100:return "系统通知";case -10101:return "日常进展";case -10102:return "物品";
+            case -10103:return "好友";case -10104:return "交易";case -10105:return "任务";
+            case -10106:return "队伍提示";case -10107:return "团队提示";case -10108:return "公会提示";
+            case -10109:return "公会金库";case -10110:return "训练";case -10111:return "插件";
+            case -10112:return "警告";case -10113:return "错误";
+            case -10200:return "战斗记录";case -10201:return "星界战斗";
+        }
+        if(IsSystemChannel(channel))return "系统（编号 "+channel+"）";
+        if(IsCombatChannel(channel))return "战斗（编号 "+channel+"）";
         return "其他聊天（编号 "+channel+"）";
     }
-    public static bool IsNpcChannel(int channel) {return channel==-10003||channel==-10004;}
+    public static bool IsNpcChannel(int channel) {return channel<=-10003&&channel>=-10006;}
+    public static bool IsSystemChannel(int channel) {return channel==-10002||channel<=-10100&&channel>=-10199;}
+    public static bool IsCombatChannel(int channel) {return channel<=-10200&&channel>=-10299;}
+    public static bool IsDisplayOnlyChannel(int channel) {return IsNpcChannel(channel)||IsSystemChannel(channel)||IsCombatChannel(channel);}
 }
 public static class TranslationLanguage {
     static readonly Regex Markup=new Regex(@"<[^>]*>|https?://\S+|www\.\S+",RegexOptions.Compiled|RegexOptions.IgnoreCase);
@@ -133,62 +148,77 @@ public static class TranslationLanguage {
     }
 }
 public sealed class ChatBuffer {
-    const int MaximumObservedChannels=64;
+    const int MaximumObservedChannels=64,MaximumReadyRows=200;
     readonly LinkedList<Row> pending=new LinkedList<Row>();
+    readonly Queue<Row> ready=new Queue<Row>();
     readonly HashSet<string> recent=new HashSet<string>(); readonly Queue<string> order=new Queue<string>();
     public readonly SortedDictionary<int,long> Channels=new SortedDictionary<int,long>();
     public int Capacity=200;public long OrderSequence;
-    // Every player channel is eligible; legacy per-channel preferences no
-    // longer suppress reception, queued work, retries or completed requests.
-    public bool AcceptsChannel(int channel) {return !CaptureProtocol.IsNpcChannel(channel);}
-    public long Received, Payloads, Filtered, ChineseSkipped, ContentFiltered, Dropped, Paused, Translated, Failed, Retries;
+    // Translation eligibility is separate from reception and original display.
+    // Every non-reserved signed player channel remains eligible.
+    public bool AcceptsChannel(int channel) {return !CaptureProtocol.IsDisplayOnlyChannel(channel);}
+    public long Received, Payloads, Filtered, ChineseSkipped, ContentFiltered, Dropped, Paused, Translated, Failed, Retries,Displayed;
     public int Count {get {return pending.Count;}}
+    public int ReadyCount {get {return ready.Count;}}
     public int OldestWaitSeconds(DateTime nowUtc) {
         if(pending.Count==0)return 0;DateTime entered=pending.First.Value.queuedUtc;
         if(entered==DateTime.MinValue)return 0;double seconds=(nowUtc.ToUniversalTime()-entered.ToUniversalTime()).TotalSeconds;
         return (int)Math.Max(0,Math.Min(359999,Math.Floor(seconds)));
     }
     public void MarkChannelFiltered() {ContentFiltered++;Filtered++;}
+    public static bool IsOriginalOnly(Row row) {
+        return CaptureProtocol.IsDisplayOnlyChannel(row.channel)||ChatObjects.CanCompleteLocally(row,delegate(string prose) {return false;});
+    }
+    void QueueOriginal(Row row) {
+        row.chinese=row.original;row.translatedObjects=row.objects;
+        if(row.order<=0)row.order=++OrderSequence;
+        if(ready.Count>=MaximumReadyRows) {ready.Dequeue();Dropped++;}
+        ready.Enqueue(row);
+    }
+    public List<Row> ReadyRows() {return new List<Row>(ready);}
+    public void CompleteReady(int count) {while(count-->0&&ready.Count>0) {ready.Dequeue();Displayed++;}}
+    public void RetainOriginal(Row row) {QueueOriginal(row);}
     public bool Observe(CaptureEvent item,bool enabled) {
         if(item.Id!=null) {
             if(!recent.Add(item.Id)) return false;
             order.Enqueue(item.Id);if(order.Count>2048) recent.Remove(order.Dequeue());
         }
-        Received++;if(!CaptureProtocol.IsNpcChannel(item.Channel)) {if(!Channels.ContainsKey(item.Channel)&&Channels.Count<MaximumObservedChannels)Channels[item.Channel]=0;if(Channels.ContainsKey(item.Channel))Channels[item.Channel]++;}
+        Received++;if(!Channels.ContainsKey(item.Channel)&&Channels.Count<MaximumObservedChannels)Channels[item.Channel]=0;if(Channels.ContainsKey(item.Channel))Channels[item.Channel]++;
         if(item.Row==null || !enabled) {Paused++;return true;}
         Payloads++;
         string original=item.Row.original;
         if(String.IsNullOrWhiteSpace(original)) {Filtered++;return true;}
         var objectSpans=ChatObjects.Read(original,item.Row.objects);
-        if(objectSpans.Count==0&&TranslationLanguage.ShouldSkipChinese(original)) {ChineseSkipped++;Filtered++;return true;}
-        if(!AcceptsChannel(item.Channel)) {ContentFiltered++;Filtered++;return true;}
-        // Split long input without splitting UTF-16 surrogate pairs; never silently truncate.
+        bool originalOnly=CaptureProtocol.IsDisplayOnlyChannel(item.Channel)||IsOriginalOnly(item.Row);
+        if(originalOnly&&!CaptureProtocol.IsDisplayOnlyChannel(item.Channel)&&TranslationLanguage.ShouldSkipChinese(original))ChineseSkipped++;
+        // Split long input without splitting UTF-16 pairs or protected objects.
         for(int start=0;start<original.Length;) {
             int length=Math.Min(1500,original.Length-start);
             foreach(var span in objectSpans)if(span.Start<start+length&&span.Start+span.Length>start+length) {length=span.Start>start?span.Start-start:span.Length;break;}
             if(start+length<original.Length && Char.IsHighSurrogate(original[start+length-1])) length--;
             var row=new Row {who=item.Row.who,capturedAtMs=item.Row.capturedAtMs,original=original.Substring(start,length),objects=ChatObjects.Slice(original,objectSpans,start,length),channel=item.Channel,automatic=true,order=++OrderSequence,queuedUtc=DateTime.UtcNow};
-            if(pending.Count>=Capacity) Dropped++; else pending.AddLast(row);
+            if(originalOnly)QueueOriginal(row);else if(pending.Count>=Capacity) Dropped++; else pending.AddLast(row);
             start+=length;
         }
         return true;
     }
     public Row Take() {
-        while(pending.Count>0) {var row=pending.First.Value;pending.RemoveFirst();if(!AcceptsChannel(row.channel)) {ContentFiltered++;Filtered++;continue;}return row;}
+        while(pending.Count>0) {var row=pending.First.Value;pending.RemoveFirst();if(IsOriginalOnly(row)) {QueueOriginal(row);continue;}return row;}
         return null;
     }
     public Row TakeMatching(Predicate<Row> predicate) {
         var node=pending.First;while(node!=null) {var following=node.Next;Row row=node.Value;
-            if(!AcceptsChannel(row.channel)) {pending.Remove(node);ContentFiltered++;Filtered++;}
+            if(IsOriginalOnly(row)) {pending.Remove(node);QueueOriginal(row);}
             else if(predicate(row)) {pending.Remove(node);return row;}node=following;
         }return null;
     }
     public void Retry(Row row) {
+        if(IsOriginalOnly(row)) {QueueOriginal(row);return;}
         if(row.attempts>=2) {Failed++;return;}
         if(pending.Count>=Capacity) {Failed++;Dropped++;return;}
         row.attempts++;Retries++;if(row.queuedUtc==DateTime.MinValue)row.queuedUtc=DateTime.UtcNow;pending.AddFirst(row);
     }
-    public void ClearQueue() {Paused+=pending.Count;pending.Clear();}
+    public void ClearQueue() {Paused+=pending.Count+ready.Count;pending.Clear();ready.Clear();}
     public void Trim() {while(pending.Count>Capacity) {pending.RemoveLast();Dropped++;}}
 }
 public sealed class LogTail {
@@ -276,10 +306,10 @@ public static class TransportTests {
         Check(buffer.Take().channel==3021&&buffer.Take().channel==3027&&buffer.Take().channel==-7654321,"channel attribution/order changed in the all-channel queue");
         Row retry=new Row{channel=-7654321,original="retry"};buffer.Retry(retry);
         Check(buffer.Take()==retry,"an unknown player channel was excluded from retries");
-        var npc=new ChatBuffer();npc.Observe(Payload("channel:npc",-10003,"legacy npc row"),true);Check(!npc.Channels.ContainsKey(-10003)&&npc.Count==0&&npc.Filtered==1,"legacy NPC channel leaked into observed channel list or translation queue");
+        var npc=new ChatBuffer();npc.Observe(Payload("channel:npc",-10003,"legacy npc row"),true);Check(npc.Channels.ContainsKey(-10003)&&npc.Count==0&&npc.ReadyCount==1&&npc.Filtered==0,"NPC originals were dropped or entered translation");
         var bounded=new ChatBuffer();for(int i=0;i<100;i++)bounded.Observe(Payload("many:"+i,i,"hello"),true);
         Check(bounded.Channels.Count==64&&bounded.Count==100,"channel observation bounds incorrectly suppressed undiscovered player channels");
-        Console.WriteLine("PASS: every known/unknown signed player channel, channel attribution/order, retry eligibility, bounded observations without translation filtering and NPC exclusion");
+        Console.WriteLine("PASS: every known/unknown signed player channel, channel attribution/order, retry eligibility, bounded observations and separately displayed NPC originals");
     }
     static void Buffer() {
         var buffer=new ChatBuffer{Capacity=5000};
@@ -342,16 +372,43 @@ public static class TransportTests {
         var equipment=new ChatBuffer();equipment.Observe(Payload("lang:item",77,"hi guys 【物品：印戒 战争遗产】"),true);
         Check(equipment.Count==1&&equipment.ChineseSkipped==0&&equipment.Take().original=="hi guys 【物品：印戒 战争遗产】","Equipment speech was lost before translation");
         var buffer=new ChatBuffer();buffer.Observe(Payload("lang:1",77,"玩家已经在说中文。"),true);buffer.Observe(Payload("lang:2",-10003,"Привет, герой!"),true);buffer.Observe(Payload("lang:3",-10004,"Story dialogue"),true);
-        Check(buffer.Received==3&&buffer.ChineseSkipped==1&&buffer.Filtered==3&&buffer.ContentFiltered==2&&buffer.Count==0,"Chinese player chat or legacy NPC was not filtered");
-        Check(CaptureProtocol.ChannelName(-10003)=="NPC 说话"&&CaptureProtocol.ChannelName(-10004)=="NPC 剧情对话","Legacy NPC categories no longer recognizable");
+        Check(buffer.Received==3&&buffer.ChineseSkipped==1&&buffer.Filtered==0&&buffer.ContentFiltered==0&&buffer.Count==0&&buffer.ReadyCount==3,"Chinese player chat or NPC original was discarded or sent to translation");
+        Check(CaptureProtocol.ChannelName(-10003)=="NPC 说话"&&CaptureProtocol.ChannelName(-10004)=="NPC 剧情"&&CaptureProtocol.ChannelName(-10005)=="NPC 私聊"&&CaptureProtocol.ChannelName(-10006)=="NPC 呼喊","NPC categories no longer recognizable");
         buffer.Observe(Payload("player:1",77,"Hello player"),true);buffer.Observe(Payload("player:2",-98765,"Unknown negative player channel"),true);
         Check(buffer.Count==2&&buffer.Take().channel==77&&buffer.Take().channel==-98765,"Player scope guessed a channel whitelist");
         buffer.Observe(Payload("player:mixed",-2,"李明 LFM astral"),true);
         Check(buffer.Count==1&&buffer.Take().original=="李明 LFM astral","Mixed-language player slang was dropped or changed in the queue");
         buffer.Observe(Payload("player:chinese-acronyms",98765,"说明里的 HP DPS NPC LFG WTS 都不用翻译。"),true);
         Check(buffer.Count==0&&buffer.ChineseSkipped==2,"Chinese acronym explanation entered the online queue");
-        buffer.Retry(new Row {channel=-10003,original="Legacy NPC retry"});Check(buffer.Take()==null,"Legacy NPC retry bypassed scope");
-        buffer.Retry(new Row {channel=-10004,original="DPS"});Check(buffer.TakeMatching(delegate(Row row) {return true;})==null,"Local glossary selection bypassed NPC scope");
+        long retries=buffer.Retries,failed=buffer.Failed;
+        buffer.Retry(new Row {channel=-10003,original="Legacy NPC retry"});Check(buffer.Take()==null&&buffer.ReadyCount==5,"NPC retry entered translation or lost its original");
+        buffer.Retry(new Row {channel=-10004,original="DPS"});Check(buffer.TakeMatching(delegate(Row row) {return true;})==null&&buffer.ReadyCount==6&&buffer.Retries==retries&&buffer.Failed==failed,"NPC original changed translation retry/failure counters");
+    }
+    static void OriginalDisplay() {
+        var buffer=new ChatBuffer();long time=1796083200123L;
+        buffer.Observe(Payload("display:remote",77,"Please translate this player sentence"),true);
+        foreach(int channel in new[]{-10002,-10003,-10004,-10005,-10006,-10100,-10102,-10113,-10200,-10201,-10199,-10299}) {
+            var item=Payload("display:"+channel,channel,"English system or NPC original");item.Row.capturedAtMs=time++;
+            buffer.Observe(item,true);
+        }
+        buffer.Observe(Payload("display:chinese",77,"中文聊天原样保留。"),true);
+        Check(buffer.Count==1&&buffer.ReadyCount==13&&buffer.ChineseSkipped==1&&buffer.Retries==0&&buffer.Failed==0&&buffer.Translated==0,"original-only categories occupied translation work/counters");
+        var originals=buffer.ReadyRows();long previous=1;
+        foreach(var row in originals) {Check(row.original==row.chinese&&row.order>previous&&row.automatic,"original display changed text or capture ordering");previous=row.order;}
+        Check(originals[0].capturedAtMs==1796083200123L&&originals[11].capturedAtMs==1796083200134L,"original display changed event time");
+        Check(buffer.ReadyRows().Count==13&&buffer.ReadyCount==13,"unacknowledged display batch was consumed before publication");
+        buffer.CompleteReady(5);Check(buffer.ReadyCount==8&&buffer.Displayed==5&&buffer.ReadyRows()[0]==originals[5],"display acknowledgement removed wrong records");
+        string itemText="【物品：保留装备】";var span=new ChatObjectSpan{Start=0,Length=itemText.Length,Color="FF00E526",ItemId=12345,CapturedWorldMs=5000,CapturedPlayMs=1000,HasInteractionMetadata=true};
+        string metadata=ChatObjects.Encode(itemText,new[]{span});var linked=Payload("display:item",-10102,itemText);linked.Row.objects=metadata;
+        buffer.Observe(linked,true);var last=buffer.ReadyRows()[buffer.ReadyCount-1];
+        Check(last.objects==metadata&&last.translatedObjects==metadata&&ChatObjects.Read(last.chinese,last.translatedObjects)[0].ItemId==12345,"original pass-through lost equipment identity");
+        int ready=buffer.ReadyCount;buffer.Observe(Payload("display:paused",-10100,"PRIVATE PAUSED ORIGINAL"),false);
+        Check(buffer.ReadyCount==ready&&buffer.Count==1&&buffer.Paused==1,"paused original entered a display or translation queue");
+        buffer.ClearQueue();Check(buffer.ReadyCount==0&&buffer.Count==0&&buffer.Paused==ready+2,"pause did not clear both bounded queues");
+        var bounded=new ChatBuffer();for(int i=0;i<250;i++)bounded.Observe(Payload("display:many"+i,-10101,"system "+i),true);
+        Check(bounded.ReadyCount==200&&bounded.Dropped==50&&bounded.Count==0&&bounded.ReadyRows()[0].original=="system 50","original display queue is unbounded or discards its newest records");
+        Check(!CaptureProtocol.IsDisplayOnlyChannel(-10001)&&!CaptureProtocol.IsDisplayOnlyChannel(-10300)&&!CaptureProtocol.IsDisplayOnlyChannel(98765),"unknown player channels were guessed as system categories");
+        Console.WriteLine("PASS: NPC/system/combat and Chinese originals bypass translation, stable order/time/item identity, atomic acknowledgement, paused privacy and bounded original queue");
     }
     static void Tail() {
         string directory=Path.Combine(Path.GetTempPath(),"cb-transport-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(directory);
@@ -377,8 +434,8 @@ public static class TransportTests {
         } finally {Directory.Delete(directory,true);}
     }
     public static void Run() {
-        Protocol();TimestampedProtocol();AllPlayerChannels();ComposeProtocol();Buffer();SegmentsAndRetries();Languages();Tail();
-        Console.WriteLine("PASS: protocol current/legacy, negative/unknown channels, malformed hex, event id dedupe, repeated text, 3000-message continuity, Chinese auto-skip/mixed-language, player chat scope and legacy NPC exclusion, overflow/filter/pause counters, lossless UTF16 segmentation, retry limit, partial/truncated/replaced log files");
+        Protocol();TimestampedProtocol();AllPlayerChannels();ComposeProtocol();Buffer();SegmentsAndRetries();Languages();OriginalDisplay();Tail();
+        Console.WriteLine("PASS: protocol current/legacy, negative/unknown channels, malformed hex, event id dedupe, repeated text, 3000-message continuity, Chinese original display/mixed-language, player translation scope and original-only categories, overflow/filter/pause counters, lossless UTF16 segmentation, retry limit, partial/truncated/replaced log files");
     }
 }
 }

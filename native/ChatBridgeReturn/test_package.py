@@ -42,13 +42,49 @@ def verify_game_tiled_layouts(addon):
     print('PASS: all tiled layers satisfy real-game middle/extent constraints (64px modern centers)')
 
 
+def verify_scroll_resources(addon):
+    '''Validate native template ownership and anchoring before packaging.'''
+    form = ET.parse(addon / 'MainForm.(WidgetForm).xdb').getroot()
+    refs = [node.get('href').split('#', 1)[0] for node in form.findall('Children/Item')]
+    assert refs.count('ScrollBar.(WidgetDiscreteScrollBar).xdb') == 1, 'native scrollbar missing or duplicated'
+    for template in ('ScrollSlider.(WidgetDiscreteSlider).xdb', 'ScrollSliderButton.(WidgetButton).xdb'):
+        assert template not in refs, 'scrollbar template is a stray top-level widget: ' + template
+    bar = ET.parse(addon / 'ScrollBar.(WidgetDiscreteScrollBar).xdb').getroot()
+    assert bar.findtext('Visible') == 'false', 'scrollbar must start hidden until overflow is known'
+    assert bar.findtext('Placement/X/Align') == 'WIDGET_ALIGN_LOW', 'pixel-positioned scrollbar retained HIGH anchor'
+    assert bar.find('slider').get('href').split('#', 1)[0] == 'ScrollSlider.(WidgetDiscreteSlider).xdb'
+    slider = ET.parse(addon / 'ScrollSlider.(WidgetDiscreteSlider).xdb').getroot()
+    for axis in ('X', 'Y'):
+        assert slider.findtext('Placement/' + axis + '/Align') == 'WIDGET_ALIGN_BOTH', 'internal track does not stretch on ' + axis
+        assert slider.findtext('Placement/' + axis + '/Pos') == slider.findtext('Placement/' + axis + '/HighPos') == '0'
+    assert slider.find('sliderButton').get('href').split('#', 1)[0] == 'ScrollSliderButton.(WidgetButton).xdb'
+    assert slider.findtext('moveArrangement') == 'WIDGETS_ARRANGEMENT_T2B'
+    assert slider.findtext('reactionChanged') == 'reader_scroll_changed'
+    thumb = ET.parse(addon / 'ScrollSliderButton.(WidgetButton).xdb').getroot()
+    assert thumb.findtext('Placement/X/Align') == 'WIDGET_ALIGN_BOTH', 'thumb width does not scale with track'
+    assert thumb.findtext('Placement/Y/Align') == 'WIDGET_ALIGN_LOW', 'native vertical thumb has unsupported centering'
+    print('PASS: scrollbar templates only referenced by native owners, stretch anchors and silent initial visibility')
+
+
 def verify_theme_resources(addon):
+    verify_scroll_resources(addon)
     files = {path.name for path in addon.iterdir() if path.is_file()}
     assert 8 <= len(files) <= 256, 'generated resources exceed embedded bounds'
     assert all((addon / name).stat().st_size <= 262144 for name in files), 'individual resource exceeds embedded bound'
     assert sum((addon / name).stat().st_size for name in files) <= 2097152, 'total resources exceed embedded bound'
     form = ET.parse(addon / 'MainForm.(WidgetForm).xdb').getroot()
     child_refs = [node.get('href') for node in form.findall('Children/Item')]
+    for name, label in (('ViewAll', '综合'), ('ViewPlayers', '玩家'),
+                        ('ViewSystem', '系统'), ('ViewNpc', 'NPC'),
+                        ('ViewCombat', '战斗'), ('Routine', '综合日常'),
+                        ('Combat', '综合战斗')):
+        resource = name + '.(WidgetButton).xdb'
+        assert child_refs.count(resource) == 1, 'reading filter missing or duplicated: ' + name
+        button = ET.parse(addon / resource).getroot()
+        assert button.findtext('Name') == name, 'reading filter identity changed: ' + name
+        assert (addon / (name + '.txt')).read_text(encoding='utf-16').strip() == label, 'reading filter label changed: ' + name
+        assert button.findtext('Visible') == 'false', 'reading filter must wait for runtime layout: ' + name
+    print('PASS: five native reading filters and two comprehensive-view switches embedded exactly once')
     for global_alpha in ('Alpha', 'Opacity', 'Transparency', 'Color'):
         assert form.find(global_alpha) is None, 'global transparency would also fade text: ' + global_alpha
     removed = ('DensitySpacious', 'DensityCompact', 'DensityLabel', 'ChannelLabel',

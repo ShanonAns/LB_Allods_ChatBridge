@@ -17,7 +17,7 @@ import theme_art
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-VERSION = '1.0.11'
+VERSION = '1.1.0'
 EXE_NAME = 'LB_Allods_ChatBridge-v' + VERSION + '.exe'
 PACKAGE = ROOT / ('build/LB_Allods_ChatBridge-v' + VERSION)
 ADDON = HERE / 'Addon'
@@ -38,6 +38,8 @@ BUTTONS = {
     'ThemeForest': '森林绿', 'ThemeViolet': '紫罗兰', 'ThemeWine': '暮色酒红', 'ThemeGraphite': '石墨灰',
     'Restore': '恢复默认', 'Refresh': '刷新译文', 'Previous': '较旧', 'Next': '较新',
     'ScrollTop': '跳到顶部', 'ScrollLatest': '回到最新',
+    'ViewAll': '综合', 'ViewPlayers': '玩家', 'ViewSystem': '系统',
+    'ViewNpc': 'NPC', 'ViewCombat': '战斗', 'Routine': '综合日常', 'Combat': '综合战斗',
 }
 THEMES = (
     ('Warm', '0x88392D23', '0xC0FFD18A', '0xC848362A', '0xD0241E19'),
@@ -193,7 +195,7 @@ def generate_addon(destination):
         'ComposeState': (28, compose_y + 128, 644, 20),
         'ComposeFooter': (28, compose_y + 156, 644, 20),
     }
-    children = list(reader_panels) + list(settings_panels) + list(compose_panels) + list(input_panels) + list(resize_panels) + list(menu_panels) + ['ServiceAlert', 'ComposeTitle', 'ComposeState', 'ComposeFooter', 'ComposeInput'] + [ 'DragHandle', 'ResizeHandle', 'ResizeGrip', 'ScrollBar', 'ScrollSlider', 'ScrollSliderButton', 'Title', 'Status', 'Page', 'SettingsTitle', 'SettingsHint', 'FontLabel', 'FontValue', 'DisplayLabel', 'ThemeLabel', 'SettingsFooter'] + ['Line' + str(i) for i in range(1, 13)] + list(BUTTONS)
+    children = list(reader_panels) + list(settings_panels) + list(compose_panels) + list(input_panels) + list(resize_panels) + list(menu_panels) + ['ServiceAlert', 'ComposeTitle', 'ComposeState', 'ComposeFooter', 'ComposeInput'] + [ 'DragHandle', 'ResizeHandle', 'ResizeGrip', 'ScrollBar', 'Title', 'Status', 'Page', 'SettingsTitle', 'SettingsHint', 'FontLabel', 'FontValue', 'DisplayLabel', 'ThemeLabel', 'SettingsFooter'] + ['Line' + str(i) for i in range(1, 13)] + list(BUTTONS)
     def resource(name):
         return name + ('.(WidgetDiscreteScrollBar).xdb' if name == 'ScrollBar' else '.(WidgetDiscreteSlider).xdb' if name == 'ScrollSlider' else '.(WidgetButton).xdb' if name == 'ScrollSliderButton' or name in BUTTONS else '.(WidgetPanel).xdb' if name in ('DragHandle', 'ResizeHandle') or name in reader_panels or name in settings_panels or name in compose_panels or name in input_panels or name in resize_panels or name in menu_panels else '.(WidgetEditLine).xdb' if name == 'ComposeInput' else '.(WidgetTextView).xdb')
     refs = ''.join('<Item href="' + resource(name) + '"/>' for name in children)
@@ -268,7 +270,9 @@ def generate_addon(destination):
     # a blank cursor reference from making the edit control unusable.
     for name, color in (('ComposeCursor', '0xFFFFFFFF'), ('ComposeCursorHidden', '0x00FFFFFF'), ('ComposeSelection', '0xFF3266B8'), ('ComposeInputBackground', '0xFF15202E')):
         write(name + '.(WidgetLayerSimpleTexture).xdb', '<?xml version="1.0" encoding="UTF-8"?><WidgetLayerSimpleTexture><Color>' + color + '</Color><BlendEffect>BLEND_EFFECT_ALPHABLND</BlendEffect><Scaling>true</Scaling><textureItem href="ThemeFill.(UISingleTexture).xdb"/></WidgetLayerSimpleTexture>')
-    for name in children:
+    # Slider/button descriptions are templates instantiated internally by the
+    # scrollbar, never independent children visible at the form's origin.
+    for name in children + ['ScrollSlider', 'ScrollSliderButton']:
         if name in menu_panels:
             theme = menu_panels[name]
             surface = (theme + 'MenuSurface' if theme else 'ThemeMenuSurface') + '.(WidgetLayerTiledTexture).xdb'
@@ -307,13 +311,13 @@ def generate_addon(destination):
 <WidgetTextView><Name>ResizeGrip</Name><Priority>310</Priority><Placement><X><Pos>668</Pos><Size>24</Size></X><Y><Pos>358</Pos><Size>24</Size></Y></Placement><Visible>true</Visible><TransparentInput>true</TransparentInput></WidgetTextView>''')
         elif name == 'ScrollBar':
             write(resource(name), '''<?xml version="1.0" encoding="UTF-8"?>
-<WidgetDiscreteScrollBar><Name>ScrollBar</Name><Priority>330</Priority><Placement><X><Align>WIDGET_ALIGN_HIGH</Align><Pos>5</Pos><Size>18</Size></X><Y><Align>WIDGET_ALIGN_LOW</Align><Pos>70</Pos><Size>220</Size></Y></Placement><Visible>false</Visible><Enabled>true</Enabled><TransparentInput>false</TransparentInput><PickChildrenOnly>false</PickChildrenOnly><slider href="ScrollSlider.(WidgetDiscreteSlider).xdb#xpointer(/WidgetDiscreteSlider)"/></WidgetDiscreteScrollBar>''')
+<WidgetDiscreteScrollBar><Name>ScrollBar</Name><Priority>330</Priority><Placement><X><Align>WIDGET_ALIGN_LOW</Align><Pos>670</Pos><Size>18</Size></X><Y><Align>WIDGET_ALIGN_LOW</Align><Pos>70</Pos><Size>220</Size></Y></Placement><Visible>false</Visible><Enabled>true</Enabled><TransparentInput>false</TransparentInput><PickChildrenOnly>false</PickChildrenOnly><slider href="ScrollSlider.(WidgetDiscreteSlider).xdb#xpointer(/WidgetDiscreteSlider)"/></WidgetDiscreteScrollBar>''')
         elif name == 'ScrollSlider':
             write(resource(name), '''<?xml version="1.0" encoding="UTF-8"?>
-<WidgetDiscreteSlider><Name>ScrollSlider</Name><Priority>331</Priority><BackLayer href="ScrollTrack.(WidgetLayerSimpleTexture).xdb#xpointer(/WidgetLayerSimpleTexture)"/><Placement><X><Align>WIDGET_ALIGN_LOW</Align><Pos>0</Pos><Size>18</Size></X><Y><Align>WIDGET_ALIGN_LOW</Align><Pos>0</Pos><Size>220</Size></Y></Placement><clipContent>false</clipContent><sliderButton href="ScrollSliderButton.(WidgetButton).xdb#xpointer(/WidgetButton)"/><moveArrangement>WIDGETS_ARRANGEMENT_T2B</moveArrangement><reactionChanged>reader_scroll_changed</reactionChanged><stepsCount>1</stepsCount></WidgetDiscreteSlider>''')
+<WidgetDiscreteSlider><Name>ScrollSlider</Name><Priority>331</Priority><BackLayer href="ScrollTrack.(WidgetLayerSimpleTexture).xdb#xpointer(/WidgetLayerSimpleTexture)"/><Placement><X><Align>WIDGET_ALIGN_BOTH</Align><Pos>0</Pos><HighPos>0</HighPos><Size>18</Size></X><Y><Align>WIDGET_ALIGN_BOTH</Align><Pos>0</Pos><HighPos>0</HighPos><Size>220</Size></Y></Placement><clipContent>false</clipContent><sliderButton href="ScrollSliderButton.(WidgetButton).xdb#xpointer(/WidgetButton)"/><moveArrangement>WIDGETS_ARRANGEMENT_T2B</moveArrangement><reactionChanged>reader_scroll_changed</reactionChanged><stepsCount>1</stepsCount></WidgetDiscreteSlider>''')
         elif name == 'ScrollSliderButton':
             write(resource(name), '''<?xml version="1.0" encoding="UTF-8"?>
-<WidgetButton><Name>ScrollSliderThumb</Name><Priority>332</Priority><Placement><X><Align>WIDGET_ALIGN_LOW</Align><Pos>0</Pos><Size>18</Size></X><Y><Align>WIDGET_ALIGN_CENTER</Align><Size>24</Size></Y></Placement><IgnoreDblClick>true</IgnoreDblClick><Variants><Item><LayerHighlight href="ScrollThumbHighlighted.(WidgetLayerSimpleTexture).xdb#xpointer(/WidgetLayerSimpleTexture)"/><StateNormal><LayerMain href="ScrollThumbNormal.(WidgetLayerSimpleTexture).xdb#xpointer(/WidgetLayerSimpleTexture)"/></StateNormal><StatePushed><LayerMain href="ScrollThumbPressed.(WidgetLayerSimpleTexture).xdb#xpointer(/WidgetLayerSimpleTexture)"/></StatePushed></Item></Variants></WidgetButton>''')
+<WidgetButton><Name>ScrollSliderThumb</Name><Priority>332</Priority><Placement><X><Align>WIDGET_ALIGN_BOTH</Align><Pos>0</Pos><HighPos>0</HighPos><Size>18</Size></X><Y><Align>WIDGET_ALIGN_LOW</Align><Size>24</Size></Y></Placement><IgnoreDblClick>true</IgnoreDblClick><Variants><Item><LayerHighlight href="ScrollThumbHighlighted.(WidgetLayerSimpleTexture).xdb#xpointer(/WidgetLayerSimpleTexture)"/><StateNormal><LayerMain href="ScrollThumbNormal.(WidgetLayerSimpleTexture).xdb#xpointer(/WidgetLayerSimpleTexture)"/></StateNormal><StatePushed><LayerMain href="ScrollThumbPressed.(WidgetLayerSimpleTexture).xdb#xpointer(/WidgetLayerSimpleTexture)"/></StatePushed></Item></Variants></WidgetButton>''')
         elif name in BUTTONS:
             x, y, width, height = (604, 4, 88, 30) if name == 'Settings' else (510, 4, 88, 30) if name == 'Clear' else (12, 78, 84, 26)
             x, y, width, height = compose_layout.get(name, (x, y, width, height))

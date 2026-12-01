@@ -1,5 +1,5 @@
--- Official player chat events; no HTTP, native code, game input, or historical chat reads.
--- NPC dialogue is already localized: do not subscribe to it or query conversation APIs.
+-- Official live player/system/NPC events; no HTTP, native code, game input or history reads.
+-- Localized system/NPC categories are original-only. No dialogue polling or choice APIs.
 -- All non-ASCII display bytes come from WString/CP936 at runtime.
 local data=CBReturnData or {revision="empty",capture=false}
 local function log(value) pcall(function() common.LogInfo("common","CBRETURN|"..value) end) end
@@ -89,9 +89,11 @@ local function now()
   return value>0 and value or clock
 end
 local failures=0
+local failureKinds={}
 local function failure(kind)
   failures=failures+1
-  if failures==1 or failures%100==0 then log("CAPTURE_ERROR|"..kind.."|"..failures) end
+  failureKinds[kind]=(failureKinds[kind] or 0)+1
+  if failureKinds[kind]==1 or failureKinds[kind]%100==0 then log("CAPTURE_ERROR|"..kind.."|"..failures) end
 end
 local function emit(item)
   sequence=sequence+1
@@ -158,8 +160,16 @@ local function identity(p,source,body,objects,spans,capturedAtMs)
   local channel=tonumber(p.chatType) or -1
   if channel~=math.floor(channel) or math.abs(channel)>999999999 then channel=-1 end
   local who=text(p.sender)
+  -- Native ChatLog maps these public constants to NPC/system categories.
+  -- Unknown player channel numbers stay untouched.
+  if _G.CHAT_TYPE_ASK~=nil and channel==_G.CHAT_TYPE_ASK then channel=-10006
+  elseif _G.CHAT_TYPE_NOTICE~=nil and channel==_G.CHAT_TYPE_NOTICE then channel=-10002
+  elseif _G.CHAT_TYPE_DEBUG~=nil and channel==_G.CHAT_TYPE_DEBUG then channel=-10112
+  elseif _G.CHAT_TYPE_EMOTE~=nil and channel==_G.CHAT_TYPE_EMOTE then channel=-10001 end
+  local envelope=tostring(channel).."\30"..who.."\30"..text(p.recipient).."\30"..tostring(p.isEcho==true)
+  if channel<=-10003 and channel>=-10006 then envelope="npc:"..channel.."\30"..who end
   return {channel=channel,who=who,body=body,source=source,objects=objects,spans=spans,capturedAtMs=capturedAtMs,
-    envelope=tostring(channel).."\30"..who.."\30"..text(p.recipient).."\30"..tostring(p.isEcho==true)}
+    envelope=envelope}
 end
 local function plain(p,capturedAtMs)
   if type(p)~="table" then return end
@@ -212,6 +222,168 @@ local function notice(p,capturedAtMs)
   if type(p)~="table" then return end
   local body=text(p.msg);if body~="" then emit({channel=-10002,who="GM",body=body,capturedAtMs=capturedAtMs}) end
 end
+
+-- sysChatChannel names are the native ChatLog categories. Important warning/
+-- error suffixes take precedence; unknown system categories never become player chat.
+local function category(name)
+  name=type(name)=="string" and name:lower() or ""
+  if name:find("error",1,true) then return -10113 end
+  if name:find("warning",1,true) then return -10112 end
+  if name:match("^astral_") then return -10201 end
+  if name:match("^combat_") or name=="combat" then return -10200 end
+  if name:match("^npc_") then
+    if name:find("ask",1,true) then return -10006 end
+    if name:find("tell",1,true) or name:find("whisper",1,true) then return -10005 end
+    return -10003
+  end
+  if name:match("^system_bank_") then return -10109 end
+  local kinds={
+    {"friends",-10103},{"exchange",-10104},{"quests",-10105},
+    {"party",-10106},{"matchmaking",-10106},{"raid",-10107},
+    {"guild",-10108},{"mentor",-10110},{"useraddon",-10111},
+    {"items",-10102},{"money",-10101},{"progress",-10101},
+  }
+  for _,entry in ipairs(kinds) do
+    if name=="system_"..entry[1] or name:match("^system_"..entry[1].."_") then return entry[2] end
+  end
+  return -10100
+end
+local combatCount,combatDropped=0,0
+local function originalEvent(channel,who,body,capturedAtMs,spans,source)
+  if channel<=-10200 and channel>=-10299 and data.capture then
+    if combatCount>=8 then combatDropped=combatDropped+1;return end
+    combatCount=combatCount+1
+  end
+  local item={channel=channel,who=who or "",body=body or "",capturedAtMs=capturedAtMs,spans=spans}
+  if channel<=-10003 and channel>=-10006 and data.capture then
+    item.source=source or "unit"
+    item.envelope="npc:"..channel.."\30"..item.who
+    accept(item)
+  else emit(item) end
+end
+local function unitMessage(p,capturedAtMs)
+  if type(p)~="table" then return end
+  local channel=p.isWhisper==true and -10005 or -10003
+  if not data.capture then originalEvent(channel,"","",capturedAtMs);return end
+  local body=text(p.message)
+  if body~="" then originalEvent(channel,text(p.name),body,capturedAtMs,nil,"unit") end
+end
+
+-- Client messages can contain format parameters. Expand only through public
+-- ValuedText APIs. Never show an unresolved template or pass its markup onward.
+local function readableClientMessage(p)
+  local raw=text(p.text)
+  if raw=="" or #raw>8000 then return nil end
+  if type(common.CreateValuedText)~="function" then
+    if (p.values==nil or type(p.values)=="table" and next(p.values)==nil) and not raw:find("[<>]") then return raw,{} end
+    return nil
+  end
+  local vt=common.CreateValuedText()
+  vt:SetFormat(p.text)
+  local bound,objects,count={}, {},0
+  local function bind(part)
+    if type(part)~="table" or type(part.name)~="string" or #part.name>80
+      or not part.name:match("^[%w_%-]+$") or bound[part.name] then return false end
+    count=count+1;if count>64 then return false end
+    local value
+    -- Money and dress-slot renderers are native Lua helpers, not documented
+    -- public formatters. Reject their unresolved formats instead of guessing.
+    if part.viewType~=nil and (_G.CLIENT_DATA_PLAYER_NAME==nil or part.viewType~=_G.CLIENT_DATA_PLAYER_NAME) then return false end
+    if part.text~=nil then value=part.text
+    elseif type(part.int)=="number" and exactInteger(math.abs(part.int),0) then value=string.format("%.0f",part.int)
+    elseif part.resourceObject~=nil then
+      local objectValue=part.resourceObject
+      local objectText=objectValue:GetText()
+      local kind=objectValue:GetType()
+      if (_G.VAL_OBJ_TYPE_ITEM~=nil and kind==_G.VAL_OBJ_TYPE_ITEM)
+        or (_G.VAL_OBJ_TYPE_MEDAL~=nil and kind==_G.VAL_OBJ_TYPE_MEDAL) then
+        if #objects>=32 then return false end
+        local token="CBROBJ"..session.."Z"..tostring(sequence+1).."X"..tostring(#objects+1).."Z"
+        if raw:find(token,1,true) then return false end
+        local isItem=_G.VAL_OBJ_TYPE_ITEM~=nil and kind==_G.VAL_OBJ_TYPE_ITEM
+        local itemId,world,play="0","0","0"
+        if isItem then itemId,world,play=itemLink(objectValue) end
+        objects[#objects+1]={token=token,label=(isItem and itemOpen or medalOpen)..text(objectText)..objectClose,
+          color=isItem and itemColor(objectValue) or "00000000",itemId=itemId,world=world,play=play}
+        value=token
+      else value=objectText end
+    elseif part.objectId~=nil and object and type(object.GetName)=="function" then value=object.GetName(part.objectId)
+    else return false end
+    if value==nil then return false end
+    vt:SetVal(part.name,value);bound[part.name]=true;return true
+  end
+  if p.values~=nil and type(p.values)~="table" then return nil end
+  for _,part in pairs(p.values or {}) do
+    if type(part)~="table" then return nil end
+    if part.resourceList~=nil then
+      if type(part.resourceList)~="table" then return nil end
+      for _,resource in pairs(part.resourceList) do if not bind(resource) then return nil end end
+    elseif not bind(part) then return nil end
+  end
+  -- Validate only exact r tags, not containers such as rs. A formatter may
+  -- erase a malformed/missing reference, so validate before flattening it.
+  for tag in raw:gmatch("<([^>]*)>") do
+    local attributes=tag:match("^r(.*)$")
+    if attributes and (attributes=="" or attributes:match("^[%s/]")) then
+      attributes=attributes:gsub("/%s*$","")
+      local key
+      while not attributes:match("^%s*$") do
+        local name,quote,value,rest=attributes:match("^%s+([%a_][%w_:%-]*)%s*=%s*([\"'])(.-)%2(.*)$")
+        if not name then return nil end
+        if name=="name" then
+          if key~=nil then return nil end
+          key=value
+        end
+        attributes=rest
+      end
+      if not key or not bound[key] then return nil end
+    end
+    local closing=tag:match("^/r(.*)$")
+    if closing and (closing=="" or closing:match("^[%s/]")) and not closing:match("^%s*$") then return nil end
+  end
+  local body=text(vt:ToWString())
+  if body=="" or body:find("<[/!%a]") then return nil end
+  local spans={}
+  -- Restore every occurrence after formatting and compute final CP936 offsets.
+  local parts,size,position={},0,1
+  while position<=#body do
+    local first,chosen
+    for _,entry in ipairs(objects) do
+      local at=body:find(entry.token,position,true)
+      if at and (not first or at<first) then first,chosen=at,entry end
+    end
+    if not first then parts[#parts+1]=body:sub(position);break end
+    local prefix=body:sub(position,first-1);parts[#parts+1]=prefix;size=size+#prefix
+    if #spans<32 then spans[#spans+1]={start=size+1,length=#chosen.label,color=chosen.color,itemId=chosen.itemId,world=chosen.world,play=chosen.play} end
+    parts[#parts+1]=chosen.label;size=size+#chosen.label;position=first+#chosen.token
+  end
+  return table.concat(parts),spans
+end
+local function clientMessage(p,capturedAtMs)
+  if type(p)~="table" or type(p.sysId)~="string" then return end
+  local id=p.sysId
+  local mob=id:find("ENUM_CHAT_MOB_MESSAGE",1,true)~=nil
+  local chat=id:find("ENUM_CHAT_MESSAGE",1,true)~=nil
+  local warning=id:find("ENUM_WARNING_MESSAGE",1,true)~=nil
+  local announce=id:find("ENUM_ANNOUNCE_MESSAGE",1,true)~=nil
+  if not mob and not chat and not warning and not announce then return end
+  local channel=category(p.sysChatChannel)
+  if mob and not (channel<=-10003 and channel>=-10006) then channel=-10003 end
+  if warning then channel=-10112 elseif announce then channel=-10002 end
+  if not data.capture then originalEvent(channel,"","",capturedAtMs);return end
+  -- Mirror the native client-message handler's player ignore check. NPC/MOB
+  -- messages use a separate path, and paused capture never queries or formats.
+  if chat and not mob and p.objectId~=nil and social and type(social.IsIgnored)=="function" then
+    local ok,ignored=pcall(social.IsIgnored,p.objectId)
+    if not ok then failure("client_ignore");return end
+    if ignored then return end
+  end
+  local body,spans=readableClientMessage(p)
+  if not body then failure("client_format");return end
+  local who=""
+  if mob and p.objectId~=nil and object and type(object.GetName)=="function" then who=text(object.GetName(p.objectId)) end
+  originalEvent(channel,who,body,capturedAtMs,spans,"client-mob")
+end
 local function register(name,handler)
   local ok=pcall(function()
     advEvent.RegisterEventHandler(false,function(p)
@@ -225,9 +397,18 @@ register("EVENT_CHAT_MESSAGE",plain)
 register("EVENT_CHAT_MESSAGE_WITH_OBJECTS",rich)
 register("EVENT_CUSTOM_EMOTE",emote)
 register("EVENT_GLOBAL_NOTICE",notice)
+register("EVENT_UNIT_MESSAGE",unitMessage)
+register("EVENT_CLIENT_MESSAGE",clientMessage)
 -- Bridge owns the single timer registration for this addon.
 Global("CBReturnCaptureTick",function()
   clock=clock+1000
+  -- No extra combat subscriptions: cap only existing client-text combat events.
+  -- The skipped count stays in combat, so a hidden combat view stays quiet.
+  if combatDropped>0 and data.capture then
+    local omitted=string.char(213,189,182,183,208,197,207,162,185,253,182,224,163,172,210,209,202,161,194,212)
+    emit({channel=-10200,who="",body=omitted.." "..combatDropped.." "..string.char(204,245),capturedAtMs=captureTime()})
+  end
+  combatCount,combatDropped=0,0
   local ok=pcall(flush,false);if not ok then failure("timer") end
 end)
 log("CAPTURE_READY|"..session)

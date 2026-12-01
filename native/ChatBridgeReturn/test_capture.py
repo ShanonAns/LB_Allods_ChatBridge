@@ -30,6 +30,20 @@ common={
   GetLocalDateTime=function() dateCalls=dateCalls+1;return {y=2026,m=11,d=27,h=1,min=2,s=3,ms=4} end,
   GetMsFromDateTime=function(value) assert(value.min==2 and value.m==11);return milliseconds end,
 }
+-- Model only the documented ValuedText surface used by live system capture.
+common.CreateValuedText=function()
+  local vt={values={}}
+  function vt:SetFormat(value) assert(type(value)=='string');self.format=value end
+  function vt:SetVal(key,value) self.values[key]=value end
+  function vt:ToWString()
+    local value=self.format:gsub('<r(%s[^>]*)>',function(attributes)
+      local key=attributes:match('name%s*=%s*["\']([^"\']+)["\']')
+      return key and tostring(self.values[key] or '') or ''
+    end)
+    return value:gsub('<[^>]+>','')
+  end
+  return vt
+end
 if mode=='date' then common.GetLocalDateTimeMs=nil end
 if mode=='timer' then common.GetLocalDateTimeMs=nil;common.GetLocalDateTime=nil;common.GetMsFromDateTime=nil end
 advEvent={RegisterEventHandler=function(_,fn,name)
@@ -58,10 +72,10 @@ CBReturnData={revision='fixture',capture=false}
 local function loadCapture()
   events={}
   assert(loadfile(__SOURCE__))()
-  for _,name in ipairs({'EVENT_CHAT_MESSAGE','EVENT_CHAT_MESSAGE_WITH_OBJECTS','EVENT_CUSTOM_EMOTE','EVENT_GLOBAL_NOTICE'}) do
+  for _,name in ipairs({'EVENT_CHAT_MESSAGE','EVENT_CHAT_MESSAGE_WITH_OBJECTS','EVENT_CUSTOM_EMOTE','EVENT_GLOBAL_NOTICE','EVENT_UNIT_MESSAGE','EVENT_CLIENT_MESSAGE'}) do
     assert(type(events[name])=='function','official event not registered: '..name)
   end
-  for _,name in ipairs({'EVENT_UNIT_MESSAGE','EVENT_TALK_STARTED','EVENT_INTERACTION_STARTED','EVENT_TALK_STOPPED'}) do
+  for _,name in ipairs({'EVENT_TALK_STARTED','EVENT_INTERACTION_STARTED','EVENT_TALK_STOPPED'}) do
     assert(events[name]==nil,'localized NPC event must not be registered: '..name)
   end
   assert(events.EVENT_SECOND_TIMER==nil,'capture must share the display timer')
@@ -312,8 +326,8 @@ events.EVENT_GLOBAL_NOTICE{msg='Fixture announcement'}
 all=records()
 assert(#all==2 and all[1].channel==-10001 and all[1].who==hex('EmoteSender') and all[2].channel==-10002,'independent emote/GM notice missing')
 clear()
--- There is no NPC subscriber: simulated dialogue events must not produce a
--- payload, a source-count record, a persisted fingerprint, or any API query.
+-- NPC speech is a live public event. Conversation windows/choices are never
+-- queried, even during the shared timer; no body/fingerprint is persisted.
 local function localizedNpcEvents()
   talking=true;currentCue={text='LOCALIZED_NPC_STORY'}
   for _,name in ipairs({'EVENT_UNIT_MESSAGE','EVENT_TALK_STARTED','EVENT_INTERACTION_STARTED','EVENT_TALK_STOPPED'}) do
@@ -321,13 +335,160 @@ local function localizedNpcEvents()
   end
   CBReturnCaptureTick();flush()
   assert(npcQueries==0,'localized NPC APIs were queried by events/timer')
-  assert(#records()==0 and count('SEEN2')==0,'localized NPC conversation entered player-chat transport')
+  if CBReturnData.capture then
+    assert(#records()==1 and records()[1].channel==-10003 and records()[1].body==hex('LOCALIZED_NPC_BODY'),'live NPC speech missing or misclassified')
+  else assert(#records()==0 and count('SEEN2')==1,'paused NPC event emitted body or lost anonymous count') end
   assert(saved.lastCueFingerprint==nil,'localized NPC fingerprint persisted')
 end
 localizedNpcEvents()
 clear();CBReturnData.capture=false;localizedNpcEvents()
 for _,value in ipairs(logs) do assert(not value:find('LOCALIZED_',1,true),'localized NPC content leaked in paused logs') end
 clear();CBReturnData.capture=true
+-- NPC whisper and native ASK are display-only categories, with unknown player
+-- channels still unchanged. Identical same-source NPC repetitions survive.
+events.EVENT_UNIT_MESSAGE{name='NPC',message='live whisper',isWhisper=true}
+events.EVENT_UNIT_MESSAGE{name='NPC',message='live whisper',isWhisper=true}
+flush();all=records()
+assert(#all==2 and all[1].channel==-10005 and all[2].channel==-10005,'NPC whisper/repeated speech lost')
+clear();CHAT_TYPE_ASK=73531;plain('native NPC call',CHAT_TYPE_ASK,'NPC');flush();all=records()
+assert(#all==1 and all[1].channel==-10006,'native NPC ASK not classified through runtime constant')
+CHAT_TYPE_ASK=nil
+-- Native UNIT_MESSAGE and CLIENT_MOB_MESSAGE have separate sender/body fields.
+-- Pair only opposite sources once, in either delivery order.
+local function mobMessage(body)
+  events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MOB_MESSAGE',sysChatChannel='npc_say',objectId=123,text=body}
+end
+clear();events.EVENT_UNIT_MESSAGE{name='EmoteSender',message='paired NPC'};mobMessage('paired NPC');flush();all=records()
+assert(#all==1 and all[1].who==hex('EmoteSender'),'unit/client NPC pair duplicated or lost sender')
+clear();mobMessage('reverse NPC');events.EVENT_UNIT_MESSAGE{name='EmoteSender',message='reverse NPC'};flush();all=records()
+assert(#all==1,'reverse NPC sources duplicated')
+clear()
+for i=1,2 do events.EVENT_UNIT_MESSAGE{name='EmoteSender',message='repeated NPC pair'};mobMessage('repeated NPC pair') end
+flush();assert(#records()==2,'legitimate repeated NPC pair removed')
+-- Every verified native system family stays out of the player/translation
+-- namespace. Warnings/errors retain priority over their parent category.
+local categories={
+  {'system_message',-10100},{'system_notice',-10100},{'system_new_unknown_family',-10100},
+  {'system_friends',-10103},{'system_exchange_notice',-10104},{'system_quests',-10105},
+  {'system_party_notice',-10106},{'system_matchmaking_notice',-10106},{'system_raid',-10107},
+  {'system_guild_notice',-10108},{'system_bank_notice',-10109},{'system_mentor_notice',-10110},
+  {'system_useraddon_notice',-10111},{'system_items_avatar',-10102},{'system_items_loot',-10102},
+  {'system_money_groupmate',-10101},{'system_progress_experience',-10101},
+  {'system_guild_warning',-10112},{'system_quests_warning',-10112},{'system_bank_error',-10113},
+  {'combat_damage_outgoing_miss',-10200},{'astral_ship_notice',-10201},
+}
+clear()
+for _,case in ipairs(categories) do events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',sysChatChannel=case[1],text='native '..case[1]} end
+all=records();assert(#all==#categories,'supported native system family dropped')
+for i,case in ipairs(categories) do assert(all[i].channel==case[2] and all[i].body==hex('native '..case[1]),'system family misclassified: '..case[1]) end
+clear()
+events.EVENT_CLIENT_MESSAGE{sysId='ENUM_WARNING_MESSAGE_RED',text='visible warning'}
+events.EVENT_CLIENT_MESSAGE{sysId='ENUM_ANNOUNCE_MESSAGE',text='visible announcement'}
+events.EVENT_CLIENT_MESSAGE{sysId='ENUM_TOOLTIP',text='NOT_CHAT_TOOLTIP'}
+events.EVENT_CLIENT_MESSAGE{sysId='ENUM_MODAL_MESSAGE',text='NOT_CHAT_MODAL'}
+all=records();assert(#all==2 and all[1].channel==-10112 and all[2].channel==-10002,'warning/announce inclusion or non-chat exclusion failed')
+-- Mirror the native generic client-message ignore rule by objectId. It must
+-- not suppress the separate NPC/MOB path, and a missing optional API keeps
+-- otherwise supported messages readable. Paused events never inspect/format.
+clear()
+local ignoredCalls,formattedCalls=0,0
+local ignoreFormatter=common.CreateValuedText
+common.CreateValuedText=function() formattedCalls=formattedCalls+1;return ignoreFormatter() end
+social={IsIgnored=function(id) ignoredCalls=ignoredCalls+1;assert(id==123);return true end}
+events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',objectId=123,text='IGNORED_BODY_MUST_NOT_APPEAR'}
+assert(#records()==0 and ignoredCalls==1 and formattedCalls==0,'ignored generic message was formatted or displayed')
+events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MOB_MESSAGE',objectId=123,text='NPC is not a generic ignored player'}
+flush();assert(#records()==1 and ignoredCalls==1 and formattedCalls==1,'ignore rule was incorrectly applied to NPC/MOB')
+clear();social.IsIgnored=function(id) ignoredCalls=ignoredCalls+1;assert(id==123);return false end
+events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',objectId=123,text='visible nonignored generic'}
+assert(#records()==1 and ignoredCalls==2 and formattedCalls==2,'nonignored generic message disappeared')
+clear();social.IsIgnored=function() error('idless generic must not query ignore') end
+events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',text='visible idless generic'}
+assert(#records()==1 and formattedCalls==3,'idless generic message queried ignore or disappeared')
+clear();social=nil
+events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',objectId=123,text='visible without optional ignore API'}
+assert(#records()==1 and formattedCalls==4,'missing optional ignore API dropped generic message')
+clear();social={IsIgnored=function() error('paused capture must not query ignore') end};CBReturnData.capture=false
+common.CreateValuedText=function() error('paused generic must not format body') end
+events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',objectId=123,text='PRIVATE_PAUSED_IGNORED_BODY'}
+assert(#records()==0 and count('SEEN2')==1 and count('CAPTURE_ERROR')==0,'paused generic checked ignore, formatted or exposed content')
+clear();CBReturnData.capture=true;common.CreateValuedText=ignoreFormatter;social=nil
+-- Expand text/integer/object-name values through the public native formatter.
+clear()
+events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',sysChatChannel='system_quests',text='<html><r name="who"/> completed <r name="count"/> quests for <r name="unit"/>.</html>',values={
+ [0]={name='who',text='Player'},[1]={name='count',int=2},[2]={name='unit',objectId=123},
+}}
+all=records();assert(#all==1 and all[1].body==hex('Player completed 2 quests for EmoteSender.'),'official valued-text fields not expanded')
+-- Resource-list names are supplied by the SDK already concatenated with the
+-- index. Preserve item quality and exact interaction metadata after expansion.
+clear();VAL_OBJ_TYPE_ITEM=709;VAL_OBJ_TYPE_MEDAL=87573
+mission={GetWorldTimeMs=function() return 1800000000123 end,GetPlayTimeMs=function() return 123456 end}
+events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',sysChatChannel='system_items_avatar',text='<html>Received <r name="items0"/> and <r name="items1"/>.</html>',values={
+ [0]={name='items',resourceList={
+  [0]={name='items0',resourceObject=linkedObject(ITEM_QUALITY_EPIC)},
+  [1]={name='items1',resourceObject={GetText=function() return 'Medal' end,GetType=function() return VAL_OBJ_TYPE_MEDAL end}},
+ }},
+}}
+all=records()
+local restored=hex('Received ')..'A1BECEEFC6B7A3BA'..hex('same')..'A1BF'..hex(' and ')..'A1BEB3C9BECDA3BA'..hex('Medal')..'A1BF'..hex('.')
+assert(#all==1 and all[1].channel==-10102 and all[1].body==restored,'system resource-list text lost')
+assert(all[1].spans=='10,14,FFFF8000,'..ITEM_QUALITY_EPIC..',1800000000123,123456;29,15,00000000,0,0,0','system item quality/exact metadata lost')
+-- Every exact r reference needs one quoted, nonempty, bound name. Valid
+-- single/double quotes, extra quoted attributes, paired closes and rs containers
+-- must remain readable; malformed references cannot become partial sentences.
+clear()
+local malformedReferences={
+ '<r/>','<r >','<r name=who/>','<r name=""/>',"<r name=''/>",
+ '<r other="who"/>','<r rename="who"/>','<r name="who" name="who"/>',
+ '<r name="who" broken/>','<r name="who"/><r/>','<r name="who"></r extra>',
+}
+for _,reference in ipairs(malformedReferences) do
+ events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',text='<html>Before '..reference..' after.</html>',values={[0]={name='who',text='Player'}}}
+end
+assert(#records()==0,'malformed exact r reference became a partial system sentence')
+local validReferences={
+ '<r name="who"/>',"<r name='who'/>",'<r parsing="no" name="who"/>',
+ '<r name="who"></r>','<rs class="native"><r name="who"/></rs>',
+}
+for _,reference in ipairs(validReferences) do
+ events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',text='<html>Before '..reference..' after.</html>',values={[0]={name='who',text='Player'}}}
+end
+all=records();assert(#all==#validReferences,'valid r reference/container was rejected')
+for _,row in ipairs(all) do assert(row.body==hex('Before Player after.'),'valid r reference text changed') end
+-- Unknown special presentation (money/slot), missing substitutions and invalid
+-- resources must never publish an XML template or invented partial sentence.
+clear();CLIENT_DATA_PARAM_MONEY=8824
+local badFormats={
+ {text='<html>Missing <r name="missing"/>.</html>',values={}},
+ {text='<html>Money <r name="amount"/>.</html>',values={[0]={name='amount',int=123,viewType=CLIENT_DATA_PARAM_MONEY}}},
+ {text='<html>Bad <r name="object"/>.</html>',values={[0]={name='object',resourceObject={GetText=function() error('bad fixture resource') end}}}},
+ {text='<html>Bad values</html>',values='bad'},
+}
+for _,case in ipairs(badFormats) do case.sysId='ENUM_CHAT_MESSAGE';events.EVENT_CLIENT_MESSAGE(case) end
+assert(#records()==0 and count('CAPTURE_ERROR')>=1,'unresolved system format exposed or silently accepted')
+local nativeFormatter=common.CreateValuedText;common.CreateValuedText=nil
+events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',text='safe unformatted fallback'}
+events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',text='<html>unsafe fallback</html>'}
+all=records();assert(#all==1 and all[1].body==hex('safe unformatted fallback'),'formatter fallback leaked tags or lost plain text')
+common.CreateValuedText=nativeFormatter
+-- Paused capture must not even invoke expensive system formatting, and only
+-- emits the anonymous source count. Malformed bodies stay out of logs.
+clear();CBReturnData.capture=false
+common.CreateValuedText=function() error('paused formatter must not be called') end
+events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',sysChatChannel='system_message',text='PRIVATE_PAUSED_SYSTEM'}
+assert(#records()==0 and count('SEEN2')==1 and count('CAPTURE_ERROR')==0,'paused system capture leaked or formatted content')
+common.CreateValuedText=nativeFormatter;CBReturnData.capture=true
+-- Only existing client-text combat events are bounded; no extra high-rate
+-- damage/health subscriptions are installed. The summary stays in combat.
+CBReturnCaptureTick();clear()
+for i=1,23 do events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',sysChatChannel=i%2==0 and 'astral_ship_notice' or 'combat_message',text='combat '..i} end
+assert(#records()==8,'client combat rate bound failed')
+CBReturnCaptureTick();all=records()
+assert(#all==9 and all[9].channel==-10200 and all[9].body:find(hex('15'),1,true),'combat omitted count missing or leaked to general view')
+events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',sysChatChannel='combat_message',text='after combat tick'}
+assert(#records()==10,'combat budget did not reset')
+assert(events.EVENT_UNIT_DAMAGE_RECEIVED==nil and events.EVENT_HEALING_RECEIVED==nil,'capture subscribed to additional high-rate combat events')
+clear()
 plain('sender boundary',2,string.rep('A',239)..string.char(0xD6,0xD0)..'TAIL');flush()
 all=records();assert(#all==1 and all[1].who==hex(string.rep('A',239)),'sender CP936 character cut at byte limit')
 clear()
@@ -363,7 +524,7 @@ local second=records()[1]
 assert(first.session~=second.session,'plugin reload reused transport event ids')
 clear();localizedNpcEvents()
 if mode=='date' or mode=='throw' then assert(dateCalls>0,'documented date fallback not used') end
-print('PASS: capture '..mode..' clock, 2500 messages, privacy off, dynamic channels, paired source dedupe, legitimate repeats, zero/sparse object fragments, ordered item/medal labels, nine official quality colors, CP936 object spans, CHAT5 immutable Unix event timestamps/unknown-clock fallback and bounded exact item/session metadata, safe unclickable fallback, unavailable quality fallback, 32-object bound, emote/notice, localized NPC sources unsubscribed/no API reads, CP936 boundaries, visible errors, timer flush, session reload')
+print('PASS: capture '..mode..' clock, 2500 messages, privacy off, dynamic channels, paired source dedupe, legitimate repeats, zero/sparse object fragments, ordered item/medal labels, nine official quality colors, CP936 object spans, CHAT5 immutable Unix timestamps and bounded exact item/session metadata, live NPC say/ask/whisper and source pairing without conversation reads, native system families/valued-text/resource-list rendering, native generic-message ignore filtering, unresolved-template rejection, paused formatter privacy, bounded client combat with omitted-count summary, CP936 boundaries, visible errors, timer flush, session reload')
 '''
 
 

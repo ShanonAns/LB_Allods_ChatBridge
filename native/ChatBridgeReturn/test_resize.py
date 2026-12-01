@@ -35,7 +35,7 @@ userMods.SetGlobalConfigSection=function(name,value)
   if name=='LB_Allods_ChatBridgeDisplay' then
     local allowed={fontSize=true,showOriginal=true,showNickname=true,showTimestamp=true,showChannel=true,theme=true,displayVersion=true,
       partX=true,partY=true,remoteRevision=true,inlineVersion=true,clearedIds=true,
-      windowWidth=true,windowHeight=true}
+      windowWidth=true,windowHeight=true,view=true,viewVersion=true,showRoutine=true,showCombat=true}
     for key in pairs(value) do assert(allowed[key],'private or unknown resize setting: '..key) end
     saved=deep(value)
   else store[name]=deep(value) end
@@ -133,9 +133,15 @@ local function assertReadingBounds()
     approx(panel.placement.sizeX,p.sizeX,name..' width not synchronized')
     approx(panel.placement.sizeY,p.sizeY,name..' height not synchronized')
   end
-  for _,name in ipairs({'ResizeHandle','ResizeGrip','Title','Compose','Clear','Settings','Status','ScrollTop','ScrollLatest','ScrollBar','Page'}) do within(name) end
+  for _,name in ipairs({'ResizeHandle','ResizeGrip','Title','Compose','Clear','Settings','Status','ScrollTop','ScrollLatest','ScrollBar','Page','ViewAll','ViewPlayers','ViewSystem','ViewNpc','ViewCombat'}) do within(name) end
   for _,name in ipairs({'Compose','Clear','Settings'}) do assert(mainForm.children[name].visible,'header command hidden: '..name) end
   separate('Compose','Clear');separate('Clear','Settings');separate('DragHandle','Compose')
+  local views={'ViewAll','ViewPlayers','ViewSystem','ViewNpc','ViewCombat'}
+  for i,name in ipairs(views) do
+    separate(name,'Status');separate(name,'ServiceAlert')
+    if i>1 then separate(views[i-1],name) end
+    for index=1,12 do separate(name,'Line'..index) end
+  end
   local footer=p.sizeY
   for index=1,12 do
     local line=mainForm.children['Line'..index]
@@ -145,6 +151,18 @@ local function assertReadingBounds()
       footer=math.min(footer,line.placement.posY)
     end
   end
+  local bar=mainForm.children.ScrollBar
+  local slider=bar:GetChildUnchecked('__Slider')
+  local thumb=slider and slider:GetChildUnchecked('__Button')
+  assert(slider and thumb and not mainForm.children.ScrollSlider,'resize fixture lost native scrollbar hierarchy')
+  assert(slider.placement.posX==0 and slider.placement.posY==0 and slider.placement.sizeX==bar.placement.sizeX and slider.placement.sizeY==bar.placement.sizeY,'internal scrollbar track retained template geometry during resize')
+  assert(thumb.placement.sizeX==slider.placement.sizeX and thumb.placement.sizeY<=slider.placement.sizeY,'resized thumb exceeds track bounds')
+  if bar:IsVisibleEx() then
+    assert(bar.placement.posX>p.sizeX*0.9,'resized scrollbar moved away from right edge')
+    assert(thumb.placement.posY>=0 and thumb.placement.posY+thumb.placement.sizeY<=slider.placement.sizeY,'resized thumb leaves track')
+    if slider.placement.sizeY>1 then assert(thumb.placement.sizeY<slider.placement.sizeY,'short scrollbar has no thumb travel') end
+    separate('ScrollTop','ScrollBar');separate('ScrollBar','ScrollLatest');separate('ScrollLatest','Page')
+  else assert(not slider:IsVisibleEx() and not thumb:IsVisibleEx(),'hidden scrollbar leaked native children during resize') end
   local grip=mainForm.children.ResizeHandle.placement
   for _,name in ipairs({'ScrollTop','ScrollLatest','ScrollBar','Page'}) do
     local item=mainForm.children[name];local q=item.placement
@@ -333,12 +351,13 @@ local function composerBounds(expected)
   end
 end
 for _,size in ipairs({{420,170},{490,240},{700,210},{875,600}}) do
-  fresh();resize(size[1],size[2]);local originalHeight=mainForm.placement.sizeY
+  fresh();resize(size[1],size[2]);local storedHeight=saved.windowHeight
   CBReturnData.rows={{id='top-reading',who='',orig='',zh=__CHINESE_HEX__}}
+  reload();local originalHeight=mainForm.placement.sizeY
   click('Compose');composerBounds()
   assert(mainForm.children.Line1.placement.posY<mainForm.children.ComposePanel.placement.posY,'reading remains below composer')
   click('Previous');composerBounds();click('Next');composerBounds()
-  click('Compose');approx(mainForm.placement.sizeY,originalHeight,'bottom composer changed stored reader height')
+  click('Compose');approx(mainForm.placement.sizeY,originalHeight,'bottom composer changed stored reader height');assert(saved.windowHeight==storedHeight,'temporary composer overwrote player frame preference')
   local id='00000000000000000000000000000001'
   store.LB_Allods_ChatBridgeCompose={open=true,language='ru',counter={0,0,0,1},lastId=id}
   CBReturnData.composeRequestId=id;CBReturnData.composeState='failed';CBReturnData.composeMessageGbk=__COMPOSE_ERROR_HEX__
@@ -507,6 +526,34 @@ click('Settings');click('Restore');click('Settings')
 assert(saved.windowWidth==nil and saved.windowHeight==nil and saved.fontSize==22,'restore retained custom size/font')
 assert(saved.clearedIds[1]=='preserved' and saved.remoteRevision==123,'restore discarded clear markers/remote revision')
 approx(mainForm.placement.sizeX,700,'default width after restore');assert(fontSize('Line1')==22,'default font after restore')
+
+-- All four bottom settings actions retain usable equal widths on narrow
+-- automatic windows, including selected routine/combat labels and short cards.
+for _,viewport in ipairs({{480,1080,1},{600,1080,1},{480,300,1},{600,320,2}}) do
+  fresh(viewport[1],viewport[2],viewport[3]);click('Settings');click('Routine');click('Combat')
+  local w=mainForm.children
+  assert(saved.showRoutine and saved.showCombat,'narrow comprehensive toggles did not persist')
+  local actions={'Routine','Combat','Restore','Refresh'}
+  local expectedWidth=w.Routine.placement.sizeX
+  for index,name in ipairs(actions) do
+    local item=w[name];within(name,w.SettingsPanel.placement)
+    assert(item.visible,'narrow bottom settings action is hidden: '..name)
+    approx(item.placement.sizeX,expectedWidth,'bottom settings widths differ: '..name,1)
+    approx(item.placement.posY,w.Routine.placement.posY,'bottom settings rows differ: '..name,1)
+    separate(name,'SettingsFooter');separate(name,'ThemeSelect')
+    if index>1 then separate(actions[index-1],name) end
+    local caption=item.values.button_label or ''
+    local font=tonumber(item.textAttributes.fontsize)
+    local units,at=0,1
+    while at<=#caption do
+      if caption:byte(at)>=129 and caption:byte(at)<=254 and at<#caption then units=units+1;at=at+2
+      else units=units+0.5;at=at+1 end
+    end
+    assert(item.placement.sizeX>=font*units,'selected narrow settings caption cannot fit: '..name)
+    if name=='Routine' or name=='Combat' then assert(caption:sub(1,4)=='[x] ','narrow toggle selection mark is absent: '..name) end
+  end
+  assertOnscreen('narrow equal-width settings footer');assertResizeAffordance()
+end
 
 print('PASS: free corner resize, independent DND IDs, 1x/2x coordinates, live scaled fonts/frame, drop persistence/fresh VM, cancel rollback, min/max and small-screen bounds, lossless CP936 pagination, stable custom height, scaled font presets and composer, seven synchronized theme backdrops/corner targets, theme switches during drag and small-screen cards, unsupported/colliding DND hiding, persistent bottom compose errors, safe service banners in all modes, temporary cards with horizontal/vertical reading-height preservation, safe reload suspension, converter cancellation, removed width shortcut/default recovery and UI-only saved fields')
 '''
