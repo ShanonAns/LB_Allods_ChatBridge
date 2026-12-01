@@ -133,7 +133,7 @@ local function assertReadingBounds()
     approx(panel.placement.sizeX,p.sizeX,name..' width not synchronized')
     approx(panel.placement.sizeY,p.sizeY,name..' height not synchronized')
   end
-  for _,name in ipairs({'ResizeHandle','ResizeGrip','Title','Compose','Clear','Settings','Status','ScrollTop','ScrollLatest','ScrollBar','Page','ViewAll','ViewPlayers','ViewSystem','ViewNpc','ViewCombat'}) do within(name) end
+  for _,name in ipairs({'ResizeHandle','ResizeGrip','Title','Compose','Clear','Settings','Status','ScrollTop','ScrollLatest','ScrollBar','Previous','Page','Next','ViewAll','ViewPlayers','ViewSystem','ViewNpc','ViewCombat'}) do within(name) end
   for _,name in ipairs({'Compose','Clear','Settings'}) do assert(mainForm.children[name].visible,'header command hidden: '..name) end
   separate('Compose','Clear');separate('Clear','Settings');separate('DragHandle','Compose')
   local views={'ViewAll','ViewPlayers','ViewSystem','ViewNpc','ViewCombat'}
@@ -163,10 +163,29 @@ local function assertReadingBounds()
     if slider.placement.sizeY>1 then assert(thumb.placement.sizeY<slider.placement.sizeY,'short scrollbar has no thumb travel') end
     separate('ScrollTop','ScrollBar');separate('ScrollBar','ScrollLatest');separate('ScrollLatest','Page')
   else assert(not slider:IsVisibleEx() and not thumb:IsVisibleEx(),'hidden scrollbar leaked native children during resize') end
-  local grip=mainForm.children.ResizeHandle.placement
-  for _,name in ipairs({'ScrollTop','ScrollLatest','ScrollBar','Page'}) do
-    local item=mainForm.children[name];local q=item.placement
-    if item.visible then assert(q.posX+q.sizeX<=grip.posX or q.posY+q.sizeY<=grip.posY or grip.posX+grip.sizeX<=q.posX or grip.posY+grip.sizeY<=q.posY,name..' blocks resize handle') end
+  separate('Previous','Page');separate('Page','Next');separate('Previous','Next')
+  local handle=mainForm.children.ResizeHandle
+  local grip=handle.placement
+  if handle.visible then
+    for _,name in ipairs({'ScrollTop','ScrollLatest','ScrollBar','Previous','Page','Next'}) do
+      local item=mainForm.children[name];local q=item.placement
+      if item.visible then assert(q.posX+q.sizeX<=grip.posX or q.posY+q.sizeY<=grip.posY or grip.posX+grip.sizeX<=q.posX or grip.posY+grip.sizeY<=q.posY,name..' blocks resize handle') end
+    end
+    local next=mainForm.children.Next;local q=next.placement
+    if next.visible and q.posY<grip.posY+grip.sizeY and grip.posY<q.posY+q.sizeY then
+      assert(grip.posX-q.posX-q.sizeX>=9,'newer button lacks a clear gap before resize handle')
+    end
+  end
+  local page=mainForm.children.Page
+  if page.visible then
+    local caption=page.values.value or ''
+    local font=tonumber((page.format or ''):match("fontsize='([%d.]+)'"))
+    local units,at=0,1
+    while at<=#caption do
+      if caption:byte(at)>=129 and caption:byte(at)<=254 and at<#caption then units=units+1;at=at+2
+      else units=units+0.5;at=at+1 end
+    end
+    assert(font and page.placement.sizeX>=font*units,'footer page caption cannot fit')
   end
 end
 local function fontSize(name)
@@ -555,7 +574,23 @@ for _,viewport in ipairs({{480,1080,1},{600,1080,1},{480,300,1},{600,320,2}}) do
   assertOnscreen('narrow equal-width settings footer');assertResizeAffordance()
 end
 
-print('PASS: free corner resize, independent DND IDs, 1x/2x coordinates, live scaled fonts/frame, drop persistence/fresh VM, cancel rollback, min/max and small-screen bounds, lossless CP936 pagination, stable custom height, scaled font presets and composer, seven synchronized theme backdrops/corner targets, theme switches during drag and small-screen cards, unsupported/colliding DND hiding, persistent bottom compose errors, safe service banners in all modes, temporary cards with horizontal/vertical reading-height preservation, safe reload suspension, converter cancellation, removed width shortcut/default recovery and UI-only saved fields')
+-- Both navigation buttons and the page label retain their own footer space
+-- at the largest reading font after dragging and restoring narrow/normal sizes.
+for _,realScale in ipairs({1,2}) do
+  for _,size in ipairs({{420,170},{700,390}}) do
+    fresh(1920,1080,realScale);resize(size[1],size[2])
+    saved.fontSize=30;saved.showOriginal=false;saved.showNickname=false;saved.showChannel=false
+    local rows={};for index=1,80 do rows[index]={id='footer-'..index,channel=77,who='',orig='',zh='6D657373616765'} end
+    CBReturnData.rows=rows;reload()
+    assert(mainForm.children.Previous.visible and mainForm.children.Next.visible,'largest-font footer regression has no navigation buttons')
+    assert(fontSize('Line1')==expectedFont(30,size[1]),'footer regression did not use largest reading font')
+    assertReadingBounds();assertOnscreen('largest-font footer')
+    reload();assertReadingBounds()
+    click('Compose');assertReadingBounds();click('Compose');assertReadingBounds()
+  end
+end
+
+print('PASS: free corner resize, independent DND IDs, 1x/2x coordinates, live scaled fonts/frame, drop persistence/fresh VM, largest-font narrow/normal navigation and page bounds with a clear corner gap, cancel rollback, min/max and small-screen bounds, lossless CP936 pagination, stable custom height, scaled font presets and composer, seven synchronized theme backdrops/corner targets, theme switches during drag and small-screen cards, unsupported/colliding DND hiding, persistent bottom compose errors, safe service banners in all modes, temporary cards with horizontal/vertical reading-height preservation, safe reload suspension, converter cancellation, removed width shortcut/default recovery and UI-only saved fields')
 '''
 
 

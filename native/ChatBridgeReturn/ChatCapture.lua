@@ -1,6 +1,6 @@
 -- Official live player/system/NPC events; no HTTP, native code, game input or history reads.
 -- Localized system/NPC categories are original-only. No dialogue polling or choice APIs.
--- All non-ASCII display bytes come from WString/CP936 at runtime.
+-- Localized names use runtime WString/CP936; addon-owned labels use CP936 bytes.
 local data=CBReturnData or {revision="empty",capture=false}
 local function log(value) pcall(function() common.LogInfo("common","CBRETURN|"..value) end) end
 local function text(value)
@@ -269,6 +269,58 @@ local function unitMessage(p,capturedAtMs)
   if body~="" then originalEvent(channel,text(p.name),body,capturedAtMs,nil,"unit") end
 end
 
+-- These are separate native ChatLog event families, not client-message formats.
+-- TAKEN and DROPPED determine direction; actionType is only the acquisition/loss
+-- reason. Subscribe only to the personal TAKEN event, never container changes.
+local takenPrefix=string.char(0xC4,0xE3,0xBB,0xF1,0xB5,0xC3,0xC1,0xCB,0x20)
+local currencyPrefix=string.char(0xBB,0xF5,0xB1,0xD2,0xB1,0xE4,0xB6,0xAF,0xA3,0xBA)
+local questPrefix=string.char(0xC4,0xE3,0xD2,0xD1,0xBD,0xD3,0xC8,0xA1,0xD0,0xC2,0xC8,0xCE,0xCE,0xF1,0xA3,0xBA)
+local function itemTaken(p,capturedAtMs)
+  if type(p)~="table" then return end
+  if not data.capture then originalEvent(-10102,"","",capturedAtMs);return end
+  local ok,name=pcall(function() return text(p.itemObject:GetText()) end)
+  if not ok or name=="" or name:match("^%s*$") then failure("taken_item_text");return end
+  local label=itemOpen..name..objectClose
+  local itemId,world,play=itemLink(p.itemObject)
+  -- Do not call GetStackInfo: a current stack total is not a pickup quantity.
+  local spans={{start=#takenPrefix+1,length=#label,color=itemColor(p.itemObject),
+    itemId=itemId,world=world,play=play}}
+  originalEvent(-10102,"",takenPrefix..label,capturedAtMs,spans,"item-taken")
+end
+local function currencyChanged(p,capturedAtMs)
+  if type(p)~="table" then return end
+  if not data.capture then originalEvent(-10101,"","",capturedAtMs);return end
+  -- isVisible is an optional defensive extension, not an SDK field or a
+  -- documented login-sync flag. Missing is accepted; explicit false/invalid is not.
+  if p.isVisible~=nil and p.isVisible~=true then return end
+  if not exactInteger(type(p.delta)=="number" and math.abs(p.delta) or nil,0) or p.delta==0 then return end
+  local ok,info=pcall(function() return p.id:GetInfo() end)
+  if not ok or type(info)~="table" then failure("currency_info");return end
+  -- Match the native ChatLog coupon/guild exclusions. Do not read balances or
+  -- enumerate currencies at startup: emit only the supplied live signed delta.
+  local guild=_G.ENUM_CURRENCY_STORAGE_GUILD
+  if info.isCoupon or (guild~=nil and info.storage==guild)
+    or info.sysStorage=="ENUM_CURRENCY_STORAGE_GUILD" then return end
+  local name=text(info.name)
+  if name=="" or name:match("^%s*$") then failure("currency_name");return end
+  originalEvent(-10101,"",currencyPrefix..name.." "..(p.delta>0 and "+" or "")
+    ..string.format("%.0f",p.delta),capturedAtMs,nil,"currency")
+end
+local function questReceived(p,capturedAtMs)
+  if type(p)~="table" then return end
+  if not data.capture then originalEvent(-10105,"","",capturedAtMs);return end
+  if p.questId==nil or not avatar or type(avatar.GetQuestInfo)~="function" then return end
+  local ok,name=pcall(function()
+    local info=avatar.GetQuestInfo(p.questId)
+    if type(info)~="table" or info.name==nil then return "" end
+    -- SDK: GetQuestInfo().name is ValuedText, not WString. The public conversion
+    -- keeps visible characters only; do not pass its formatting to our reader.
+    return text(info.name:ToWString())
+  end)
+  if not ok or name=="" or name:match("^%s*$") then failure("quest_name");return end
+  originalEvent(-10105,"",questPrefix..name,capturedAtMs,nil,"quest-received")
+end
+
 -- Client messages can contain format parameters. Expand only through public
 -- ValuedText APIs. Never show an unresolved template or pass its markup onward.
 local function readableClientMessage(p)
@@ -399,6 +451,9 @@ register("EVENT_CUSTOM_EMOTE",emote)
 register("EVENT_GLOBAL_NOTICE",notice)
 register("EVENT_UNIT_MESSAGE",unitMessage)
 register("EVENT_CLIENT_MESSAGE",clientMessage)
+register("EVENT_AVATAR_ITEM_TAKEN",itemTaken)
+register("EVENT_CURRENCY_VALUE_CHANGED",currencyChanged)
+register("EVENT_QUEST_RECEIVED",questReceived)
 -- Bridge owns the single timer registration for this addon.
 Global("CBReturnCaptureTick",function()
   clock=clock+1000

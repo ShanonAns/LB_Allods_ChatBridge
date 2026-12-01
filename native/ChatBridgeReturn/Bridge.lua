@@ -1316,8 +1316,11 @@ render=function()
   end
   if #pieces==0 and not settingsOnly and not menuVisible then label("Line1",bytes(#rows==0 and "B5C8B4FDD0C2CFFBCFA2" or "D4DDCEDEB4CBC0E0CFFBCFA2"),settings.fontSize,"0xFFAAA79F") end
   local hasScroll=maxScrollOffset>0 and not settingsOnly and not menuVisible
+  local gripSize=math.max(24,24/layoutScale)
+  local footerRight=width-12
+  if resizeAvailable and not compose.open then footerRight=width-gripSize-4-math.max(10,10/layoutScale) end
   place(child("Previous"),12,readerBottom-30,50,22)
-  place(child("Next"),width-72,readerBottom-30,60,22)
+  place(child("Next"),footerRight-60,readerBottom-30,60,22)
   button("Previous",nil,hasScroll);button("Next",nil,hasScroll)
   local barTop=contentY+20
   local barBottom=readerBottom-66
@@ -1327,11 +1330,10 @@ render=function()
   place(child("ScrollTop"),width-32,contentY-2,22,20);button("ScrollTop","^",hasScroll)
   place(child("ScrollLatest"),width-32,readerBottom-64,22,20);button("ScrollLatest","v",hasScroll)
   label("Page",filterName()..(hasScroll and ("  |  "..tostring(visibleStart).."/"..tostring(#pieces)) or ""),12,colors.muted)
-  place(child("Page"),68,readerBottom-30,width-152,22)
+  place(child("Page"),68,readerBottom-30,footerRight-140,22)
   child("Page"):Show(not settingsOnly and not menuVisible)
   scrollVisible=hasScroll
   syncScrollBar(barHeight,#pieces,visibleStart-1)
-  local gripSize=math.max(24,24/layoutScale)
   themedPanels("ResizePanel",width-gripSize-4,height-gripSize-4,gripSize,gripSize,resizeAvailable)
   place(child("ResizeHandle"),width-gripSize-4,height-gripSize-4,gripSize,gripSize)
   local grip=child("ResizeHandle");if grip then grip:Show(resizeAvailable) end

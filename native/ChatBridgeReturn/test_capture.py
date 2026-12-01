@@ -67,17 +67,26 @@ avatar={
   GetInterlocutor=function() npcQueries=npcQueries+1;error('must not inspect NPC identity') end,
   GetInteractorNextCues=function() error('must not inspect future dialogue replies') end,
   SelectInteractorCue=function() error('must not make dialogue choices') end,
+  GetCurrencies=function() error('must not enumerate startup currency balances') end,
+  GetCurrencyValue=function() error('must not query balances to infer currency gains') end,
+  GetQuestBook=function() error('must not read existing quests as new acceptance') end,
+  GetQuestHistory=function() error('must not read quest history') end,
 }
 CBReturnData={revision='fixture',capture=false}
 local function loadCapture()
   events={}
   assert(loadfile(__SOURCE__))()
-  for _,name in ipairs({'EVENT_CHAT_MESSAGE','EVENT_CHAT_MESSAGE_WITH_OBJECTS','EVENT_CUSTOM_EMOTE','EVENT_GLOBAL_NOTICE','EVENT_UNIT_MESSAGE','EVENT_CLIENT_MESSAGE'}) do
+  for _,name in ipairs({'EVENT_CHAT_MESSAGE','EVENT_CHAT_MESSAGE_WITH_OBJECTS','EVENT_CUSTOM_EMOTE','EVENT_GLOBAL_NOTICE','EVENT_UNIT_MESSAGE','EVENT_CLIENT_MESSAGE','EVENT_AVATAR_ITEM_TAKEN','EVENT_CURRENCY_VALUE_CHANGED','EVENT_QUEST_RECEIVED'}) do
     assert(type(events[name])=='function','official event not registered: '..name)
   end
   for _,name in ipairs({'EVENT_TALK_STARTED','EVENT_INTERACTION_STARTED','EVENT_TALK_STOPPED'}) do
     assert(events[name]==nil,'localized NPC event must not be registered: '..name)
   end
+  for _,name in ipairs({'EVENT_AVATAR_ITEM_DROPPED','EVENT_AVATAR_ITEM_TAKEN_BY_GROUPMATE','EVENT_CONTAINER_ITEM_ADDED','EVENT_ITEM_MOVED','EVENT_CURRENCIES_CHANGED','EVENT_AVATAR_MONEY_CHANGED','EVENT_QUEST_BOOK_CHANGED'}) do
+    assert(events[name]==nil,'capture added a generic/startup or unrelated event: '..name)
+  end
+  local registered=0;for _ in pairs(events) do registered=registered+1 end
+  assert(registered==9,'capture event subscription scope expanded')
   assert(events.EVENT_SECOND_TIMER==nil,'capture must share the display timer')
   assert(type(CBReturnCaptureTick)=='function','capture tick not exported')
 end
@@ -433,6 +442,146 @@ all=records()
 local restored=hex('Received ')..'A1BECEEFC6B7A3BA'..hex('same')..'A1BF'..hex(' and ')..'A1BEB3C9BECDA3BA'..hex('Medal')..'A1BF'..hex('.')
 assert(#all==1 and all[1].channel==-10102 and all[1].body==restored,'system resource-list text lost')
 assert(all[1].spans=='10,14,FFFF8000,'..ITEM_QUALITY_EPIC..',1800000000123,123456;29,15,00000000,0,0,0','system item quality/exact metadata lost')
+-- Personal pickup has a canonical official event, separate from loss/container
+-- changes. Keep identical legitimate pickups, real identities, quality and time.
+clear()
+local pickupName=string.char(0xBD,0xE4,0xD6,0xB8)
+local pickup=function(id,extra)
+  local value=linkedObject(id)
+  value.GetText=function() return pickupName end
+  for key,entry in pairs(extra or {}) do value[key]=entry end
+  return value
+end
+local pickupTime=milliseconds
+local stackQuery=itemLib.GetStackInfo
+itemLib.GetStackInfo=function() error('current stack count is not pickup quantity') end
+for _,action in ipairs({'ENUM_TakeItemActionType_Loot','ENUM_TakeItemActionType_Quest','ENUM_TakeItemActionType_Vendor','FUTURE_REASON'}) do
+  events.EVENT_AVATAR_ITEM_TAKEN{itemObject=pickup(ITEM_QUALITY_EPIC),actionType=action,count=999}
+end
+all=records()
+assert(#all==4,'pickup source reasons or legitimate identical repeats were suppressed')
+for _,row in ipairs(all) do
+  assert(row.channel==-10102 and row.who=='' and row.body=='C4E3BBF1B5C3C1CB20A1BECEEFC6B7A3BABDE4D6B8A1BF','personal pickup text/category changed or stack count invented')
+  assert(row.spans=='10,14,FFFF8000,'..ITEM_QUALITY_EPIC..',1800000000123,123456','personal pickup lost item color/identity/current-session clocks')
+  assert(row.capturedAtMs==expectedTime(pickupTime),'pickup event timestamp was invented')
+end
+assert(all[1].seq~=all[2].seq,'legitimate identical pickup ids conflated')
+itemLib.GetStackInfo=stackQuery
+clear()
+events.EVENT_AVATAR_ITEM_TAKEN{itemObject=pickup(1001)}
+events.EVENT_AVATAR_ITEM_TAKEN{itemObject=pickup(1002)}
+all=records()
+assert(#all==2 and all[1].spans=='10,14,00000000,1001,1800000000123,123456'
+  and all[2].spans=='10,14,00000000,1002,1800000000123,123456','pickup guessed identity from duplicate names')
+local pickupMission=mission
+mission=nil
+clear();events.EVENT_AVATAR_ITEM_TAKEN{itemObject=pickup(ITEM_QUALITY_COMMON)}
+all=records()
+assert(#all==1 and all[1].spans=='10,14,FF00E526,0,0,0','pickup missing session clocks did not degrade to readable noninteractive item')
+mission=pickupMission
+clear();events.EVENT_AVATAR_ITEM_TAKEN{itemObject=pickup(1001,{GetId=function() error('expired object') end})}
+all=records()
+assert(#all==1 and all[1].spans=='10,14,00000000,0,0,0','pickup invalid item identity fabricated metadata or dropped readable name')
+clear()
+for _,sample in ipairs({{},{itemObject=false},{itemObject={}},
+  {itemObject=pickup(1001,{GetText=function() error('invalid name') end})},
+  {itemObject=pickup(1001,{GetText=function() return '' end})},
+  {itemObject=pickup(1001,{GetText=function() return ' \t' end})},
+}) do events.EVENT_AVATAR_ITEM_TAKEN(sample) end
+events.EVENT_AVATAR_ITEM_TAKEN(nil)
+assert(#records()==0,'broken/empty pickup object became a fabricated message')
+events.EVENT_AVATAR_ITEM_TAKEN{itemObject=pickup(1001)}
+assert(#records()==1,'malformed pickup stopped subsequent good pickup')
+-- Alternative currencies keep the signed delta, never infer earned money from
+-- balances. Missing isVisible follows the SDK contract, not a login detector.
+ENUM_CURRENCY_STORAGE_AVATAR=19481;ENUM_CURRENCY_STORAGE_GUILD=24251;ENUM_CURRENCY_STORAGE_SOUL=33262
+local currencyQueries=0
+local function currency(info)
+  return {GetInfo=function() currencyQueries=currencyQueries+1;return info end}
+end
+local currencyInfo={name='Token',isCoupon=false,storage=ENUM_CURRENCY_STORAGE_AVATAR}
+local token=currency(currencyInfo)
+clear()
+events.EVENT_CURRENCY_VALUE_CHANGED{id=token,delta=20}
+events.EVENT_CURRENCY_VALUE_CHANGED{id=token,delta=-3,isVisible=true}
+events.EVENT_CURRENCY_VALUE_CHANGED{id=token,delta=20}
+all=records()
+assert(#all==3 and all[1].channel==-10101 and all[1].body=='BBF5B1D2B1E4B6AFA3BA'..hex('Token +20')
+  and all[2].body=='BBF5B1D2B1E4B6AFA3BA'..hex('Token -3') and all[3].body==all[1].body,'signed currency delta or legal repeats lost')
+for _,row in ipairs(all) do assert(row.spans==nil and row.who=='','currency fabricated interactive item data') end
+clear();local beforeCurrencyQueries=currencyQueries
+for _,value in ipairs({false,'false',0,1,{}}) do
+  events.EVENT_CURRENCY_VALUE_CHANGED{id=token,delta=20,isVisible=value}
+end
+for _,delta in ipairs({0,0.5,-0.5,'20',false,math.huge,-math.huge,9007199254740992}) do
+  events.EVENT_CURRENCY_VALUE_CHANGED{id=token,delta=delta}
+end
+events.EVENT_CURRENCY_VALUE_CHANGED{id=token,delta=0/0}
+events.EVENT_CURRENCY_VALUE_CHANGED{id=token}
+assert(#records()==0 and currencyQueries==beforeCurrencyQueries,'non-visible/invalid/zero currency queried names or emitted background data')
+clear()
+events.EVENT_CURRENCY_VALUE_CHANGED{id=currency({name='Coupon',isCoupon=true,storage=ENUM_CURRENCY_STORAGE_AVATAR}),delta=2}
+events.EVENT_CURRENCY_VALUE_CHANGED{id=currency({name='Guild',storage=ENUM_CURRENCY_STORAGE_GUILD}),delta=2}
+local guildStorage=ENUM_CURRENCY_STORAGE_GUILD;ENUM_CURRENCY_STORAGE_GUILD=nil
+events.EVENT_CURRENCY_VALUE_CHANGED{id=currency({name='Guild',sysStorage='ENUM_CURRENCY_STORAGE_GUILD'}),delta=2}
+ENUM_CURRENCY_STORAGE_GUILD=guildStorage
+assert(#records()==0,'native coupon/guild currency exclusions were lost')
+for _,info in ipairs({{},{name=''},{name='  '}}) do
+  events.EVENT_CURRENCY_VALUE_CHANGED{id=currency(info),delta=2,sysName='MUST_NOT_INVENT_NAME'}
+end
+events.EVENT_CURRENCY_VALUE_CHANGED{id={GetInfo=function() error('bad currency resource') end},delta=2}
+events.EVENT_CURRENCY_VALUE_CHANGED{id=123,delta=2}
+events.EVENT_CURRENCY_VALUE_CHANGED{delta=2}
+assert(#records()==0,'missing/bad currency info fabricated a localized name')
+-- This live event deliberately has no visibility extension. The official SDK
+-- provides no login-sync discriminator; no startup balances are read or replayed.
+events.EVENT_CURRENCY_VALUE_CHANGED{id=token,delta=1,sysName='runtime-token'}
+assert(#records()==1 and records()[1].body=='BBF5B1D2B1E4B6AFA3BA'..hex('Token +1'),'documented currency contract incorrectly requires unofficial visibility fields')
+-- Acceptance comes only from QUEST_RECEIVED. Flatten the documented ValuedText
+-- title; never inspect the quest book/history or publish title markup.
+local questQueries,questFlattens=0,0
+local questId={}
+local questInfo={name={ToWString=function() questFlattens=questFlattens+1;return 'Visible quest title' end}}
+avatar.GetQuestInfo=function(id) questQueries=questQueries+1;assert(id==questId,'quest resource id changed');return questInfo end
+clear()
+events.EVENT_QUEST_RECEIVED{questId=questId}
+events.EVENT_QUEST_RECEIVED{questId=questId}
+all=records()
+assert(#all==2 and questQueries==2 and questFlattens==2,'quest acceptance or legitimate repeat was lost')
+for _,row in ipairs(all) do
+  assert(row.channel==-10105 and row.body=='C4E3D2D1BDD3C8A1D0C2C8CECEF1A3BA'..hex('Visible quest title') and row.spans==nil and row.who=='','quest ValuedText title/category was not flattened safely')
+end
+clear();local validQuestInfo=questInfo
+for _,info in ipairs({{},{name='not a ValuedText'},{name={ToWString=function() return '' end}},
+  {name={ToWString=function() return ' \t' end}},{name={ToWString=function() error('bad quest title') end}},
+}) do questInfo=info;events.EVENT_QUEST_RECEIVED{questId=questId} end
+questInfo=nil;events.EVENT_QUEST_RECEIVED{questId=questId}
+events.EVENT_QUEST_RECEIVED{}
+assert(#records()==0,'missing/invalid quest name was fabricated')
+local questGetter=avatar.GetQuestInfo
+avatar.GetQuestInfo=function() error('bad quest resource') end
+events.EVENT_QUEST_RECEIVED{questId=questId}
+avatar.GetQuestInfo=nil;events.EVENT_QUEST_RECEIVED{questId=questId}
+assert(#records()==0,'missing/failed quest API leaked an error as chat')
+avatar.GetQuestInfo=questGetter;questInfo=validQuestInfo
+events.EVENT_QUEST_RECEIVED{questId=questId}
+assert(#records()==1,'invalid quest resource stopped subsequent good event')
+-- Paused capture counts these sources anonymously before inspecting any object,
+-- cause, name, visibility, currency info, quest info or session identity.
+clear();CBReturnData.capture=false
+local privateObject=setmetatable({},{__index=function() error('paused item object inspected') end})
+local oldQuality=itemLib.GetQuality
+itemLib.GetQuality=function() error('paused item quality inspected') end
+local oldQuestGetter=avatar.GetQuestInfo
+avatar.GetQuestInfo=function() error('paused quest resource queried') end
+local oldCurrencyQueries=currencyQueries
+local secretPayload=setmetatable({},{__index=function() error('paused event fields inspected') end})
+for _,name in ipairs({'EVENT_AVATAR_ITEM_TAKEN','EVENT_CURRENCY_VALUE_CHANGED','EVENT_QUEST_RECEIVED'}) do
+  events[name](secretPayload)
+end
+assert(count('SEEN2')==3 and count('CHAT5')==0 and count('CAPTURE_ERROR')==0 and currencyQueries==oldCurrencyQueries,'paused new source queried or exposed content')
+itemLib.GetQuality=oldQuality;avatar.GetQuestInfo=oldQuestGetter;CBReturnData.capture=true
+clear()
 -- Every exact r reference needs one quoted, nonempty, bound name. Valid
 -- single/double quotes, extra quoted attributes, paired closes and rs containers
 -- must remain readable; malformed references cannot become partial sentences.
@@ -524,7 +673,7 @@ local second=records()[1]
 assert(first.session~=second.session,'plugin reload reused transport event ids')
 clear();localizedNpcEvents()
 if mode=='date' or mode=='throw' then assert(dateCalls>0,'documented date fallback not used') end
-print('PASS: capture '..mode..' clock, 2500 messages, privacy off, dynamic channels, paired source dedupe, legitimate repeats, zero/sparse object fragments, ordered item/medal labels, nine official quality colors, CP936 object spans, CHAT5 immutable Unix timestamps and bounded exact item/session metadata, live NPC say/ask/whisper and source pairing without conversation reads, native system families/valued-text/resource-list rendering, native generic-message ignore filtering, unresolved-template rejection, paused formatter privacy, bounded client combat with omitted-count summary, CP936 boundaries, visible errors, timer flush, session reload')
+print('PASS: capture '..mode..' clock, 2500 messages, privacy off, dynamic channels, paired source dedupe, legitimate repeats, zero/sparse object fragments, ordered item/medal labels, nine official quality colors, CP936 object spans, CHAT5 immutable Unix timestamps and bounded exact item/session metadata, live NPC say/ask/whisper and source pairing without conversation reads, native system families/valued-text/resource-list rendering, native generic-message ignore filtering, three canonical pickup/currency/quest events with signed deltas, valid repeats, no inventory/balance/questbook reads and paused resource privacy, unresolved-template rejection, paused formatter privacy, bounded client combat with omitted-count summary, CP936 boundaries, visible errors, timer flush, session reload')
 '''
 
 

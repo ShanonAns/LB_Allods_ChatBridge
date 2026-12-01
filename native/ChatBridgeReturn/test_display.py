@@ -678,8 +678,8 @@ print('PASS: chronological chat and legacy order, persistent clear with new same
 SCROLL_HARNESS = r'''
 local function hex(value) return (value:gsub('.',function(c) return string.format('%02X',c:byte()) end)) end
 local function click(name) reactions.button_click{widget=mainForm.children[name]} end
-local function fresh(width,height,total,realScale)
-  saved={fontSize=22,showOriginal=false,showNickname=false,showChannel=false,theme='native',
+local function fresh(width,height,total,realScale,font)
+  saved={fontSize=font or 22,showOriginal=false,showNickname=false,showChannel=false,theme='native',
     inlineVersion=1,displayVersion=3,windowWidth=width,windowHeight=height,partX=0.02,partY=0.12}
   CBReturnComposeMemory=nil
   converter={fullVirtualSizeX=1920,fullVirtualSizeY=1080,realSizeX=1920*(realScale or 1),realSizeY=1080*(realScale or 1)}
@@ -711,7 +711,40 @@ end
 local function noRenderFailure()
   for _,value in ipairs(logs) do assert(value~='CBRETURN|RENDER_FAILED','scroll fixture hit caught rendering failure') end
 end
+local function footerGeometry()
+  local w=mainForm.children
+  for _,name in ipairs({'Previous','Page','Next'}) do
+    local item=w[name];local p=item.placement
+    if item:IsVisibleEx() then
+      assert(p.posX>=0 and p.posY>=0 and p.posX+p.sizeX<=mainForm.placement.sizeX+1 and p.posY+p.sizeY<=mainForm.placement.sizeY+1,'footer control leaves frame: '..name)
+    end
+  end
+  local function separate(first,second)
+    local a,b=w[first],w[second]
+    if not a:IsVisibleEx() or not b:IsVisibleEx() then return end
+    local p,q=a.placement,b.placement
+    assert(p.posX+p.sizeX<=q.posX+1 or q.posX+q.sizeX<=p.posX+1 or p.posY+p.sizeY<=q.posY+1 or q.posY+q.sizeY<=p.posY+1,first..' overlaps '..second)
+  end
+  separate('Previous','Page');separate('Page','Next');separate('Previous','Next')
+  separate('Next','ResizeHandle');separate('Next','ResizeGrip')
+  local next,handle=w.Next,w.ResizeHandle
+  local p,q=next.placement,handle.placement
+  if next:IsVisibleEx() and handle:IsVisibleEx() and p.posY<q.posY+q.sizeY and q.posY<p.posY+p.sizeY then
+    assert(q.posX-p.posX-p.sizeX>=9,'newer button lacks a clear gap before resize handle')
+  end
+  if w.Page:IsVisibleEx() then
+    local caption=w.Page.values.value or ''
+    local font=tonumber((w.Page.format or ''):match("fontsize='([%d.]+)'"))
+    local units,at=0,1
+    while at<=#caption do
+      if caption:byte(at)>=129 and caption:byte(at)<=254 and at<#caption then units=units+1;at=at+2
+      else units=units+0.5;at=at+1 end
+    end
+    assert(font and w.Page.placement.sizeX>=font*units,'footer page caption cannot fit')
+  end
+end
 local function geometry()
+  footerGeometry()
   local bar,slider,thumb=controls()
   local p,q,t=bar.placement,slider.placement,thumb.placement
   assert(p.posX>mainForm.placement.sizeX*0.9,'scrollbar is not at the right edge')
@@ -745,34 +778,36 @@ local function dragTo(position)
   reactions.reader_scroll_changed{widget=slider}
 end
 for _,realScale in ipairs({1,2}) do
-  for _,size in ipairs({{420,170},{490,240},{700,390},{875,600}}) do
-    fresh(size[1],size[2],80,realScale);geometry()
-    local _,slider=controls()
-    local first,total=viewport();assert(first>1 and slider:GetPos()==slider.stepsCount,'initial view is not latest')
-    reactions.reader_wheel_up();assert(viewport()==first-1,'wheel up did not show the previous row');geometry()
-    reactions.reader_wheel_down();assert(viewport()==first,'wheel down did not restore the latest row')
-    dragTo(0);assert(viewport()==1,'dragging to top did not show the first row');geometry()
-    local before=renderCount();reactions.reader_wheel_up();assert(renderCount()==before and viewport()==1,'top wheel boundary rerendered or moved')
-    dragTo(math.floor(slider.stepsCount/2));local middle=viewport();assert(middle==slider:GetPos()+1,'middle drag did not update visible rows');geometry()
-    click('Previous');dragTo(2);assert(viewport()==3,'previous-page navigation blocked slider drag')
-    click('Next');dragTo(1);assert(viewport()==2,'next-page navigation blocked slider drag')
-    click('ScrollLatest');assert(slider:GetPos()==slider.stepsCount,'latest button failed to sync thumb');geometry()
-    before=renderCount();reactions.reader_wheel_down();assert(renderCount()==before,'bottom wheel boundary rerendered')
-    click('Settings');local bar=controls();geometry()
-    if bar:IsVisibleEx() then
-      local card=mainForm.children.SettingsPanel.placement
-      assert(bar.placement.posY>=card.posY+card.sizeY,'scrollbar overlays expanded settings')
+  for _,font in ipairs({22,30}) do
+    for _,size in ipairs({{420,170},{490,240},{700,390},{875,600}}) do
+      fresh(size[1],size[2],80,realScale,font);geometry()
+      local _,slider=controls()
+      local first,total=viewport();assert(first>1 and slider:GetPos()==slider.stepsCount,'initial view is not latest')
+      reactions.reader_wheel_up();assert(viewport()==first-1,'wheel up did not show the previous row');geometry()
+      reactions.reader_wheel_down();assert(viewport()==first,'wheel down did not restore the latest row')
+      dragTo(0);assert(viewport()==1,'dragging to top did not show the first row');geometry()
+      local before=renderCount();reactions.reader_wheel_up();assert(renderCount()==before and viewport()==1,'top wheel boundary rerendered or moved')
+      dragTo(math.floor(slider.stepsCount/2));local middle=viewport();assert(middle==slider:GetPos()+1,'middle drag did not update visible rows');geometry()
+      click('Previous');dragTo(2);assert(viewport()==3,'previous-page navigation blocked slider drag')
+      click('Next');dragTo(1);assert(viewport()==2,'next-page navigation blocked slider drag')
+      click('ScrollLatest');assert(slider:GetPos()==slider.stepsCount,'latest button failed to sync thumb');geometry()
+      before=renderCount();reactions.reader_wheel_down();assert(renderCount()==before,'bottom wheel boundary rerendered')
+      click('Settings');local bar=controls();geometry()
+      if bar:IsVisibleEx() then
+        local card=mainForm.children.SettingsPanel.placement
+        assert(bar.placement.posY>=card.posY+card.sizeY,'scrollbar overlays expanded settings')
+      end
+      click('ThemeSelect');assert(not bar:IsVisibleEx(),'theme menu leaked a scrollbar')
+      local hidden=renderCount();slider:SetPos(0);reactions.reader_scroll_changed{widget=slider}
+      assert(renderCount()==hidden,'hidden slider changed reading state')
+      click('ThemeSelect');click('Settings');geometry()
+      click('Compose');geometry();local card=mainForm.children.ComposePanel.placement
+      if bar:IsVisibleEx() then assert(bar.placement.posY+bar.placement.sizeY<=card.posY,'scrollbar enters composer') end
+      click('Compose');geometry()
+      local oldSlider=slider;fresh(size[1],size[2],80,realScale,font)
+      before=renderCount();reactions.reader_scroll_changed{widget=oldSlider};reactions.reader_scroll_changed{};reactions.reader_scroll_changed(nil)
+      assert(renderCount()==before,'stale or malformed scroll reaction changed current rows')
     end
-    click('ThemeSelect');assert(not bar:IsVisibleEx(),'theme menu leaked a scrollbar')
-    local hidden=renderCount();slider:SetPos(0);reactions.reader_scroll_changed{widget=slider}
-    assert(renderCount()==hidden,'hidden slider changed reading state')
-    click('ThemeSelect');click('Settings');geometry()
-    click('Compose');geometry();local card=mainForm.children.ComposePanel.placement
-    if bar:IsVisibleEx() then assert(bar.placement.posY+bar.placement.sizeY<=card.posY,'scrollbar enters composer') end
-    click('Compose');geometry()
-    local oldSlider=slider;fresh(size[1],size[2],80,realScale)
-    before=renderCount();reactions.reader_scroll_changed{widget=oldSlider};reactions.reader_scroll_changed{};reactions.reader_scroll_changed(nil)
-    assert(renderCount()==before,'stale or malformed scroll reaction changed current rows')
   end
 end
 -- Increasing only height must lengthen the actual internal track and update
@@ -799,7 +834,7 @@ for _,total in ipairs({0,1,2}) do
   fresh(700,390,total);local bar,slider,thumb=controls()
   assert(not bar:IsVisibleEx() and not slider:IsVisibleEx() and not thumb:IsVisibleEx(),'fitting chat exposed scrollbar templates')
 end
-print('PASS: native scrollbar hierarchy, inherited visibility, partial placements and BOTH stretching, right edge geometry across 1x/2x and 420..875px, proportional thumbs including short tracks, wheel/drag/page transitions, top/latest limits, settings/composer bounds, stale reactions and bounded synchronous/asynchronous echoes')
+print('PASS: native scrollbar hierarchy, inherited visibility, partial placements and BOTH stretching, right edge geometry across 1x/2x and 420..875px, font22/30 footer bounds with a clear newer-button/corner gap, proportional thumbs including short tracks, wheel/drag/page transitions, top/latest limits, settings/composer bounds, stale reactions and bounded synchronous/asynchronous echoes')
 '''
 
 
