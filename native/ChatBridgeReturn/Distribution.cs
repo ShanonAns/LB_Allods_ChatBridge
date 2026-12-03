@@ -15,9 +15,10 @@ namespace ChatBridgeReturn {
 // The executable carries its own clean addon templates. Adjacent files and
 // previous installations are never used as a source for a player's new setup.
 public static class Distribution {
-    public const string Version="1.1.1";
+    public const string Version="1.2.9";
     public const string ProjectUrl="https://github.com/ShanonAns/LB_Allods_ChatBridge";
     public const string ResourcePrefix="ChatBridgeReturn.Addon.";
+    public const int MaximumAddonFiles=512;
     static readonly string[] Required={"AddonDesc.(UIAddon).xdb","Initial.lua","ChatCapture.lua","Bridge.lua","MainForm.(WidgetForm).xdb","cbreturn-owned.txt"};
     static bool SafeName(string name) {
         return !String.IsNullOrEmpty(name)&&name.Length<=100&&name.IndexOfAny(new[]{'/', '\\', ':'})<0
@@ -40,7 +41,7 @@ public static class Distribution {
                 result.Add(name,output.ToArray());
             }
         }
-        if(result.Count<8||result.Count>256)throw new IOException("内置插件模板不完整，请重新获取安装程序。");
+        if(result.Count<8||result.Count>MaximumAddonFiles)throw new IOException("内置插件模板不完整，请重新获取安装程序。");
         foreach(string name in Required)if(!result.ContainsKey(name))throw new IOException("内置插件缺少文件："+name);
         return result;
     }

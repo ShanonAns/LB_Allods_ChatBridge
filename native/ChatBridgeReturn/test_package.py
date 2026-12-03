@@ -2,6 +2,7 @@
 from pathlib import Path
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -13,6 +14,7 @@ import zlib
 import xml.etree.ElementTree as ET
 
 HERE = Path(__file__).resolve().parent
+MAXIMUM_ADDON_FILES = 512
 
 
 def verify_game_tiled_layouts(addon):
@@ -69,29 +71,34 @@ def verify_scroll_resources(addon):
 def verify_theme_resources(addon):
     verify_scroll_resources(addon)
     files = {path.name for path in addon.iterdir() if path.is_file()}
-    assert 8 <= len(files) <= 256, 'generated resources exceed embedded bounds'
+    distribution = (HERE / 'Distribution.cs').read_text(encoding='utf-8-sig')
+    runtime_limit = re.findall(r'public const int MaximumAddonFiles\s*=\s*(\d+)\s*;', distribution)
+    assert runtime_limit == [str(MAXIMUM_ADDON_FILES)], 'package and runtime resource-count bounds differ'
+    assert 8 <= len(files) <= MAXIMUM_ADDON_FILES, 'generated resources exceed embedded bounds'
     assert all((addon / name).stat().st_size <= 262144 for name in files), 'individual resource exceeds embedded bound'
     assert sum((addon / name).stat().st_size for name in files) <= 2097152, 'total resources exceed embedded bound'
     form = ET.parse(addon / 'MainForm.(WidgetForm).xdb').getroot()
     child_refs = [node.get('href') for node in form.findall('Children/Item')]
     for name, label in (('ViewAll', '综合'), ('ViewPlayers', '玩家'),
                         ('ViewSystem', '系统'), ('ViewNpc', 'NPC'),
-                        ('ViewCombat', '战斗'), ('Routine', '综合日常'),
-                        ('Combat', '综合战斗')):
+                        ('ViewCombat', '战斗'), ('Routine', '综合显示日常'),
+                        ('ReaderPeer', '查看此人消息')):
         resource = name + '.(WidgetButton).xdb'
         assert child_refs.count(resource) == 1, 'reading filter missing or duplicated: ' + name
         button = ET.parse(addon / resource).getroot()
         assert button.findtext('Name') == name, 'reading filter identity changed: ' + name
         assert (addon / (name + '.txt')).read_text(encoding='utf-16').strip() == label, 'reading filter label changed: ' + name
         assert button.findtext('Visible') == 'false', 'reading filter must wait for runtime layout: ' + name
-    print('PASS: five native reading filters and two comprehensive-view switches embedded exactly once')
+    print('PASS: five native reading filters, one comprehensive routine switch and an explicit person-message action embedded exactly once')
     for global_alpha in ('Alpha', 'Opacity', 'Transparency', 'Color'):
         assert form.find(global_alpha) is None, 'global transparency would also fade text: ' + global_alpha
     removed = ('DensitySpacious', 'DensityCompact', 'DensityLabel', 'ChannelLabel',
-               'ChannelPage', 'ChannelPrev', 'ChannelNext', 'Width') + tuple('Channel' + str(i) for i in range(1, 7))
+               'ChannelPage', 'ChannelPrev', 'ChannelNext', 'Width', 'Combat',
+               'ReaderAll') + tuple('Channel' + str(i) for i in range(1, 7))
     for name in removed:
         assert not any(ref.startswith(name + '.(') for ref in child_refs), 'removed setting is still reachable: ' + name
         assert not any(path.name.startswith(name + '.(') for path in addon.iterdir()), 'removed setting resource remains: ' + name
+        assert not (addon / (name + '.txt')).exists(), 'removed setting caption resource remains: ' + name
     selector = ET.parse(addon / 'ThemeSelect.(WidgetButton).xdb').getroot()
     assert child_refs.count('ThemeSelect.(WidgetButton).xdb') == 1, 'single theme dropdown selector missing'
     assert selector.findtext('Visible') == 'false' and selector.findtext('Priority') == '300'
@@ -288,6 +295,7 @@ def main():
         clean = build_package.generate_addon(temporary / 'expected-addon')
         verify_theme_resources(clean)
         expected = {path.name: path.read_bytes() for path in clean.iterdir() if path.is_file()}
+        assert {path.name for path in installed.iterdir() if path.is_file()} == set(expected), 'standalone install resource set differs from clean templates'
         for name, content in expected.items():
             assert (installed / name).read_bytes() == content, 'embedded resource differs: ' + name
         assert not (player / 'Addon').exists(), 'sidecar unexpectedly required or created'

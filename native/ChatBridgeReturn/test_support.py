@@ -132,6 +132,10 @@ widget=function(name,children,variantLabels,textTag,metadata)
   function w:SetWrapText(value) self.wrap=value end
   function w:SetEllipsis(value) self.ellipsis=value end
   function w:SetTransparentInput(value) self.transparentInput=value end
+  function w:SetFade(value) self.fade=value end
+  function w:SetText(value) self.editText=value end
+  function w:GetText() return self.editText or '' end
+  function w:SetFocus(value) self.focus=value end
   function w:Show(value) self.visible=value end
   function w:IsVisibleEx()
     if not self.visible then return false end

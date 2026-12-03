@@ -1,0 +1,565 @@
+"""Offline real-Lua regression for reader tools; never accesses a live game."""
+from pathlib import Path
+import subprocess
+import tempfile
+import xml.etree.ElementTree as ET
+import build_package
+import test_display
+import test_support as fixture
+
+HERE = Path(__file__).resolve().parent
+
+HARNESS = r'''
+Global=function(name,value) _G[name]=value end
+local configs,avatarConfigs={},{}
+local function deep(value)
+  if type(value)~='table' then return value end
+  local result={};for key,item in pairs(value) do result[key]=deep(item) end;return result
+end
+userMods.GetGlobalConfigSection=function(name) return deep(configs[name]) end
+userMods.SetGlobalConfigSection=function(name,value)
+  assert(name~='LB_Allods_ChatBridgeDisplay','DISPLAY must not save to global settings')
+  configs[name]=deep(value)
+end
+userMods.GetAvatarConfigSection=function(name) return deep(avatarConfigs[name]) end
+userMods.SetAvatarConfigSection=function(name,value) avatarConfigs[name]=deep(value) end
+local w=mainForm.children
+local function hex(value) return (value:gsub('.',function(c) return string.format('%02X',c:byte()) end)) end
+local function row(id,text,channel,kind)
+  return {id='msg-'..id,sourceId=hex('capture:'..id),channel=channel or CHAT_TYPE_PARTY,
+    who=hex('Alice'),orig=hex(text or ('original-'..id)),zh=hex('translated-'..id),
+    kind=kind or 'player',direction='in',shard=hex('ShardA'),translationState='ready'}
+end
+local function click(name) assert(w[name],name);reactions.button_click{widget=w[name]} end
+local function load()
+  local before=#logs;assert(loadfile(__BRIDGE__))()
+  for index=before+1,#logs do assert(logs[index]~='CBRETURN|RENDER_FAILED','reader render error') end
+end
+local function fresh(rows,options)
+  options=options or {};configs={};avatarConfigs={};logs={};reloads=0;CBReturnComposeMemory=nil
+  avatarConfigs.LB_Allods_ChatBridgeDisplay={fontSize=22,showOriginal=false,showNickname=true,
+    theme='native',displayVersion=3,inlineVersion=1,clearedIds={},partX=.02,partY=.12,
+    windowWidth=700,windowHeight=500}
+  CBReturnData={revision='reader-fixture',capture=true,auto=options.auto==true,refreshSeconds=2,
+    rowOrder='oldest-first',rows=rows,historyLimit=options.historyLimit or 80,observedChannels={CHAT_TYPE_PARTY,CHAT_TYPE_GUILD,CHAT_TYPE_WHISPER}}
+  load()
+end
+local function text()
+  local values={};for i=1,12 do local line=w['Line'..i];if line.visible then values[#values+1]=line.values.value or '' end end
+  return table.concat(values,' ')
+end
+local function firstText() for i=1,12 do if w['Line'..i].visible then return w['Line'..i].values.value or '' end end end
+local function openMessage()
+  for i=1,12 do if w['ReaderRow'..i].visible then click('ReaderRow'..i);return end end
+  error('no message action target')
+end
+local function state() return avatarConfigs.LB_Allods_ChatBridgeReader end
+local function unreadCount() local n=0;for _ in ipairs(state().unread) do n=n+1 end;return n end
+local function ticks(n) for i=1,n do events.EVENT_SECOND_TIMER() end end
+
+-- Stable source IDs dedupe live capture against pending/translated snapshots.
+local rows={};for i=1,30 do rows[i]=row(i) end
+fresh(rows,{auto=true});assert(unreadCount()==0,'first install marked retained history unread')
+click('Previous');local before=firstText();local anchor=state().anchors['all:all'].id
+assert(anchor and not state().anchors['all:all'].latest,'older view has no persistent ID anchor')
+CBReturnCaptureObserver{id='capture:31',channel=CHAT_TYPE_WHISPER,kind='whisper',direction='in'}
+assert(unreadCount()==1 and w.ReaderUnread.values.button_label==__LATEST__,'unpublished live source became an unclickable unread badge')
+CBReturnCaptureObserver{id='capture:31',channel=CHAT_TYPE_WHISPER,kind='whisper',direction='in'}
+assert(unreadCount()==1,'duplicate capture callback incremented unread')
+rows[#rows+1]=row(31);rows[#rows].translationState='pending';rows[#rows].zh=rows[#rows].orig
+ticks(2);assert(reloads==1,'persisted older view suppressed safe managed refresh')
+load();assert(firstText()==before and state().anchors['all:all'].id==anchor,'append/reload moved older ID anchor')
+assert(unreadCount()==1 and w.ReaderUnread.values.button_label:find('1',1,true),'published snapshot lost its navigable unread badge or recounted live event')
+rows[#rows].translationState='ready';rows[#rows].zh=hex('translated-31');load()
+assert(firstText()==before and unreadCount()==1,'translation replacement changed anchor/unread count')
+click('ReaderUnread');assert(text():find('translated-31',1,true) and unreadCount()==0,'return latest did not reveal/acknowledge new row')
+-- Trimming an older anchor is explicit: stay at oldest retained row.
+click('Previous');rows={};for i=50,80 do rows[#rows+1]=row(i) end;CBReturnData.rows=rows;load()
+assert(firstText():find('translated-50',1,true),'trimmed anchor jumped to latest instead of oldest retained')
+-- Failure to persist an anchor must retain the conservative reload suspension.
+userMods.SetAvatarConfigSection=function() error('fixture storage unavailable') end
+click('Previous');local reloadBefore=reloads;ticks(4);assert(reloads==reloadBefore,'unsafe reload continued after reader state save failed')
+userMods.SetAvatarConfigSection=function(name,value) avatarConfigs[name]=deep(value) end
+
+-- Clearing a source must acknowledge its unread badge as well as hide its row.
+-- Source IDs differ from row IDs and survive delayed translation replacement.
+do
+  local function pending(channel,kind,id)
+    id=id or 31
+    CBReturnCaptureObserver{id='capture:'..id,channel=channel or CHAT_TYPE_PARTY,kind=kind or 'player',direction='in'}
+    local value=row(id,'clear-unread-'..id,channel,kind);value.translationState='pending';value.zh=value.orig
+    CBReturnData.rows[#CBReturnData.rows+1]=value
+    return value
+  end
+  local function olderPlayers()
+    local history={};for i=1,30 do history[#history+1]=row(i) end
+    fresh(history,{auto=true});click('ViewPlayers');click('Previous')
+  end
+  olderPlayers();local value=pending(CHAT_TYPE_WHISPER,'whisper');load()
+  assert(unreadCount()==1,'clear-unread fixture already read its new source')
+  click('Clear')
+  assert(unreadCount()==0 and not text():find('clear-unread-31',1,true),'Clear left an invisible unread source')
+  assert(w.ReaderUnread.values.button_label==__LATEST__,'Clear left the new-message badge caption')
+  click('ReaderUnread');load()
+  assert(unreadCount()==0,'cleared source unread came back after latest/reload')
+  value.translationState='ready';value.zh=hex('replacement-after-clear')
+  CBReturnCaptureObserver{id='capture:31',channel=CHAT_TYPE_WHISPER,kind='whisper',direction='in'};load()
+  assert(unreadCount()==0 and not text():find('replacement-after-clear',1,true),'translation update or duplicate callback revived cleared unread')
+  -- Clearing one category preserves other categories and snapshot-pending live events.
+  olderPlayers();pending(CHAT_TYPE_PARTY,'player',31);pending(-10200,'combat',32);pending(-10112,'system',33)
+  CBReturnCaptureObserver{id='capture:99',channel=CHAT_TYPE_PARTY,kind='player',direction='in'}
+  load();assert(unreadCount()==4,'mixed-category unread fixture differs')
+  click('Clear');assert(unreadCount()==3,'Clear acknowledged other categories or unpublished live source')
+  local remaining={};for _,entry in ipairs(state().unread) do remaining[entry.id]=true end
+  assert(not remaining['capture:31'] and remaining['capture:32'] and remaining['capture:33'] and remaining['capture:99'],'Clear used row IDs or removed unrelated unread')
+  load();assert(unreadCount()==3,'reload dropped pending live source or unrelated unread')
+  -- An existing 1.2.0 save with a cleared row and stale source unread repairs itself.
+  olderPlayers();pending(CHAT_TYPE_PARTY,'player',31);load()
+  avatarConfigs.LB_Allods_ChatBridgeDisplay.clearedIds={'msg-31'}
+  CBReturnCaptureObserver{id='capture:99',channel=CHAT_TYPE_PARTY,kind='player',direction='in'}
+  load();assert(unreadCount()==1 and state().unread[1].id=='capture:99','legacy cleared unread did not repair safely')
+  load();assert(unreadCount()==1 and state().unread[1].id=='capture:99','repaired unread was not persisted')
+  -- Split display rows share one unread source, just like visible-piece acknowledgement.
+  olderPlayers();pending(CHAT_TYPE_PARTY,'player',31)
+  local split=row(35,'split-part');split.sourceId=hex('capture:31');CBReturnData.rows[#CBReturnData.rows+1]=split
+  load();assert(unreadCount()==1,'split source counted twice');click('Clear');load()
+  assert(unreadCount()==0,'Clear left a split source unread')
+  -- Settings suppress reader.position, so Clear must persist explicitly.
+  olderPlayers();pending(CHAT_TYPE_PARTY,'player',31);load();click('Settings')
+  assert(unreadCount()==1,'settings fixture consumed unread')
+  click('Clear');assert(unreadCount()==0,'Clear did not save while settings were open')
+  load();assert(unreadCount()==0,'settings-open Clear unread survived reload')
+end
+
+-- Count only unread sources that can be located in this snapshot and
+-- session scope. Live-only pending IDs stay remembered for delayed publish.
+do
+  local function badge() return w.ReaderUnread.values.button_label end
+  local function seed(entries)
+    local saved=avatarConfigs.LB_Allods_ChatBridgeReader
+    saved.unread=entries
+    for _,entry in ipairs(entries) do saved.seen[#saved.seen+1]=entry.id end
+    load()
+  end
+  -- Reproduce the user's first-login screenshot: retained old session plus
+  -- a saved orphan, with the current session empty and currentOnly restored.
+  mission={GetWorldTimeMs=function() return 2000000 end,GetPlayTimeMs=function() return 0 end}
+  local old=row(1);old.session=hex('g-500000-1-1')
+  fresh({old},{auto=true})
+  avatarConfigs.LB_Allods_ChatBridgeReader.currentOnly=true
+  seed({{id='capture:1',channel=CHAT_TYPE_PARTY},{id='orphan:old-login',channel=CHAT_TYPE_WHISPER,private=true}})
+  assert(text():find(__SESSION_EMPTY__,1,true) and badge()==__LATEST__,'empty new login displayed old/orphan unread count')
+  assert(unreadCount()==2,'scope filtering discarded retained or snapshot-pending unread state')
+  click('ReaderUnread');click('Clear');load();ticks(1)
+  assert(state().currentOnly and not text():find('translated-1',1,true) and badge()==__LATEST__,'latest/Clear/reload revived inaccessible old-login badge or changed session scope')
+  -- Switching deliberately to all sessions can still expose retained unread.
+  click('ReaderTools');click('ReaderSession')
+  assert(text():find('translated-1',1,true) and unreadCount()==1 and badge()==__LATEST__,'all-session history unavailable or orphan was counted')
+  mission=nil
+  -- A live ID without a published row never supplies a phantom +1, even
+  -- across VM reloads or Clear. Arrival can still be read normally later.
+  fresh({},{auto=true})
+  CBReturnCaptureObserver{id='capture:7',channel=CHAT_TYPE_PARTY,kind='player',direction='in'}
+  assert(unreadCount()==1 and badge()==__LATEST__,'snapshot-pending source appeared before its body')
+  load();click('Clear');assert(unreadCount()==1 and badge()==__LATEST__,'empty Clear lost pending source or exposed a ghost')
+  CBReturnData.rows={row(7)};load()
+  assert(text():find('translated-7',1,true) and unreadCount()==0 and badge()==__LATEST__,'delayed published row lost its normal read acknowledgement')
+  -- The default All view hides routine gains and combat. The unread action
+  -- must route to an actual row instead of returning to an empty All view.
+  for _,sample in ipairs({{-10101,'system','system'}, {-10102,'system','system'}, {-10200,'combat','combat'}}) do
+    local value=row(1,nil,sample[1],sample[2]);fresh({value})
+    seed({{id='capture:1',channel=sample[1]}})
+    assert(unreadCount()==1 and badge():find('1',1,true),'locatable hidden-category source was not counted')
+    click('ReaderUnread')
+    assert(text():find('translated-1',1,true) and unreadCount()==0 and badge()==__LATEST__,'hidden-category unread action did not reveal/acknowledge target')
+    assert(avatarConfigs.LB_Allods_ChatBridgeDisplay.view==sample[3] and not avatarConfigs.LB_Allods_ChatBridgeDisplay.showRoutine,'unread navigation selected wrong category or changed routine preference')
+  end
+  -- Go to the unread row, even when it is older than the latest page. Split
+  -- rows share a source and therefore contribute just one unread count.
+  local history={};for i=1,30 do history[#history+1]=row(i) end
+  local split=row(35);split.sourceId=hex('capture:1');table.insert(history,2,split)
+  fresh(history)
+  seed({{id='capture:1',channel=CHAT_TYPE_PARTY}})
+  assert(badge():find('1',1,true) and not badge():find('2',1,true) and not text():find('translated-1 ',1,true),'split/older unread fixture was not offscreen or counted twice')
+  click('ReaderUnread')
+  assert(firstText():find('translated-1',1,true) and unreadCount()==0 and state().anchors['all:all'].id=='msg-1','unread button skipped an older target and jumped to latest')
+  -- A source removed by bounded snapshot retention is no longer navigable.
+  fresh(history);seed({{id='capture:1',channel=CHAT_TYPE_PARTY}})
+  CBReturnData.rows={};load()
+  assert(unreadCount()==1 and badge()==__LATEST__,'trimmed source left a permanent invisible badge')
+end
+
+-- Private views preserve inbound/outbound counterparts and never send.
+local inbound=row(1,'inbound',CHAT_TYPE_WHISPER,'whisper')
+local outbound=row(2,'outbound',CHAT_TYPE_WHISPER,'whisper');outbound.direction='out';outbound.recipient=hex('Bob')
+fresh({row(3,'party'),inbound,outbound,row(4,'guild',CHAT_TYPE_GUILD)},{auto=true})
+click('ReaderWhisper')
+assert(text():find('Alice',1,true) and text():find('Bob',1,true) and text():find('->',1,true),'private direction/counterpart lost')
+assert(not text():find('translated-3',1,true),'private tab leaked normal player messages')
+assert(w.ReaderParty.visible and w.ReaderGuild.visible and not w.ReaderAll,'channel shortcuts are hidden behind more')
+click('ReaderParty');assert(text():find('translated-3',1,true) and not text():find('translated-4',1,true),'party filter mismatch')
+click('ReaderGuild');assert(text():find('translated-4',1,true) and not text():find('translated-3',1,true),'guild filter mismatch')
+click('ViewPlayers')
+click('ReaderChannels');w.ReaderInput:SetText(tostring(CHAT_TYPE_PARTY)..','..tostring(CHAT_TYPE_GUILD));click('ReaderApply')
+assert(state().filter=='custom' and text():find('translated-3',1,true) and text():find('translated-4',1,true) and not text():find('translated-1',1,true),'custom combination not applied')
+local accepted=state().channels;click('ReaderChannels');w.ReaderInput:SetText('123,not-a-channel');click('ReaderApply')
+assert(w.ReaderInput.visible and state().channels==accepted,'invalid channel string mutated saved filters');click('ReaderClose')
+click('ViewPlayers');click('ReaderSearch');w.ReaderInput:SetText('outbound');reactions.reader_input_enter()
+assert(text():find('translated-2',1,true) and not text():find('translated-1',1,true),'source text search did not filter snapshot')
+reloadBefore=reloads;ticks(5);assert(reloads==reloadBefore,'active search was erased by automatic reload')
+click('ReaderUnread');click('ReaderSearch');w.ReaderInput:SetText('Alice');click('ReaderApply');assert(text():find('translated-1',1,true),'player-name search missing')
+for _,value in ipairs(logs) do assert(not value:find('CBRETURN|COMPOSE|',1,true),'reader editline emitted compose/send request') end
+
+-- Categories and player shortcuts have distinct meanings. Every category
+-- clears transient filters, including another click on the selected Players.
+do
+  local npc=row(5,'NPCROW',-10003,'npc');npc.zh=npc.orig
+  local system=row(6,'SYSTEMROW',-10112,'system');system.zh=system.orig
+  local combat=row(7,'COMBATROW',-10200,'combat');combat.zh=combat.orig
+  local bob=row(8,'bob party');bob.who=hex('Bob')
+  fresh({row(3,'party'),inbound,outbound,bob,npc,system,combat})
+  local function shortcut(name,filter)
+    click(name)
+    assert(avatarConfigs.LB_Allods_ChatBridgeDisplay.view=='players' and state().filter==filter,'shortcut did not select Players: '..name)
+    assert(w.ViewPlayers.values.button_label:sub(1,4)=='[x] ','Players is not selected for a channel shortcut')
+    assert(w[name].values.button_label:sub(1,1)=='[','channel shortcut selection is missing')
+  end
+  shortcut('ReaderWhisper','whisper');click('ViewPlayers')
+  assert(state().filter=='all' and text():find('translated-3',1,true) and text():find('translated-8',1,true),'Players did not reset its active channel filter')
+  for _,entry in ipairs({{'ViewAll','NPCROW'},{'ViewSystem','SYSTEMROW'},{'ViewNpc','NPCROW'},{'ViewCombat','COMBATROW'}}) do
+    shortcut('ReaderWhisper','whisper');click(entry[1])
+    assert(state().filter=='all' and text():find(entry[2],1,true),'category retained a hidden private filter: '..entry[1])
+    assert(w.ReaderWhisper.values.button_label==__CHANNEL_PRIVATE__,'non-player category retained channel selection highlight')
+  end
+  click('ViewAll');assert(not text():find('COMBATROW',1,true),'combat leaked into Comprehensive')
+  click('ReaderChannels');w.ReaderInput:SetText(tostring(CHAT_TYPE_WHISPER));click('ReaderApply');click('ViewSystem')
+  assert(text():find('SYSTEMROW',1,true) and state().filter=='all','custom filter blocked a system category')
+  click('ViewPlayers');click('ReaderSearch');w.ReaderInput:SetText('not present');click('ReaderApply');click('ViewPlayers')
+  assert(text():find('translated-3',1,true),'same-category click did not clear search')
+  openMessage();assert(w.ReaderPeer.values.button_label==__CHANNEL_PEER__,'peer action caption is ambiguous');click('ReaderPeer')
+  assert(avatarConfigs.LB_Allods_ChatBridgeDisplay.view=='players' and text():find('translated-3',1,true) and not text():find('translated-8',1,true),'peer action did not filter selected player')
+  click('ViewPlayers');assert(text():find('translated-8',1,true),'Players did not clear its active peer filter')
+  -- Existing non-player category saves must never restore an invisible channel filter.
+  for _,view in ipairs({'all','system','npc','combat'}) do
+    avatarConfigs.LB_Allods_ChatBridgeDisplay.view=view;state().filter='custom';load()
+    assert(state().filter=='all','legacy category restored a hidden player filter: '..view)
+  end
+  shortcut('ReaderWhisper','whisper');load()
+  assert(state().filter=='whisper' and avatarConfigs.LB_Allods_ChatBridgeDisplay.view=='players','player-channel preference did not survive reload')  -- Named NPC/system senders are not player identities. A stale forced
+  -- person-action event must not switch them to an empty Players view.
+  for _,nonPlayer in ipairs({npc,system,combat}) do
+    fresh({nonPlayer});click(nonPlayer==combat and 'ViewCombat' or 'ViewAll');openMessage()
+    assert(not w.ReaderPeer.visible,'non-player message offers a person-message action')
+    local beforeView=avatarConfigs.LB_Allods_ChatBridgeDisplay.view
+    click('ReaderPeer')
+    assert(w.ReaderTitle.visible and avatarConfigs.LB_Allods_ChatBridgeDisplay.view==beforeView,'forced non-player person action changed the category')
+  end
+end
+
+-- The native editline supplies selectable literal text. No clipboard/send API.
+fresh({row(1,'source body')});openMessage();click('ReaderCopyOriginal')
+assert(w.ReaderInput:GetText()=='source body' and w.ReaderInput.visible,'copy original is not selectable exact source')
+click('ReaderClose');openMessage();click('ReaderCopyTranslation');assert(w.ReaderInput:GetText()=='translated-1','copy translation differs')
+click('ReaderClose');openMessage();click('ReaderCopyBoth');assert(w.ReaderInput:GetText()=='source body | translated-1','copy bilingual differs')
+click('ReaderClose');openMessage();click('ReaderCopyName');assert(w.ReaderInput:GetText()=='Alice','copy counterpart differs')
+click('ReaderClose');openMessage();click('ReaderPeer');assert(text():find('translated-1',1,true),'peer filter lost selected row')
+-- Never reinterpret opaque UniqueId text as a live object identity.
+local socialCalls={}
+avatar={GetId=function() return 100 end};unit={GetPlayerShardName=function() return 'ShardA' end}
+social={AddFriend=function(name,description) socialCalls[#socialCalls+1]='friend:'..name;assert(description=='') end,
+  AddIgnore=function(name,description) socialCalls[#socialCalls+1]='ignore:'..name;assert(description=='') end}
+group={InviteByName=function(name) socialCalls[#socialCalls+1]='invite:'..name end}
+fresh({row(1)});openMessage();assert(w.ReaderFriend.visible and w.ReaderIgnore.visible and w.ReaderInvite.visible,'confirmed same-shard actions missing')
+click('ReaderFriend');click('ReaderIgnore');click('ReaderInvite');assert(table.concat(socialCalls,',')=='friend:Alice,ignore:Alice,invite:Alice','explicit social action routing mismatch')
+click('ReaderClose');CBReturnData.rows[1].shard='';load();openMessage()
+assert(not w.ReaderFriend.visible,'unknown shard offered ambiguous name-only action')
+click('ReaderFriend');assert(#socialCalls==3,'forced stale social button acted without same-shard identity')
+click('ReaderClose');CBReturnData.rows[1].direction='out';CBReturnData.rows[1].recipient=hex('Bob');load();openMessage()
+assert(not w.ReaderFriend.visible and not w.ReaderIgnore.visible and not w.ReaderInvite.visible,'outgoing unknown counterpart shard offered ambiguous name-only actions')
+click('ReaderInvite');assert(#socialCalls==3,'outgoing unknown counterpart shard accepted forced social action')
+
+-- Background opacity belongs to settings and never fades text. More keeps
+-- only reading tools, with unlocking reachable after the frame is locked.
+fresh({row(1)});assert(not w.ReaderOpacity.visible,'background control leaked onto the reader')
+click('ReaderTools');assert(not w.ReaderOpacity.visible and not w.ReaderAll and not w.ReaderParty.visible and not w.ReaderGuild.visible,'more still contains background or channel controls')
+click('ReaderClose');click('Settings');assert(w.ReaderOpacity.visible,'background control is absent from settings')
+click('ReaderOpacity');assert(math.abs(w.ReaderPanel.fade-.8)<.001 and w.Line1.fade==nil,'opacity faded text or ignored background')
+assert(w.ReaderOpacity.visible and w.SettingsTitle.visible,'background setting closed its settings card')
+click('Settings');assert(not w.ReaderOpacity.visible,'closing settings left background control visible');click('ReaderTools')
+click('ReaderLock');assert(w.DragHandle.transparentInput and w.ResizeHandle.transparentInput,'lock did not disable movement targets')
+click('ReaderClose');assert(w.ReaderTools.visible,'locked window cannot reach unlock control')
+local x,y=mainForm.placement.posX,mainForm.placement.posY
+events.EVENT_DND_PICK_ATTEMPT{srcId=77,kbFlags=KBF_ALT,posX=0,posY=0};events.EVENT_DND_DRAG_TO{srcId=77,posX=200,posY=100}
+assert(mainForm.placement.posX==x and mainForm.placement.posY==y,'locked title accepted drag')
+click('ReaderTools');click('ReaderLock');assert(not w.DragHandle.transparentInput and not w.ResizeHandle.transparentInput,'unlock did not restore movement targets')
+click('ReaderClose');load();assert(state().locked==false and math.abs(state().opacity-.8)<.001,'appearance state did not survive VM reload')
+-- Session separators require actual capture game-session keys, not generation.
+do
+  local sessionWorld,sessionPlay=1000000,500000
+  local function clocks()
+    mission={GetWorldTimeMs=function() return sessionWorld end,GetPlayTimeMs=function() return sessionPlay end}
+  end
+  local function onlyCurrent()
+    if not state().currentOnly then click('ReaderTools');click('ReaderSession') end
+  end
+  local function emptyCurrent(message,hint)
+    assert(state().currentOnly and not text():find('translated-',1,true),message)
+    if hint then assert(text():find(hint,1,true),'current-session empty hint missing') end
+  end
+  clocks()
+  local a,b,c=row(1),row(2),row(3)
+  a.session=hex('g-300000-1-1');b.session=a.session;c.session=hex('g-500000-2-1')
+  fresh({a,b,c});assert(text():find(__SESSION__,1,true),'real game-session separator absent')
+  onlyCurrent()
+  assert(text():find('translated-3',1,true) and not text():find('translated-1',1,true),'current-session view included prior login history')
+  click('ReaderTools');click('ReaderSession')
+  assert(not state().currentOnly and text():find('translated-1',1,true),'all-session view did not restore retained history')
+  onlyCurrent();load()
+  assert(state().currentOnly and text():find('translated-3',1,true),'matching session/current-only preference lost across managed reload')
+  -- Both endpoints of the official-clock tolerance are inclusive.
+  sessionWorld=1002000;load();assert(text():find('translated-3',1,true),'positive 2000ms tolerance rejected')
+  sessionWorld=1002001;ticks(1);emptyCurrent('positive out-of-tolerance snapshot called current',__SESSION_EMPTY__)
+  sessionWorld=998000;ticks(1);assert(text():find('translated-3',1,true),'negative 2000ms tolerance rejected')
+  sessionWorld=997999;ticks(1);emptyCurrent('negative out-of-tolerance snapshot called current')
+  -- Login can happen before any capture event. Retained history stays retained.
+  sessionWorld,sessionPlay=2000000,0;ticks(1)
+  emptyCurrent('new login without messages exposed previous login history',__SESSION_EMPTY__)
+  load();emptyCurrent('managed reload relabeled old snapshot as this login')
+  CBReturnCaptureObserver{id='delayed:old',channel=CHAT_TYPE_PARTY,gameSession='g-500000-2-1'}
+  emptyCurrent('delayed prior-login live event selected old snapshot')
+  local d=row(4);d.session=hex('g-2000000-3-1');CBReturnData.rows[#CBReturnData.rows+1]=d
+  CBReturnCaptureObserver{id='capture:4',channel=CHAT_TYPE_PARTY,gameSession='g-2000000-3-1'}
+  assert(text():find('translated-4',1,true) and not text():find('translated-3',1,true),'matching live game session failed to select new login')
+  CBReturnCaptureObserver{id='delayed:old-2',channel=CHAT_TYPE_PARTY,gameSession='g-500000-2-1'}
+  assert(text():find('translated-4',1,true) and not text():find('translated-3',1,true),'delayed old live session replaced validated current login')
+  -- Unknown/unsafe clocks show no current rows, including after VM reload;
+  -- all-history remains available without any clock or session inference.
+  mission=nil;ticks(1);emptyCurrent('missing clocks exposed history as current',__SESSION_CLOCK__)
+  load();emptyCurrent('missing-clock reload guessed snapshot login',__SESSION_CLOCK__)
+  click('ReaderTools');click('ReaderSession')
+  assert(text():find('translated-1',1,true),'missing clocks hid all-history view')
+  onlyCurrent();emptyCurrent('unknown-clock toggle mislabeled old history')
+  for _,pair in ipairs({{0,0},{10,11},{-1,0},{100,-1},{100.5,0},{math.huge,0},{0/0,0}}) do
+    sessionWorld,sessionPlay=pair[1],pair[2];clocks();ticks(1)
+    emptyCurrent('unsafe official game clock accepted a current session',__SESSION_CLOCK__)
+  end
+  mission={GetWorldTimeMs=function() error('clock unavailable') end,GetPlayTimeMs=function() return 0 end}
+  ticks(1);emptyCurrent('throwing game clock accepted a current session',__SESSION_CLOCK__)
+  sessionWorld,sessionPlay=2000000,0;clocks();ticks(1)
+  assert(text():find('translated-4',1,true),'restored reliable clocks did not recover matching snapshot')
+  -- A play-clock rollback in a running VM requires capture's new identity,
+  -- even if the inferred epoch has not moved beyond the normal tolerance.
+  sessionWorld,sessionPlay=1000000,500000;fresh({c});onlyCurrent()
+  sessionWorld,sessionPlay=999000,499000;ticks(1)
+  emptyCurrent('play-clock rollback recycled old same-epoch snapshot')
+  CBReturnCaptureObserver{id='delayed:rollback',channel=CHAT_TYPE_PARTY,gameSession='g-500000-2-1'}
+  emptyCurrent('delayed old same-epoch callback bypassed rollback invalidation')
+  d=row(4);d.session=hex('g-500000-3-1');CBReturnData.rows[#CBReturnData.rows+1]=d
+  CBReturnCaptureObserver{id='capture:4',channel=CHAT_TYPE_PARTY,gameSession='g-500000-3-1'}
+  assert(text():find('translated-4',1,true) and not text():find('translated-3',1,true),'fresh capture ID failed to resolve clock rollback')
+  load();assert(text():find('translated-4',1,true) and not text():find('translated-3',1,true),'same-epoch newest snapshot selection changed on reload')
+  mission=nil;ticks(1);sessionWorld,sessionPlay=998000,498000;clocks();ticks(1)
+  emptyCurrent('clock dropout followed by play rollback reused last accepted login')
+  CBReturnCaptureObserver{id='delayed:dropout',channel=CHAT_TYPE_PARTY,gameSession='g-500000-3-1'}
+  emptyCurrent('clock dropout forgot the invalidated old same-epoch session')
+  local e=row(5);e.session=hex('g-500000-4-1');CBReturnData.rows[#CBReturnData.rows+1]=e
+  CBReturnCaptureObserver{id='capture:5',channel=CHAT_TYPE_PARTY,gameSession='g-500000-4-1'}
+  assert(text():find('translated-5',1,true) and not text():find('translated-4',1,true),'fresh capture ID failed after dropout/rollback')
+  mission=nil
+end
+-- Category tabs retain separate stable row anchors across managed reloads.
+rows={};for i=1,40 do rows[#rows+1]=row(i);rows[#rows+1]=row(100+i,'system',-10100,'system') end
+fresh(rows);click('ViewPlayers');click('Previous');local playerAnchor=state().anchors['players:all'].id
+click('ViewSystem');click('Previous');click('Previous');local systemAnchor=state().anchors['system:all'].id
+assert(playerAnchor~=systemAnchor,'test did not produce independent category anchors')
+click('ViewPlayers');assert(state().anchors['players:all'].id==playerAnchor,'player tab did not restore its own ID')
+load();assert(state().anchors['players:all'].id==playerAnchor,'player ID changed across VM reload')
+click('ViewSystem');assert(state().anchors['system:all'].id==systemAnchor,'system tab reused player position')
+-- Safe legacy migration excludes IDs/read state, and each avatar owns its state.
+local legacy={version=1,filter='whisper',channels='3059',opacity=.6,locked=true,
+ seen={'private-other-role'},unread={{id='private-other-role',channel=1}},anchors={['all:all']={id='private-other-role'}}}
+fresh({row(1)});avatarConfigs={};configs.LB_Allods_ChatBridgeReader=deep(legacy);load()
+assert(state().filter=='all' and state().channels=='3059' and state().locked and state().opacity==.6,'legacy hidden filter was not cleared or appearance/channel choices failed to migrate')
+assert(#state().unread==0 and state().seen[1]~='private-other-role' and (not state().anchors['all:all'] or state().anchors['all:all'].id~='private-other-role'),'legacy role-foreign message state migrated')
+local roleA=deep(avatarConfigs);avatarConfigs={};configs.LB_Allods_ChatBridgeReader=nil;load()
+assert(state().filter=='all' and not state().locked and state().opacity==1,'new avatar inherited prior role preferences')
+avatarConfigs=roleA;load();assert(state().filter=='all' and state().locked,'avatar preference restoration failed')
+local globalBefore=deep(configs);userMods.GetAvatarConfigSection=nil;userMods.SetAvatarConfigSection=nil;load();click('Settings');click('ReaderOpacity')
+assert(configs.LB_Allods_ChatBridgeReader==nil and w.SettingsFooter.values.value:find(__SAVE_FAILED__,1,true),'unsupported avatar API wrote global or hid settings persistence failure')
+userMods.GetAvatarConfigSection=function(name) return deep(avatarConfigs[name]) end
+userMods.SetAvatarConfigSection=function(name,value) avatarConfigs[name]=deep(value) end
+fresh({row(1)})
+userMods.SetAvatarConfigSection=function() return false end;click('Settings');click('ReaderOpacity')
+assert(w.SettingsFooter.values.value:find(__SAVE_FAILED__,1,true),'explicit false avatar-save result claimed success')
+userMods.SetAvatarConfigSection=function(name,value) avatarConfigs[name]=deep(value) end
+fresh({row(1)})
+for _,value in ipairs(logs) do assert(not value:find('source body',1,true),'private copy text escaped through log transport') end
+local function privacy(value)
+  if type(value)=='table' then for _,v in pairs(value) do privacy(v) end
+  elseif type(value)=='string' then assert(not value:find('Alice',1,true) and not value:find('translated-',1,true),'reader preferences persisted chat content/identity') end
+end
+privacy(state())
+-- Medals have a distinct metadata kind and a guarded details card. They never
+-- enter itemLib or the item tooltip path, even when the numeric IDs collide.
+local worldMs,playMs=1000000,500000
+local medalName,medalDescription='Hero','Finished a difficult trial'
+mission={GetWorldTimeMs=function() return worldMs end,GetPlayTimeMs=function() return playMs end}
+local itemCalls,tooltipCalls=0,0
+itemLib={IsItem=function() itemCalls=itemCalls+1;error('medal reached item API') end,
+  GetValuedObject=function() itemCalls=itemCalls+1;error('medal reached item API') end}
+medalsLib={GetMedalInfo=function(id) assert(id==101);return {name=medalName,description=medalDescription,progress={title='Progress',value=10}} end}
+MOUSE_BUTTON_LEFT=8
+common.CreateValuedObject=function(value,token,mask,double)
+  assert(mask==8 and double==0)
+  local object={text=value,token=token};function object:GetId() return self.token end;return object
+end
+common.CallTooltip=function() tooltipCalls=tooltipCalls+1;error('medal used item tooltip') end
+local function medalRow(kind)
+  local value=__MEDAL_OPEN__..'[Hero]'..__OBJECT_CLOSE__
+  local valueRow=row(1);valueRow.orig=hex(value);valueRow.zh=hex(value)
+  valueRow.objects='1,'..#value..',FFFFD700,101,1000000,500000'..(kind or ',2')
+  valueRow.translatedObjects=valueRow.objects;return valueRow
+end
+local function medalLink()
+  for i=1,12 do
+    local line=w['Line'..i]
+    if line.visible then for key,value in pairs(line.values) do
+      if key:match('^part') and type(value)=='table' and value.token then return {widget=line,object=value} end
+    end end
+  end
+end
+fresh({medalRow()});local link=medalLink();assert(link,'valid current-session medal did not bind a valued object')
+events.EVENT_VALUED_OBJECT_MOUSEOVER{widget=link.widget,object=link.object,isActive=true}
+assert(not w.ReaderInput.visible and tooltipCalls==0,'medal hover opened an item tooltip or modal')
+events.EVENT_VALUED_OBJECT_CLICKED{widget=link.widget,object=link.object,mouseButton=8}
+assert(w.ReaderInput.visible and w.ReaderInput:GetText():find(medalDescription,1,true) and w.ReaderInput:GetText():find('Progress 10',1,true),'medal click did not show verified description/progress')
+assert(itemCalls==0 and tooltipCalls==0,'medal reused equipment APIs')
+click('ReaderClose');fresh({medalRow()});link=medalLink();medalName='Different medal'
+events.EVENT_VALUED_OBJECT_CLICKED{widget=link.widget,object=link.object,mouseButton=8}
+assert(not w.ReaderInput.visible,'changed medal identity reopened stale object');medalName='Hero'
+worldMs=2000000;playMs=300000;fresh({medalRow()});assert(not medalLink(),'prior-game medal ID was rehydrated')
+worldMs,playMs=1000000,500000;fresh({medalRow('')});assert(not medalLink(),'legacy six-field medal identity became an item link')
+fresh({medalRow(',3')});assert(not medalLink(),'unknown object kind accepted interactive identity')
+assert(itemCalls==0 and tooltipCalls==0,'unsafe medal fallback attempted equipment APIs')
+-- Action targets remain usable at the narrowest supported window size and
+-- modal controls fit a short game viewport without colliding with each other.
+local function modalBounds()
+  local buttons={}
+  for name,widget in pairs(w) do
+    if name:match('^Reader') and widget.resourceType=='WidgetButton' and widget.visible then
+      local p=widget.placement
+      if name=='ReaderPeer' then
+        local font=tonumber((widget.textAttributes or {}).fontsize)
+        assert(widget.values.button_label==__CHANNEL_PEER__ and font and font>=15,'peer action lost its exact readable caption')
+        assert(p.sizeX>=font*6+8,'peer action clips its six-character caption')
+      end
+      assert(p.sizeX>=24 and p.sizeY>=24,'reader button target shrank below 24px: '..name)
+      assert(p.posX>=0 and p.posY>=0 and p.posX+p.sizeX<=mainForm.placement.sizeX+1 and p.posY+p.sizeY<=mainForm.placement.sizeY+1,'reader modal button outside frame: '..name)
+      for _,other in ipairs(buttons) do
+        local q=other.placement
+        assert(p.posX+p.sizeX<=q.posX or q.posX+q.sizeX<=p.posX or p.posY+p.sizeY<=q.posY or q.posY+q.sizeY<=p.posY,'reader buttons overlap: '..name..'/'..other.name)
+      end
+      buttons[#buttons+1]=widget
+    end
+  end
+  for _,entry in ipairs({{'ReaderTitle',18},{'ReaderHint',14}}) do
+    local item=w[entry[1]]
+    if item.visible then
+      local font=tonumber((item.format or ''):match("fontsize='([%d.]+)'"));local lines=1
+      for _ in (item.values.value or ''):gmatch('\n') do lines=lines+1 end
+      assert(font and font>=entry[2],entry[1]..' fell below readable modal font size')
+      assert(item.placement.sizeY>=font*lines,entry[1]..' clips its enlarged text vertically')
+    end
+  end
+end
+local function uiFont(name)
+  return tonumber((w[name].format or ''):match("fontsize='([%d.]+)'"))
+end
+local function channelBounds()
+  modalBounds()
+  assert(w.ViewAll.visible and not w.ReaderOpacity.visible,'main reader lost categories or leaked background control')
+  assert(uiFont('Title')>=16 and uiFont('Status')>=14,'narrow reader header/status text is too small')
+  local channels={'ReaderWhisper','ReaderParty','ReaderGuild','ReaderChannels'}
+  local captions={__CHANNEL_PRIVATE__,__CHANNEL_PARTY__,__CHANNEL_GUILD__,__CHANNEL_CUSTOM__}
+  local channelY,channelBottom=nil,0
+  for index,name in ipairs(channels) do
+    local item=w[name];assert(item.visible,'second-row channel shortcut is hidden: '..name)
+    local p=item.placement
+    assert(p.posY>=w.ViewAll.placement.posY+w.ViewAll.placement.sizeY,'channel shortcuts are not below category tabs')
+    assert(not channelY or math.abs(p.posY-channelY)<=1,'channel shortcuts do not share the second row');channelY=p.posY
+    if index>1 then local previous=w[channels[index-1]].placement;assert(previous.posX+previous.sizeX<=p.posX,'channel shortcut order overlaps') end
+    local caption=item.values.button_label or '';local font=tonumber((item.textAttributes or {}).fontsize)
+    assert(caption:find(captions[index],1,true) and not caption:find('[x]',1,true),'channel caption is long or lost its label: '..name)
+    assert(font and font>=15,'narrow channel font is too small: '..name)
+    local units,at=0,1
+    while at<=#caption do if caption:byte(at)>=129 and caption:byte(at)<=254 and at<#caption then units=units+1;at=at+2 else units=units+0.5;at=at+1 end end
+    assert(p.sizeX>=font*units,'narrow channel caption does not fit: '..name)
+    channelBottom=math.max(channelBottom,p.posY+p.sizeY)
+  end
+  local tools={'ReaderUnread','ReaderSearch','ReaderTools'};local toolY,toolBottom=nil,0
+  for index,name in ipairs(tools) do
+    local item=w[name];local p=item.placement;assert(item.visible and p.posY>=channelBottom,'reader tools overlap the channel row: '..name)
+    assert(not toolY or math.abs(p.posY-toolY)<=1,'reader tools do not share their own row');toolY=p.posY
+    if index>1 then local previous=w[tools[index-1]].placement;assert(previous.posX+previous.sizeX<=p.posX,'reader tools are out of order or overlap') end
+    assert(tonumber(item.textAttributes.fontsize)>=15,'reader tool font is too small: '..name);toolBottom=math.max(toolBottom,p.posY+p.sizeY)
+  end
+  for index=1,12 do local line=w['Line'..index];if line.visible then assert(line.placement.posY>=toolBottom,'chat text overlaps the reader tool row') end end
+end
+fresh({row(1),row(2),row(3)});avatarConfigs.LB_Allods_ChatBridgeDisplay.windowWidth=420;load()
+channelBounds();assert(not w.ReaderAll,'duplicate all-channel shortcut returned')
+for _,name in ipairs({'ReaderWhisper','ReaderParty','ReaderGuild','ViewPlayers'}) do click(name);channelBounds() end
+click('ReaderChannels');modalBounds();assert(uiFont('ReaderTitle')>=18 and uiFont('ReaderHint')>=14,'custom-channel title/help is too small');click('ReaderClose')
+click('Settings');assert(w.ReaderOpacity.visible and uiFont('SettingsTitle')>=18 and uiFont('SettingsFooter')>=14,'settings background control/title/help is absent or too small');modalBounds();click('Settings')
+click('ReaderTools');assert(w.ReaderLock.visible and w.ReaderSession.visible and not w.ReaderOpacity.visible and not w.ReaderAll and not w.ReaderParty.visible and not w.ReaderGuild.visible,'more did not keep only reading tools');modalBounds();click('ReaderClose')
+openMessage();assert(not w.ViewAll.visible,'category tabs leaked into message card');modalBounds()
+click('ReaderCopyBoth');modalBounds();assert(w.ComposeInputPanel.visible,'copy input has no visible native field background')
+for _,screenSize in ipairs({{1920,240},{480,240},{600,300}}) do
+  converter.fullVirtualSizeX=screenSize[1];converter.fullVirtualSizeY=screenSize[2]
+  for _,realScale in ipairs({1,2}) do
+    converter.realSizeX=screenSize[1]*realScale;converter.realSizeY=screenSize[2]*realScale
+    load();openMessage();assert(w.ReaderFriend.visible and w.ReaderPeer.visible,'short message fixture lacks full social actions');modalBounds()
+  end
+end
+converter.fullVirtualSizeX=1920;converter.realSizeX=3840;converter.realSizeY=2160
+converter.fullVirtualSizeY=1080
+print('PASS: persistent anchored history, trim fallback, save-failure suspension, live/source dedup unread/private badges, directional private/party/guild/custom/search views, literal native copy field, same-shard explicit social actions, no send/opaque-ID rehydration, background-only fade, lock/unlock, true-session separators and ID-only settings privacy. Offline fixtures only.')
+print('PASS: startup current-session/orphan unread badge reconciliation, pending-body deferral, exact older-row navigation, hidden routine/combat routing and split-source deduplication')
+print('PASS: Clear acknowledges exact source unread across split rows and settings, repairs legacy cleared badges, preserves other-category/live-only unread and prevents translation/reload resurrection')
+print('PASS: official-clock current-session validation, inclusive +/-2000ms bounds, no-message login, unknown/unsafe clocks, VM reload, delayed old live callbacks and same-epoch play rollback; retained all-history stays available.')
+print('PASS: distinct medal kind, same-session clock/name validation, click-only official details/progress, stale/legacy/unknown-kind fallback and zero equipment API calls.')
+print('PASS: direct ordered second-row channels, separate reader tools, compact fitting selected labels, settings-only background controls, readable narrow UI fonts and reader row/tool/modal 24px nonoverlapping bounds at 420px width and a short 240px viewport.')
+'''
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix='cb-reader-') as temporary:
+        directory = Path(temporary)
+        addon = build_package.generate_addon(directory / 'Addon')
+        prefix = test_display.HARNESS.split("CBReturnData={revision='fixture'", 1)[0]
+        text = prefix + HARNESS
+        text = text.replace('__FORM__', test_display.widget_expression(addon / 'MainForm.(WidgetForm).xdb'))
+        text = text.replace('__BRIDGE__', fixture.literal((addon / 'Bridge.lua').as_posix()))
+        text = text.replace('__SESSION__', fixture.lua_bytes('游戏会话'.encode('gbk')))
+        text = text.replace('__SESSION_EMPTY__', fixture.lua_bytes('本次会话尚无消息'.encode('gbk')))
+        text = text.replace('__SESSION_CLOCK__', fixture.lua_bytes('游戏时钟不可用'.encode('gbk')))
+        text = text.replace('__SAVE_FAILED__', fixture.lua_bytes('保存失败'.encode('gbk')))
+        text = text.replace('__LATEST__', fixture.lua_bytes('回到最新'.encode('gbk')))
+        for key, caption in {'PRIVATE': '私聊', 'PARTY': '队伍', 'GUILD': '公会', 'CUSTOM': '自定义', 'PEER': '查看此人消息'}.items():
+            text = text.replace('__CHANNEL_' + key + '__', fixture.lua_bytes(caption.encode('gbk')))
+        text = text.replace('__MEDAL_OPEN__', fixture.lua_bytes('【成就：'.encode('gbk')))
+        text = text.replace('__OBJECT_CLOSE__', fixture.lua_bytes('】'.encode('gbk')))
+        test = directory / 'reader.lua'
+        test.write_text(text, encoding='ascii')
+        subprocess.run([str(fixture.COMPILER), str(test)], check=True)
+        edit = ET.parse(addon / 'ReaderInput.(WidgetEditLine).xdb').getroot()
+        assert edit.findtext('ReactionEnter') == 'reader_input_enter'
+        assert edit.findtext('canPaste') == 'true'
+        assert edit.findtext('maxSymbolsCount') == '8000'
+        assert edit.find('selectionLayer').get('href') == 'ComposeSelection.(WidgetLayerSimpleTexture).xdb'
+        for i in range(1, 13):
+            assert (addon / f'ReaderRow{i}.(WidgetButton).xdb').is_file()
+        print('PASS: generated reader resources, separate native editline reactions, selection/copy resources and per-message actions.')
+
+
+if __name__ == '__main__':
+    main()

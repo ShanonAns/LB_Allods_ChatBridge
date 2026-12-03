@@ -26,19 +26,26 @@ local resizeThemes={
   {'wine','Wine','ThemeWine','0xFFDEADBF'},
   {'graphite','Graphite','ThemeGraphite','0xFFBCCDE3'},
 }
-userMods.GetGlobalConfigSection=function(name)
-  if name=='LB_Allods_ChatBridgeDisplay' then return deep(saved) end
-  return deep(store[name])
-end
+userMods.GetGlobalConfigSection=function(name) return deep(store[name]) end
 userMods.SetGlobalConfigSection=function(name,value)
+  assert(name~='LB_Allods_ChatBridgeDisplay','resize saved display preferences globally')
+  store[name]=deep(value)
+end
+userMods.GetAvatarConfigSection=function(name)
+  if name=='LB_Allods_ChatBridgeDisplay' then return deep(saved) end
+  return deep((avatarSections[avatarKey] or {})[name])
+end
+userMods.SetAvatarConfigSection=function(name,value)
   if saveFails then error('fixture save failure') end
   if name=='LB_Allods_ChatBridgeDisplay' then
     local allowed={fontSize=true,showOriginal=true,showNickname=true,showTimestamp=true,showChannel=true,theme=true,displayVersion=true,
       partX=true,partY=true,remoteRevision=true,inlineVersion=true,clearedIds=true,
-      windowWidth=true,windowHeight=true,view=true,viewVersion=true,showRoutine=true,showCombat=true}
+      windowWidth=true,windowHeight=true,view=true,viewVersion=true,showRoutine=true}
     for key in pairs(value) do assert(allowed[key],'private or unknown resize setting: '..key) end
     saved=deep(value)
-  else store[name]=deep(value) end
+  else
+    avatarSections[avatarKey]=avatarSections[avatarKey] or {};avatarSections[avatarKey][name]=deep(value)
+  end
 end
 local function newForm()
   mainForm=__FORM__
@@ -83,7 +90,7 @@ end
 local function assertOnscreen(message)
   local p=mainForm.placement
   assert(p.sizeX>0 and p.sizeY>0 and p.posX>=0 and p.posY>=0,message..': invalid dimensions/position')
-  assert(p.posX+p.sizeX<=converter.fullVirtualSizeX+1 and p.posY+p.sizeY<=converter.fullVirtualSizeY+1,message..': escaped screen')
+  assert(p.posX+p.sizeX<=converter.fullVirtualSizeX+1 and p.posY+p.sizeY<=converter.fullVirtualSizeY+1,message..': escaped screen: '..p.posX..','..p.posY..' '..p.sizeX..'x'..p.sizeY..' in '..converter.fullVirtualSizeX..'x'..converter.fullVirtualSizeY)
 end
 local function within(name,card)
   local item=mainForm.children[name]
@@ -142,6 +149,41 @@ local function assertReadingBounds()
     if i>1 then separate(views[i-1],name) end
     for index=1,12 do separate(name,'Line'..index) end
   end
+  local channels={'ReaderWhisper','ReaderParty','ReaderGuild','ReaderChannels'}
+  local tools={'ReaderUnread','ReaderSearch','ReaderTools'}
+  if mainForm.children.ViewAll.visible then
+    local previousY,channelBottom=nil,0
+    for index,name in ipairs(channels) do
+      local item=mainForm.children[name];local q=item.placement
+      assert(item.visible,'resized reader hid a direct channel shortcut: '..name);within(name)
+      assert(q.posY>=mainForm.children.ViewAll.placement.posY+mainForm.children.ViewAll.placement.sizeY-1,'channel row overlaps category tabs: '..name)
+      assert(not previousY or math.abs(q.posY-previousY)<=1,'channel shortcuts do not share the second row');previousY=q.posY
+      if index>1 then local previous=mainForm.children[channels[index-1]].placement;assert(previous.posX+previous.sizeX<=q.posX+1,'resized channel order overlaps') end
+      assert(q.sizeX>=24 and q.sizeY>=24,'resized channel target is too small: '..name)
+      assert(tonumber(item.textAttributes.fontsize)>=15,'resized channel font is too small: '..name)
+      for _,view in ipairs(views) do separate(name,view) end
+      for line=1,12 do separate(name,'Line'..line) end
+      channelBottom=math.max(channelBottom,q.posY+q.sizeY)
+    end
+    local toolY,toolBottom=nil,0
+    for index,name in ipairs(tools) do
+      local item=mainForm.children[name];local q=item.placement
+      assert(item.visible and q.posY>=channelBottom-1,'resized reader tool overlaps its channel row: '..name);within(name)
+      assert(not toolY or math.abs(q.posY-toolY)<=1,'resized reader tools do not share a row');toolY=q.posY
+      if index>1 then local previous=mainForm.children[tools[index-1]].placement;assert(previous.posX+previous.sizeX<=q.posX+1,'resized reader tool order overlaps') end
+      assert(q.sizeX>=24 and q.sizeY>=24 and tonumber(item.textAttributes.fontsize)>=15,'resized reader tool is too small: '..name)
+      for _,channel in ipairs(channels) do separate(name,channel) end
+      for line=1,12 do separate(name,'Line'..line) end
+      toolBottom=math.max(toolBottom,q.posY+q.sizeY)
+    end
+    assert(not mainForm.children.ReaderOpacity.visible,'background setting leaked onto resized reader')
+    for line=1,12 do local item=mainForm.children['Line'..line];if item.visible then assert(item.placement.posY>=toolBottom-1,'resized chat starts inside its toolbar') end end
+  else
+    for _,name in ipairs(channels) do assert(not mainForm.children[name].visible,'channel shortcut leaked into an overlay: '..name) end
+    for _,name in ipairs(tools) do assert(not mainForm.children[name].visible,'reader tool leaked into an overlay: '..name) end
+  end
+  assert(tonumber((mainForm.children.Title.format or ''):match("fontsize='([%d.]+)'"))>=16,'resized title fell below readable font size')
+  assert(tonumber((mainForm.children.Status.format or ''):match("fontsize='([%d.]+)'"))>=14,'resized status fell below readable font size')
   local footer=p.sizeY
   for index=1,12 do
     local line=mainForm.children['Line'..index]
@@ -192,6 +234,58 @@ local function fontSize(name)
   local value=mainForm.children[name].format or ''
   return tonumber(value:match("fontsize='([%d.]+)'"))
 end
+local function assertSettingsReadability(message)
+  local w=mainForm.children
+  assert(w.SettingsPanel.visible,message..': settings card is hidden')
+  local labels={'SettingsTitle','SettingsHint','FontLabel','FontValue','DisplayLabel','ThemeLabel','SettingsFooter'}
+  local actions={'FontDown','FontUp','Original','Nickname','Timestamp','Channel','ThemeSelect','ReaderOpacity','Routine','Restore','Refresh'}
+  local visible={}
+  for _,name in ipairs(labels) do
+    local item=w[name]
+    if item.visible then
+      within(name,w.SettingsPanel.placement);visible[#visible+1]=name
+      local font=fontSize(name)
+      assert(font and font>=(name=='SettingsTitle' and 18 or 14),message..': unreadable settings label '..name)
+      local lines=1;for _ in (item.values.value or ''):gmatch('\n') do lines=lines+1 end
+      assert(item.placement.sizeY>=font*lines,message..': settings label is vertically clipped: '..name)
+    end
+  end
+  for _,name in ipairs(actions) do
+    local item=w[name]
+    if item.visible then
+      within(name,w.SettingsPanel.placement);visible[#visible+1]=name
+      local font=item.textAttributes and tonumber(item.textAttributes.fontsize)
+      assert(font and font>=15,message..': unreadable settings action '..name)
+      assert(item.placement.sizeX>=24 and item.placement.sizeY>=24,message..': settings target is smaller than 24: '..name)
+      assert(item.placement.sizeY>=font,message..': settings button text is vertically clipped: '..name)
+    end
+  end
+  local menu=w.ThemeMenuPanel
+  if menu.visible then
+    within('ThemeMenuPanel');local themeRows,themeColumns={},{}
+    for _,theme in ipairs(resizeThemes) do
+      local name=theme[3];local item=w[name];local p=item.placement
+      assert(item.visible,message..': theme option is hidden: '..name)
+      within(name,menu.placement);visible[#visible+1]=name
+      local font=item.textAttributes and tonumber(item.textAttributes.fontsize)
+      assert(font and font>=15,message..': unreadable theme option: '..name)
+      assert(p.sizeX>=24 and p.sizeY>=24 and p.sizeY>=font,message..': theme option is too small: '..name)
+      themeRows[tostring(p.posY)]=true;themeColumns[tostring(p.posX)]=true
+    end
+    if converter.fullVirtualSizeY<=240 then
+      local rowCount,columnCount=0,0
+      for _ in pairs(themeRows) do rowCount=rowCount+1 end
+      for _ in pairs(themeColumns) do columnCount=columnCount+1 end
+      assert(rowCount<=4 and columnCount>=2,message..': short theme picker did not use its available width')
+    end
+    assert(w.ThemeSelect.visible,message..': theme picker has no visible close selector')
+  end
+  for index,name in ipairs(visible) do
+    separate(name,'Status');separate(name,'ServiceAlert')
+    for previous=1,index-1 do separate(name,visible[previous]) end
+  end
+  assertOnscreen(message)
+end
 local function expectedFont(base,width)
   local scale=math.max(0.65,math.min(1.25,width/700))
   return math.floor(base*scale+0.5)
@@ -211,7 +305,11 @@ local function resizeDelta(dx,dy,drop)
 end
 local function resize(width,height,drop)
   local before=deep(mainForm.placement)
-  resizeDelta(width-before.sizeX,height-before.sizeY,drop)
+  -- A short saved reading height may be temporarily expanded to fit the
+  -- toolbar. Pointer deltas apply to the saved reading preference, not to
+  -- that temporary visible expansion, just like overlay-card drags.
+  local baseHeight=saved and saved.windowHeight or before.sizeY
+  resizeDelta(width-before.sizeX,height-baseHeight,drop)
 end
 local function displayed(line)
   return ((line.values.value or ''):gsub('^%[[^%]]+%] ','',1))..(line.format:find("name='original'",1,true) and (line.values.original or '') or '')
@@ -239,11 +337,38 @@ local function collect()
   error('resized pagination did not terminate')
 end
 local function fresh(width,height,realScale)
-  saved=nil;store={};logs={};reloads=0;CBReturnComposeMemory=nil
+  saved=nil;store={};avatarSections={};logs={};reloads=0;CBReturnComposeMemory=nil
   converter={fullVirtualSizeX=width or 1920,fullVirtualSizeY=height or 1080,
     realSizeX=(width or 1920)*(realScale or 1),realSizeY=(height or 1080)*(realScale or 1)}
   CBReturnData={revision='resize_fixture',channelRevision=1,observedChannels={CHAT_TYPE_PARTY,CHAT_TYPE_RAID,CHAT_TYPE_ZONE,CHAT_TYPE_WHISPER,CHAT_TYPE_GUILD,CHAT_TYPE_SAY,CHAT_TYPE_CUSTOM_UNKNOWN,-23456},hiddenChannels={CHAT_TYPE_ZONE},capture=true,auto=false,rowOrder='oldest-first',rows={{id='a',who='',orig='',zh='68656C6C6F'}}}
   reload()
+end
+
+-- Short cards retain physical text and pointer sizes instead of applying a
+-- second scale to an already narrowed window. The theme picker must cover
+-- the settings controls it replaces and retain a visible close action.
+for _,height in ipairs({240,300}) do
+  for _,realScale in ipairs({1,2}) do
+    for _,custom in ipairs({false,true}) do
+      fresh(480,height,realScale)
+      if custom then resize(420,height) end
+      local readingWidth=saved and saved.windowWidth
+      local readingHeight=saved and saved.windowHeight
+      click('Settings');assertSettingsReadability('short settings '..height)
+      assert(mainForm.children.ReaderOpacity.visible,'short settings hid background opacity')
+      for _,name in ipairs({'FontDown','FontUp','Original','Nickname','Timestamp','Channel','ThemeSelect','Routine','Restore','Refresh'}) do
+        assert(mainForm.children[name].visible,'short settings hid action '..name)
+      end
+      click('ThemeSelect');assert(mainForm.children.ThemeMenuPanel.visible,'short theme picker did not open')
+      assertSettingsReadability('short theme picker '..height)
+      for index=1,12 do assert(not mainForm.children['Line'..index].visible,'short theme picker leaked reading text') end
+      click('ThemeSelect');assert(not mainForm.children.ThemeMenuPanel.visible,'short theme picker did not close')
+      assertSettingsReadability('short settings restored '..height)
+      assert(mainForm.children.ReaderOpacity.visible,'closing short theme picker did not restore opacity')
+      click('Settings');assertOnscreen('short settings closed '..height)
+      assert((saved and saved.windowWidth)==readingWidth and (saved and saved.windowHeight)==readingHeight,'short settings changed the reading-size preference')
+    end
+  end
 end
 
 -- A new install retains comfortable spacing until a player resizes it.
@@ -259,20 +384,20 @@ assert(mainForm.placement.sizeX==initial.sizeX and mainForm.placement.posX==init
 for _,realScale in ipairs({1,2}) do
   fresh(1920,1080,realScale)
   local oldX,oldY=mainForm.placement.posX,mainForm.placement.posY
-  resize(490,180,false)
+  resize(490,320,false)
   approx(mainForm.placement.sizeX,490,'scaled pointer width')
-  approx(mainForm.placement.sizeY,180,'scaled pointer height')
+  approx(mainForm.placement.sizeY,320,'scaled pointer height')
   approx(mainForm.placement.posX,oldX,'corner resize moved left edge')
   approx(mainForm.placement.posY,oldY,'corner resize moved top edge')
   assert(fontSize('Line1')==expectedFont(22,490),'reader font did not scale during drag')
-  assert(fontSize('Title')<16,'header font did not scale with reader')
+  assert(fontSize('Title')>=16,'header font became unreadable during resize')
   local action=mainForm.children.Compose
-  assert(action.textAttributes and tonumber(action.textAttributes.fontsize)<16,'header button text did not scale with the frame')
+  assert(action.textAttributes and tonumber(action.textAttributes.fontsize)>=15,'header button text became unreadable during resize')
   assert(saved==nil or saved.windowWidth==nil,'resize persisted transient drag')
   assertReadingBounds()
   events.EVENT_DND_DROP_ATTEMPT{srcId=78}
   assert(mainForm.children.ResizeHandle.dropped,'resize drop not confirmed')
-  approx(saved.windowWidth,490,'saved custom width');approx(saved.windowHeight,180,'saved custom height')
+  approx(saved.windowWidth,490,'saved custom width');approx(saved.windowHeight,320,'saved custom height')
   local dropped=deep(mainForm.placement)
   reload();approx(mainForm.placement.sizeX,dropped.sizeX,'custom width not restored');approx(mainForm.placement.sizeY,dropped.sizeY,'custom height not restored')
   assert(fontSize('Line1')==expectedFont(22,490),'font scale not restored in fresh VM')
@@ -312,8 +437,10 @@ resize(490,180,false)
 events.EVENT_DND_DRAG_CANCELLED()
 assert(mainForm.children.Page.values.value==historyPage and displayed(mainForm.children.Line1)==historyLine,'cancel changed the historical page')
 
--- Custom size is stable as new messages arrive and fonts are changed.
-resize(490,180)
+-- Above the readable toolbar minimum, custom size is stable as new messages
+-- arrive and base chat fonts are changed. Tiny requested sizes are checked
+-- separately by the minimum-bounds and long-text fixtures.
+resize(490,320)
 local custom=deep(mainForm.placement)
 CBReturnData.rows={{id='short',who='',orig='',zh='73686F7274'}};click('Next')
 approx(mainForm.placement.sizeY,custom.sizeY,'message update grew custom frame')
@@ -326,9 +453,12 @@ for _,name in ipairs({'Settings','Compose'}) do
   click(name);assertOnscreen(name..' open');assertResizeAffordance()
   local w=mainForm.children
   if name=='Settings' then
-    for _,item in ipairs({'SettingsTitle','SettingsHint','FontLabel','FontValue','DisplayLabel','ThemeLabel','SettingsFooter','FontDown','FontUp','Original','Nickname','Timestamp','Channel','ThemeSelect','Restore','Refresh'}) do within(item,w.SettingsPanel.placement) end
+    for _,item in ipairs({'SettingsTitle','SettingsHint','FontLabel','FontValue','DisplayLabel','ThemeLabel','SettingsFooter','FontDown','FontUp','Original','Nickname','Timestamp','Channel','ThemeSelect','ReaderOpacity','Restore','Refresh'}) do within(item,w.SettingsPanel.placement) end
+    assert(w.ReaderOpacity.visible,'resized settings lost the background opacity control')
+    assert(fontSize('SettingsTitle')>=18 and fontSize('SettingsHint')>=14 and fontSize('SettingsFooter')>=14,'resized settings text is too small')
     separate('FontDown','FontValue');separate('FontValue','FontUp');separate('Original','Nickname');separate('Timestamp','Channel')
     separate('ThemeSelect','Restore');separate('Restore','Refresh')
+    for _,item in ipairs({'FontDown','FontValue','FontUp','Original','Nickname','Timestamp','Channel','ThemeSelect','Routine','Restore','Refresh','SettingsFooter'}) do separate('ReaderOpacity',item) end
   else
     for _,item in ipairs({'ComposeTitle','ComposeInput','ComposeRu','ComposeEn','ComposeTranslate','ComposeCancel','ComposeFooter','ComposeState'}) do within(item,w.ComposePanel.placement) end
     assert(w.ComposeInput.placement.sizeY>20,'scaled composer input unusable')
@@ -428,7 +558,7 @@ local function serviceBounds(expected)
   for i=1,12 do separate('ServiceAlert','Line'..i) end
   for _,name in ipairs({'SettingsPanel','ComposePanel','Page','ScrollTop','ScrollLatest','ScrollBar'}) do separate('ServiceAlert',name) end
   local card=w.SettingsPanel.placement
-  for _,name in ipairs({'FontLabel','DisplayLabel','ThemeLabel','ThemeSelect','Restore','Refresh'}) do within(name,card) end
+  for _,name in ipairs({'FontLabel','DisplayLabel','ThemeLabel','ThemeSelect','ReaderOpacity','Restore','Refresh'}) do within(name,card) end
   local lines=0;for line in (w.ServiceAlert.values.value..'\n'):gmatch('(.-)\n') do
     lines=lines+1;local at=1
     while at<=#line do local byte=line:byte(at);local size=byte>=129 and byte<=254 and 2 or 1;assert(at+size-1<=#line,'service banner splits CP936 character');at=at+size end
@@ -456,19 +586,19 @@ fresh();CBReturnData.serviceState='error';reload();assert(not mainForm.children.
 -- Temporary card height must never become the player's saved reading height.
 -- Pointer dy always applies to the reader, even when the open card is taller.
 for _,name in ipairs({'Settings','Compose'}) do
-  fresh();resize(560,220)
-  click(name);assert(mainForm.placement.sizeY>220,name..' did not temporarily expand for overlay resize fixture')
+  fresh();resize(560,320)
+  click(name);assert(mainForm.placement.sizeY>320,name..' did not temporarily expand for overlay resize fixture')
   resizeDelta(70,0)
   approx(saved.windowWidth,630,name..' horizontal resize width')
-  approx(saved.windowHeight,220,name..' horizontal resize saved temporary card height')
+  approx(saved.windowHeight,320,name..' horizontal resize saved temporary card height')
   click(name);approx(mainForm.placement.sizeX,630,name..' horizontal resize close width')
-  approx(mainForm.placement.sizeY,220,name..' horizontal resize replaced reading height')
-  click(name);assert(mainForm.placement.sizeY>220,name..' did not expand before vertical resize')
+  approx(mainForm.placement.sizeY,320,name..' horizontal resize replaced reading height')
+  click(name);assert(mainForm.placement.sizeY>320,name..' did not expand before vertical resize')
   resizeDelta(0,40)
   approx(saved.windowWidth,630,name..' vertical resize changed width')
-  approx(saved.windowHeight,260,name..' vertical delta was based on temporary card height')
-  click(name);approx(mainForm.placement.sizeY,260,name..' vertical resize close height')
-  reload();approx(mainForm.placement.sizeY,260,name..' overlay resize reading height did not persist')
+  approx(saved.windowHeight,360,name..' vertical delta was based on temporary card height')
+  click(name);approx(mainForm.placement.sizeY,360,name..' vertical resize close height')
+  reload();approx(mainForm.placement.sizeY,360,name..' overlay resize reading height did not persist')
 end
 
 -- Resize never reloads the addon mid-drag; normal refresh resumes afterwards.
@@ -486,9 +616,11 @@ for _,viewport in ipairs({{600,320,1},{600,320,2},{480,300,1}}) do
   for _,name in ipairs({'Settings','Compose'}) do
     click(name);assertOnscreen('small '..name);assertResizeAffordance()
     local panel=mainForm.children[name=='Settings' and 'SettingsPanel' or 'ComposePanel'].placement
-    local controls=name=='Settings' and {'FontDown','FontValue','FontUp','Original','Nickname','Timestamp','Channel','ThemeSelect','Restore','Refresh'} or {'ComposeInput','ComposeRu','ComposeEn','ComposeTranslate','ComposeState','ComposeFooter'}
+    local controls=name=='Settings' and {'FontDown','FontValue','FontUp','Original','Nickname','Timestamp','Channel','ThemeSelect','ReaderOpacity','Restore','Refresh'} or {'ComposeInput','ComposeRu','ComposeEn','ComposeTranslate','ComposeState','ComposeFooter'}
     for _,item in ipairs(controls) do within(item,panel) end
     if name=='Settings' then
+      assert(mainForm.children.ReaderOpacity.visible,'small settings hid background opacity')
+      for _,item in ipairs({'FontDown','FontValue','FontUp','Original','Nickname','Timestamp','Channel','ThemeSelect','Routine','Restore','Refresh','SettingsFooter'}) do separate('ReaderOpacity',item) end
       click('ThemeSelect');assertOnscreen('small theme dropdown')
       local menu=mainForm.children.ThemeMenuPanel
       assert(menu.visible,'small-screen theme dropdown did not open')
@@ -546,18 +678,18 @@ assert(saved.windowWidth==nil and saved.windowHeight==nil and saved.fontSize==22
 assert(saved.clearedIds[1]=='preserved' and saved.remoteRevision==123,'restore discarded clear markers/remote revision')
 approx(mainForm.placement.sizeX,700,'default width after restore');assert(fontSize('Line1')==22,'default font after restore')
 
--- All four bottom settings actions retain usable equal widths on narrow
--- automatic windows, including selected routine/combat labels and short cards.
+-- The explicit daily option has twice the footer width of each utility
+-- action, retaining readable full captions on narrow and short cards.
 for _,viewport in ipairs({{480,1080,1},{600,1080,1},{480,300,1},{600,320,2}}) do
-  fresh(viewport[1],viewport[2],viewport[3]);click('Settings');click('Routine');click('Combat')
+  fresh(viewport[1],viewport[2],viewport[3]);click('Settings');click('Routine')
   local w=mainForm.children
-  assert(saved.showRoutine and saved.showCombat,'narrow comprehensive toggles did not persist')
-  local actions={'Routine','Combat','Restore','Refresh'}
-  local expectedWidth=w.Routine.placement.sizeX
+  assert(saved.showRoutine and saved.showCombat==nil and not w.Combat,'daily preference or removed combat option mismatch')
+  local actions={'Routine','Restore','Refresh'}
+  local expectedWidth=w.Restore.placement.sizeX
   for index,name in ipairs(actions) do
     local item=w[name];within(name,w.SettingsPanel.placement)
     assert(item.visible,'narrow bottom settings action is hidden: '..name)
-    approx(item.placement.sizeX,expectedWidth,'bottom settings widths differ: '..name,1)
+    approx(item.placement.sizeX,expectedWidth*(name=='Routine' and 2 or 1),'bottom settings widths differ: '..name,1)
     approx(item.placement.posY,w.Routine.placement.posY,'bottom settings rows differ: '..name,1)
     separate(name,'SettingsFooter');separate(name,'ThemeSelect')
     if index>1 then separate(actions[index-1],name) end
@@ -569,9 +701,9 @@ for _,viewport in ipairs({{480,1080,1},{600,1080,1},{480,300,1},{600,320,2}}) do
       else units=units+0.5;at=at+1 end
     end
     assert(item.placement.sizeX>=font*units,'selected narrow settings caption cannot fit: '..name)
-    if name=='Routine' or name=='Combat' then assert(caption:sub(1,4)=='[x] ','narrow toggle selection mark is absent: '..name) end
+    if name=='Routine' then assert(caption=='[x] '..__ROUTINE_CAPTION__,'daily option lost its explicit selected caption') end
   end
-  assertOnscreen('narrow equal-width settings footer');assertResizeAffordance()
+  assertOnscreen('narrow weighted settings footer');assertResizeAffordance()
 end
 
 -- Both navigation buttons and the page label retain their own footer space
@@ -630,6 +762,7 @@ def main():
         values = {
             '__FORM__': fixture.widget_expression(addon / 'MainForm.(WidgetForm).xdb'),
             '__BRIDGE__': fixture.literal((addon / 'Bridge.lua').as_posix()),
+            '__ROUTINE_CAPTION__': fixture.lua_bytes('综合显示日常'.encode('gbk')),
             '__CHINESE__': fixture.lua_bytes(chinese.encode('gbk')),
             '__ORIGINAL__': fixture.lua_bytes(original.encode('gbk')),
             '__CHINESE_HEX__': fixture.literal(chinese.encode('gbk').hex().upper()),

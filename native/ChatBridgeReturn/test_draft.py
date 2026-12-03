@@ -34,7 +34,7 @@ userMods.GetGlobalConfigSection=function(name)
     if failRead then error('denied draft config read') end
     return draftSaved and copy(draftSaved)
   end
-  return name=='LB_Allods_ChatBridgeDisplay' and saved or nil
+  return globalConfigs[name] and copy(globalConfigs[name]) or nil
 end
 userMods.SetGlobalConfigSection=function(name,value)
   if name=='LB_Allods_ChatBridgeDraft' then
@@ -42,7 +42,7 @@ userMods.SetGlobalConfigSection=function(name,value)
     for key in pairs(value) do assert(key=='revision','draft text persisted in config') end
     if failSave then error('denied draft config write') end
     if not ignoreSave then draftSaved=copy(value) end
-  else saved=copy(value) end
+  else assert(name~='LB_Allods_ChatBridgeDisplay','draft fixture display saved globally');globalConfigs[name]=copy(value) end
 end
 mission={
   GetChatInput=function() return {text=nativeModel} end,

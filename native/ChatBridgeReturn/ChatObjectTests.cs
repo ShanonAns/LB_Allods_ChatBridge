@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
@@ -67,6 +67,11 @@ public static class ChatObjectTests {
             Check(Translate(local,never)==text&&local.translatedObjects==local.objects,"object/count or whitespace changed");
         }
         Check(calls==0,"pure object used translation service");
+        string foreignItem="【物品：ΕΛΛΑΔΑ カタナ】",foreignText="hello "+foreignItem;
+        var protectedItem=WithObjects(foreignText,Span(foreignText,foreignItem,Blue));
+        Check(!ChatObjects.CanCompleteLocally(protectedItem,delegate {return false;}),"foreign item name suppressed English prose");
+        int protectedCalls=0;Check(Translate(protectedItem,delegate(string value) {protectedCalls++;Check(value=="hello","foreign item leaked into source gate/provider");return Task.FromResult("你好");})=="你好 "+foreignItem&&protectedCalls==1,"foreign item language changed protected prose translation");
+        Check(ChatObjects.Read(protectedItem.chinese,protectedItem.translatedObjects)[0].Color==Blue,"source gate changed protected item color");
         var ordinary=new Row{original=" hi guys "};
         Check(ChatObjects.CanCompleteLocally(ordinary,delegate(string value) {return value==" hi guys ";}),"ordinary exact whitespace cache key was trimmed");
         Check(!ChatObjects.CanCompleteLocally(ordinary,delegate(string value) {return value=="hi guys";}),"ordinary whitespace-distinct input incorrectly bypassed cooldown as cached");
@@ -87,8 +92,8 @@ public static class ChatObjectTests {
     static void ProtocolAndSlices() {
         string text="hi guys "+Item;Row row=WithObjects(text,Span(text,Item,Green));CaptureEvent capture;
         Check(CaptureProtocol.TryRead(Wire(row),out capture)&&capture.Id=="fixture-1:1"&&capture.Channel==-17&&capture.Row.objects==row.objects&&capture.Row.original==text&&capture.Row.automatic,"CHAT3 payload or signed channel lost");
-        var buffer=new ChatBuffer();buffer.Observe(capture,true);Check(buffer.Count==1&&buffer.ChineseSkipped==0&&buffer.Take().objects==row.objects,"equipment row filtered or metadata dropped");
-        row=WithObjects(Item,Span(Item,Item,Green));Check(CaptureProtocol.TryRead(Wire(row,2),out capture),"object only CHAT3 rejected");buffer.Observe(capture,true);Check(buffer.Take()==null&&buffer.ReadyCount==1,"pure equipment row entered translation or disappeared");Row queued=buffer.ReadyRows()[0];Check(queued.original==Item&&queued.chinese==Item&&queued.objects==row.objects&&queued.translatedObjects==row.objects&&ChatObjects.CanCompleteLocally(queued,delegate {return false;}),"pure equipment original or metadata changed during direct display");buffer.CompleteReady(1);Check(buffer.Displayed==1&&buffer.ReadyCount==0,"pure equipment direct-display acknowledgement failed");
+        var buffer=new ChatBuffer();buffer.Observe(capture,true);Check(buffer.Count==1&&buffer.ReadyCount==1&&buffer.ReadyRows()[0].translationState=="pending"&&buffer.ChineseSkipped==0&&buffer.Take().objects==row.objects,"equipment row filtered or metadata dropped");buffer.CompleteReady(buffer.ReadyCount);
+        row=WithObjects(Item,Span(Item,Item,Green));Check(CaptureProtocol.TryRead(Wire(row,2),out capture),"object only CHAT3 rejected");buffer.Observe(capture,true);Check(buffer.Take()==null&&buffer.ReadyCount==1,"pure equipment row entered translation or disappeared");Row queued=buffer.ReadyRows()[0];Check(queued.original==Item&&queued.chinese==Item&&queued.objects==row.objects&&queued.translatedObjects==row.objects&&ChatObjects.CanCompleteLocally(queued,delegate {return false;}),"pure equipment original or metadata changed during direct display");buffer.CompleteReady(1);Check(buffer.Displayed==2&&buffer.ReadyCount==0,"pure equipment direct-display acknowledgement did not follow the immediately displayed pending original");
         Check(!CaptureProtocol.TryRead(Wire(row,3).Replace(row.objects,"1,1,"+Green),out capture),"bad CHAT3 metadata accepted");
         Check(!CaptureProtocol.TryRead(Wire(row,3)+";",out capture)&&!CaptureProtocol.TryRead(null,out capture),"malformed CHAT3 framing accepted");
         Check(CaptureProtocol.TryRead("CBRETURN|CHAT2|legacy-1|1|77||"+Bridge.Hex("hello"),out capture)&&String.IsNullOrEmpty(capture.Row.objects),"CHAT2 compatibility lost");
@@ -124,6 +129,25 @@ public static class ChatObjectTests {
             Check(rejected&&File.ReadAllText(Path.Combine(Bridge.Addon(root),"Initial.lua"))==preserved,"invalid interaction replaced valid history");
         }finally {if(Directory.Exists(root))Directory.Delete(root,true);}
     }
+    static void ReaderMetadataAndMedals() {
+        string root=Path.Combine(Path.GetTempPath(),"lb-reader-metadata-"+Guid.NewGuid().ToString("N"));
+        try {
+            Directory.CreateDirectory(Bridge.Addon(root));File.WriteAllText(Path.Combine(Bridge.Addon(root),"cbreturn-owned.txt"),Bridge.Folder+" reader metadata fixture");
+            string medal="【成就：测试成就】",text="hello "+medal;var span=new ChatObjectSpan {Start=6,Length=medal.Length,Color=Green,ItemId=123456,ObjectKind=2,CapturedWorldMs=5000,CapturedPlayMs=1000,HasInteractionMetadata=true};Row row=WithObjects(text,span);row.id="metadata-fixture";row.sourceId="session:5";row.session="session";row.direction="out";row.recipient="对方角色";row.shard="Server";row.senderUnique="sender-uid";row.recipientUnique="recipient-uid";row.kind="whisper";row.translationState="pending";row.chinese=row.original;row.translatedObjects=row.objects;
+            var parsed=ChatObjects.Read(text,row.objects);Check(parsed.Count==1&&parsed[0].ObjectKind==2&&parsed[0].ItemId==123456&&row.objects.EndsWith(",2",StringComparison.Ordinal),"medal identity/kind missing");
+            List<ChatObjectSpan> invalidMedal;string sixField=row.objects.Substring(0,row.objects.LastIndexOf(','));Check(!ChatObjects.TryRead(text,sixField,out invalidMedal)&&!ChatObjects.TryRead(text,sixField+",3",out invalidMedal),"live medal accepted as item or unsupported object kind");
+            var wrongKind=new ChatObjectSpan {Start=0,Length=Item.Length,Color=Green,ObjectKind=2,HasInteractionMetadata=true};Check(!ChatObjects.TryRead(Item,ChatObjects.Encode(Item,new[]{wrongKind}),out invalidMedal),"typed medal accepted an item label");
+            Check(ChatObjects.Read(text.Substring(6),ChatObjects.Slice(text,parsed,6,medal.Length))[0].ObjectKind==2,"slicing lost medal kind");
+            row.nativeStyle="system_quests";
+            Translate(row,delegate {return Task.FromResult("你好");});row.translationState="ready";Check(ChatObjects.Read(row.chinese,row.translatedObjects)[0].ObjectKind==2&&ChatObjects.Read(row.chinese,row.translatedObjects)[0].ItemId==123456&&row.nativeStyle=="system_quests","translation lost medal identity or native style");
+            Bridge.Publish(root,new[]{row},true,true,historyLimit:160,notifications:new ReaderOptions {social=true,progress=true,partyLoot=true});var read=Bridge.ReadRows(root);Check(read.Count==1&&read[0].id==row.id&&read[0].recipient==row.recipient&&read[0].shard==row.shard&&read[0].senderUnique==row.senderUnique&&read[0].recipientUnique==row.recipientUnique&&read[0].sourceId==row.sourceId&&read[0].session==row.session&&read[0].direction=="out"&&read[0].kind=="whisper"&&read[0].translationState=="ready"&&ChatObjects.Read(read[0].chinese,read[0].translatedObjects)[0].ObjectKind==2,"reader metadata/medal publication roundtrip failed");
+            Check(read[0].nativeStyle==row.nativeStyle&&ChatObjects.Read(read[0].chinese,read[0].translatedObjects)[0].Color==Green,"native color metadata changed medal quality or was lost in publication");
+            string lua=File.ReadAllText(Path.Combine(Bridge.Addon(root),"Initial.lua"));Check(lua.Contains("historyLimit=160,notifications={social=true,progress=true,partyLoot=true}"),"reader options not published");
+            var history=new List<Row>();for(int i=0;i<350;i++)history.Add(new Row {id="row-"+i,order=i+1,channel=77,original="hi",chinese="你好"});Check(Bridge.RetainHistory(history,160).Count==160&&Bridge.RetainHistory(history,320).Count==320&&Bridge.RetainHistory(history,99999).Count==80,"history choices unbounded or ignored");Bridge.Publish(root,history,true,true,historyLimit:160);Check(Bridge.ReadRows(root).Count==160,"configured history limit lost on reload");
+            row.recipient="bad\nrecipient";bool rejected=false;try {Bridge.Publish(root,new[]{row},true,true);}catch(IOException) {rejected=true;}Check(rejected&&Bridge.ReadRows(root).Count==160,"invalid metadata replaced valid history");
+        } finally {if(Directory.Exists(root))Directory.Delete(root,true);}
+        Console.WriteLine("PASS: recipient/shard/source/translation metadata and medal IDs through translation/slicing/history, bounded history choices and invalid identity atomic rejection");
+    }
     static void Persistence() {
         string root=Path.Combine(Path.GetTempPath(),"lb-objects-"+Guid.NewGuid().ToString("N"));
         try {
@@ -133,6 +157,6 @@ public static class ChatObjectTests {
             Check(ChatObjects.Read(read[0].chinese,read[0].translatedObjects)[0].Color==Green,"persisted quality changed");
         }finally {if(Directory.Exists(root))Directory.Delete(root,true);}
     }
-    public static void Run() {Parsing();InteractionParsing();Translation();ProtocolAndSlices();InteractionProtocol();Persistence();InteractionRoundtrip();Console.WriteLine("PASS: CHAT2/CHAT3 compatibility, CHAT4 exact item/clock identities through capture, queue, slicing, prose-only translation and history; canonical safe integers, display-only fallback, achievements, same-name/color instances, 32-object/4096-metadata/8000-byte framing bounds and safe invalid-publication rejection");}
+    public static void Run() {Parsing();InteractionParsing();Translation();ProtocolAndSlices();InteractionProtocol();Persistence();InteractionRoundtrip();ReaderMetadataAndMedals();Console.WriteLine("PASS: CHAT2/CHAT3 compatibility, CHAT4 exact item/clock identities through capture, queue, slicing, prose-only translation and history; canonical safe integers, display-only fallback, achievements, same-name/color instances, 32-object/4096-metadata/8000-byte framing bounds and safe invalid-publication rejection");}
 }
 }

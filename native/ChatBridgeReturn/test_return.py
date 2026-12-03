@@ -50,9 +50,13 @@ advEvent.RegisterEventHandler=function(_,f,name)
   assert(events[name]==nil,"event registered more than once: "..name)
   events[name]=f
 end
-local configs={}
+local configs,avatarConfigs={},{}
 userMods.GetGlobalConfigSection=function(name) return configs[name] end
-userMods.SetGlobalConfigSection=function(name,value) configs[name]=value end
+userMods.SetGlobalConfigSection=function(name,value)
+  assert(name~='LB_Allods_ChatBridgeDisplay','return fixture display saved globally');configs[name]=value
+end
+userMods.GetAvatarConfigSection=function(name) return avatarConfigs[name] end
+userMods.SetAvatarConfigSection=function(name,value) avatarConfigs[name]=value end
 common.LogInfo=function(_,s) logs[#logs+1]=s end
 common.GetAddonSysName=function() return "UserAddon/LB_Allods_ChatBridge" end
 common.GetAddonInfo=function(name) assert(name=="UserAddon/LB_Allods_ChatBridge");return {managed=true} end
@@ -66,7 +70,7 @@ assert(mainForm.children.Line1.visible)
 local before=#logs
 events.EVENT_CHAT_MESSAGE({msg="private message",sender="Player",chatType=2})
 CBReturnFlushCapture()
-for i=before+1,#logs do assert(not logs[i]:find("CBRETURN|CHAT5|",1,true),"capture enabled by default") end
+for i=before+1,#logs do assert(not logs[i]:find("CBRETURN|CHAT6|",1,true),"capture enabled by default") end
 for i=1,30 do events.EVENT_SECOND_TIMER() end
 assert(reloads==0,"automatic reload enabled by default")
 reactions.button_click({widget=mainForm.children.Refresh})
@@ -82,7 +86,7 @@ CBReturnData.auto=true
 for i=1,322 do events.EVENT_CHAT_MESSAGE({msg="hello",sender="Player",chatType=-2}) end
 CBReturnFlushCapture()
 local chats=0
-for _,s in ipairs(logs) do if s:find("CBRETURN|CHAT5|",1,true) then chats=chats+1 end end
+for _,s in ipairs(logs) do if s:find("CBRETURN|CHAT6|",1,true) then chats=chats+1 end end
 assert(chats==322,"capture stopped after a lifetime cap")
 for i=1,20 do events.EVENT_SECOND_TIMER() end
 assert(reloads==1,"optional reload interval incorrect")
@@ -90,7 +94,7 @@ local countBeforeTick=chats
 events.EVENT_CHAT_MESSAGE({msg="pending timer message",sender="Player",chatType=-2})
 events.EVENT_SECOND_TIMER()
 local countAfterTick=0
-for _,s in ipairs(logs) do if s:find("CBRETURN|CHAT5|",1,true) then countAfterTick=countAfterTick+1 end end
+for _,s in ipairs(logs) do if s:find("CBRETURN|CHAT6|",1,true) then countAfterTick=countAfterTick+1 end end
 assert(countAfterTick==countBeforeTick+1,"shared timer did not flush pending capture")
 print("PASS: 322 repeated messages on a negative channel, no lifetime cap, shared timer flush, optional refresh interval")
 '''
@@ -103,7 +107,7 @@ for i=1,20 do events.EVENT_SECOND_TIMER() end
 assert(reloads==1,"paused automatic mode lost reconnect polling")
 local heartbeat=false
 for _,s in ipairs(logs) do
-  assert(not s:find("CBRETURN|CHAT5|",1,true),"paused polling emitted chat payload")
+  assert(not s:find("CBRETURN|CHAT6|",1,true),"paused polling emitted chat payload")
   if s:find("CBRETURN|HEARTBEAT|",1,true) then heartbeat=true end
 end
 assert(heartbeat,"paused liveness heartbeat missing")

@@ -27,9 +27,20 @@ end
 local function log(s) pcall(function() common.LogInfo("common","CBRETURN|"..s) end) end
 local function child(name) return mainForm:GetChildUnchecked(name,false) end
 local CONFIG_SECTION="LB_Allods_ChatBridgeDisplay"
+-- Current-avatar preferences never downgrade a failed save to global state.
+local preferenceConfig={available=type(userMods.GetAvatarConfigSection)=="function" and type(userMods.SetAvatarConfigSection)=="function"}
+function preferenceConfig.read(section)
+  if not preferenceConfig.available then return false,nil end
+  return pcall(userMods.GetAvatarConfigSection,section)
+end
+function preferenceConfig.write(section,value)
+  if not preferenceConfig.available then return false end
+  local ok,result=pcall(userMods.SetAvatarConfigSection,section,value)
+  return ok and result~=false
+end
 -- Twice the 80-row history window; IDs only, never private message text.
-local MAX_CLEARED_IDS=160
-local settings={fontSize=22,showOriginal=true,showNickname=true,showTimestamp=false,showChannel=true,theme="native",displayVersion=3,inlineVersion=1,clearedIds={},partX=0.02,partY=0.12,remoteRevision=0,highlightRevision=0,highlightEnabled=false,highlightKeywords={},highlightColor="gold",view="all",showRoutine=false,showCombat=false,viewVersion=1}
+local MAX_CLEARED_IDS=math.max(160,math.min(640,(tonumber(data.historyLimit) or 80)*2))
+local settings={fontSize=22,showOriginal=true,showNickname=true,showTimestamp=false,showChannel=true,theme="native",displayVersion=3,inlineVersion=1,clearedIds={},partX=0.02,partY=0.12,remoteRevision=0,highlightRevision=0,highlightEnabled=false,highlightKeywords={},highlightColor="gold",view="all",showRoutine=false,viewVersion=1}
 local readingViews={
   {key="all",button="ViewAll",title="D7DBBACF"},
   {key="players",button="ViewPlayers",title="CDE6BCD2"},
@@ -110,7 +121,6 @@ local function loadSettings(source)
   if type(source.theme)=="string" and themeUi[source.theme] then settings.theme=source.theme end
   if source.viewVersion==1 and readingKeys[source.view] then settings.view=source.view end
   if type(source.showRoutine)=="boolean" then settings.showRoutine=source.showRoutine end
-  if type(source.showCombat)=="boolean" then settings.showCombat=source.showCombat end
   if type(source.clearedIds)=="table" then
     local seen={}
     settings.clearedIds={}
@@ -273,8 +283,11 @@ local function composeTextLines(value,width,fontSize)
   while at<=#value do
     local byte=value:byte(at)
     local length=byte>=129 and byte<=254 and at<#value and 2 or 1
-    if count==columns then lines[#lines+1]=table.concat(current);current={};count=0 end
-    current[#current+1]=value:sub(at,at+length-1);count=count+1;at=at+length
+    -- CP936 glyphs occupy a full cell; ordinary Latin letters and digits do
+    -- not. Keep wide ASCII glyphs conservative while avoiding phantom rows.
+    local units=length==2 and 1 or ((byte==77 or byte==87 or byte==109 or byte==119 or byte==64) and 1 or 0.7)
+    if count>0 and count+units>columns then lines[#lines+1]=table.concat(current);current={};count=0 end
+    current[#current+1]=value:sub(at,at+length-1);count=count+units;at=at+length
   end
   if #current>0 or #lines==0 then lines[#lines+1]=table.concat(current) end
   return table.concat(lines,"\n"),#lines
@@ -356,15 +369,22 @@ local function applyDraft()
   verifyDraft()
 end
 local settingsMigrated=false
-local readOk,saved=pcall(userMods.GetGlobalConfigSection,CONFIG_SECTION)
+local readOk,saved=preferenceConfig.read(CONFIG_SECTION)
+if readOk and saved==nil then
+  -- Migrate appearance once into the current avatar's separate namespace.
+  -- Never carry another avatar's hidden IDs, revisions, or message state.
+  for _,section in ipairs({CONFIG_SECTION,"ChatBridgeReturnDisplay"}) do
+    local oldOk,old=pcall(userMods.GetGlobalConfigSection,section)
+    if oldOk and type(old)=="table" then
+      saved={}
+      for _,name in ipairs({"fontSize","showOriginal","showNickname","showTimestamp","showChannel","theme","displayVersion","inlineVersion","partX","partY","view","showRoutine","viewVersion","windowWidth","windowHeight"}) do saved[name]=old[name] end
+      settingsMigrated=true;break
+    end
+  end
+end
 if readOk and type(saved)=="table" then
-  loadSettings(saved);settingsMigrated=saved.displayVersion~=3 or saved.inlineVersion~=1 or saved.showNickname==nil or saved.showTimestamp==nil or saved.showChannel==nil or saved.theme==nil or saved.viewVersion~=1 or not readingKeys[saved.view] or saved.showRoutine==nil or saved.showCombat==nil
-  -- Retire the old density/width/channel toggles, retaining a resized frame.
+  loadSettings(saved);settingsMigrated=settingsMigrated or saved.displayVersion~=3 or saved.inlineVersion~=1 or saved.showNickname==nil or saved.showTimestamp==nil or saved.showChannel==nil or saved.theme==nil or saved.viewVersion~=1 or not readingKeys[saved.view] or saved.showRoutine==nil or saved.showCombat~=nil
   if saved.density~=nil or saved.wide~=nil or saved.hiddenChannels~=nil or saved.pendingChannels~=nil then settingsMigrated=true end
-else
-  -- The old display preferences only contain appearance; never copy chat data.
-  local oldOk,old=pcall(userMods.GetGlobalConfigSection,"ChatBridgeReturnDisplay")
-  if oldOk and type(old)=="table" then loadSettings(old);settingsMigrated=true end
 end
 -- An EXE preview changes the game font only on an explicit newer choice.
 -- Remember its revision so a local in-game font change survives self-reloads.
@@ -392,11 +412,11 @@ local function saveSettings()
   local clean={
     fontSize=settings.fontSize,showOriginal=settings.showOriginal,showNickname=settings.showNickname,showTimestamp=settings.showTimestamp,showChannel=settings.showChannel,
     theme=settings.theme,displayVersion=settings.displayVersion,partX=settings.partX,partY=settings.partY,
-    view=settings.view,showRoutine=settings.showRoutine,showCombat=settings.showCombat,viewVersion=settings.viewVersion,
+    view=settings.view,showRoutine=settings.showRoutine,viewVersion=settings.viewVersion,
     remoteRevision=settings.remoteRevision,inlineVersion=settings.inlineVersion,
     clearedIds=settings.clearedIds,windowWidth=settings.windowWidth,windowHeight=settings.windowHeight,
   }
-  saveFailed=not pcall(userMods.SetGlobalConfigSection,CONFIG_SECTION,clean)
+  saveFailed=not preferenceConfig.write(CONFIG_SECTION,clean)
   if saveFailed then log("DISPLAY_SAVE_FAILED") end
 end
 if remoteChanged or remoteHighlightChanged or settingsMigrated then saveSettings() end
@@ -426,10 +446,13 @@ local scrollSlider=nil
 local scrollVisible,scrollSyncing=false,false
 local scrollPosition=0
 local hasInteractivePieces=false
+
+local reader
 local function formatTimestamp(value)
   value=tonumber(value)
-  if not safeInteger(value,0) or value==0 or type(os)~="table" or type(os.date)~="function" then return "" end
-  local ok,text=pcall(os.date,"%H:%M",math.floor(value/1000))
+  local osLib=rawget(_G,"os")
+  if not safeInteger(value,0) or value==0 or type(osLib)~="table" or type(osLib.date)~="function" then return "" end
+  local ok,text=pcall(osLib.date,"%H:%M",math.floor(value/1000))
   return ok and type(text)=="string" and text or ""
 end
 local function syncScrollBar(trackHeight,totalRows,position)
@@ -493,10 +516,16 @@ local function place(w,x,y,width,height)
   end
 end
 local function scaledFont(size) return math.max(8,math.floor(size*layoutScale+0.5)) end
+-- Interface labels remain readable when the player narrows the reader. Chat
+-- text keeps its own saved font preset and proportional resizing behavior.
+local function uiFont(size,minimum) return math.max(minimum or 14,scaledFont(size+2)) end
+local function uiTextSize(size,minimum) return uiFont(size,minimum)/layoutScale end
 local function label(name,text,size,color)
   local w=child(name)
   if not w then return false end
-  w:SetFormat(ws("<header color='"..(color or "0xFFE9E3D5").."' alignx='left' fontsize='"..scaledFont(size or 14).."' shadow='1'><r name='value' parsing='no'/></header>"))
+  local minimum=(name=="ReaderTitle" or name=="SettingsTitle" or name=="ComposeTitle") and 18 or name=="Title" and 16 or 14
+  local font=name:match("^Line%d+$") and scaledFont(size or 14) or uiFont(size or 14,minimum)
+  w:SetFormat(ws("<header color='"..(color or "0xFFE9E3D5").."' alignx='left' fontsize='"..font.."' shadow='1'><r name='value' parsing='no'/></header>"))
   pcall(function() w:SetMultiline(true);w:SetWrapText(true);w:SetEllipsis(false) end)
   w:SetVal("value",ws(text));w:Show(true)
   return true
@@ -509,7 +538,7 @@ local function button(name,text,visible)
   local variant=0
   for _,theme in ipairs(themeOrder) do if theme.key==settings.theme then variant=theme.variant end end
   pcall(function() w:SetVariant(variant) end)
-  pcall(function() w:SetTextAttributes(false,ws(""),{[ws("fontsize")]=tostring(scaledFont(15)),[ws("color")]=uiColors().buttonText or "0xFFF4E8D9"}) end)
+  pcall(function() w:SetTextAttributes(false,ws(""),{[ws("fontsize")]=tostring(math.max(15,scaledFont(17))),[ws("color")]=uiColors().buttonText or "0xFFF4E8D9"}) end)
   if text then
     -- SetVariant loads its TextFileRef into button_label. Apply dynamic text
     -- last, so the engine cannot replace selection marks or pending states.
@@ -526,6 +555,26 @@ local medalOpen=bytes("A1BEB3C9BECDA3BA")
 local objectClose=bytes("A1BF")
 -- Links contain captured item identities, never persisted userdata or names.
 local MAX_SAFE_INTEGER=9007199254740991
+local itemIcons={pool={},pending={},images={},marker=bytes("BFDA"),gap=bytes("A1A1")}
+local ITEM_ICON_FRAME_EVENT="SCRIPT_LOCAL_CHATBRIDGE_ITEM_ICON_FRAME"
+local itemDiag={lastGate="",identityFails=0,textureFails=0,registerFails=0,createFails=0,queueFails=0,stageSeen={},frameCalls=0,frameProcessed=0,frameDrawn=0,frameMetricSkip=0,frameHiddenSkip=0,frameIdentitySkip=0,frameBoundsSkip=0,frameErrors=0,frameReportPending=false}
+local function iconDiag(key)
+  if key~=itemDiag.lastGate then itemDiag.lastGate=key;log("ICON_PIPE|"..key) end
+end
+-- Emit each fixed pipeline milestone at most once per script load. Arguments
+-- are internal stage constants only; never include item IDs, names or text.
+local function iconStage(stage)
+  if not itemDiag.stageSeen[stage] then itemDiag.stageSeen[stage]=true;log("ICON_PIPE|"..stage) end
+end
+local function unregisterItemIconFrame()
+  if not itemIcons.registered then return end
+  -- The core advEvent dispatcher owns the native frame callback. Remove only
+  -- this handler; UnRegisterFrameHandler is global and can stop other addons.
+  pcall(function()
+    advEvent.UnRegisterEventHandler(itemIcons,itemIcons.onFrame,ITEM_ICON_FRAME_EVENT,nil,{frame=true})
+  end)
+  itemIcons.registered=false
+end
 local itemBindings={}
 local itemBindingList={}
 local itemBindingSerial=0
@@ -547,13 +596,15 @@ local function unbracket(value)
   if value:sub(1,1)=="[" and value:sub(-1)=="]" then return value:sub(2,-2) end
   return value
 end
-local function nativeItem(link)
+local function nativeItem(link,clocks)
+  if link and link.kind==2 then return reader and reader.medal and reader.medal(link) or false end
   if not link or type(mission)~="table" or type(itemLib)~="table"
     or type(mission.GetWorldTimeMs)~="function" or type(mission.GetPlayTimeMs)~="function"
     or type(itemLib.IsItem)~="function" or type(itemLib.GetValuedObject)~="function"
     or type(VAL_OBJ_TYPE_ITEM)~="number" then return false end
-  local worldOk,world=pcall(mission.GetWorldTimeMs)
-  local playOk,play=pcall(mission.GetPlayTimeMs)
+  local worldOk,playOk,world,play
+  if clocks then worldOk,playOk,world,play=true,true,clocks.world,clocks.play
+  else worldOk,world=pcall(mission.GetWorldTimeMs);playOk,play=pcall(mission.GetPlayTimeMs) end
   -- Permit an item to be opened long after capture, but keep the captured
   -- session pair as an identity guard. Both clocks must move forward and the
   -- world/play-time offset must stay within the small runtime tolerance.
@@ -567,20 +618,205 @@ local function nativeItem(link)
   local readOk,kind,id,name=pcall(function()
     return object:GetType(),object:GetId(),userMods.FromWString(object:GetText())
   end)
-  return readOk and kind==VAL_OBJ_TYPE_ITEM and id==link.id
-    and type(name)=="string" and unbracket(name)==link.name
+  if readOk and kind==VAL_OBJ_TYPE_ITEM and id==link.id
+    and type(name)=="string" and unbracket(name)==link.name then return object end
+  return false
+end
+-- Official TextureId -> SimpleTexture widgets. The fullwidth gap participates
+-- in wrapping; a native text probe measures its prefix after a rendered frame.
+-- Texture/userdata never enters transport, configuration or historical rows.
+function itemIcons.clear()
+  unregisterItemIconFrame()
+  itemIcons.wait=1;itemIcons.next=1
+  itemIcons.pending={};itemIcons.images={};itemIcons.used=0
+  itemIcons.enabled=false;itemIcons.clocks=nil
+  itemDiag.frameCalls=0;itemDiag.frameProcessed=0;itemDiag.frameDrawn=0
+  itemDiag.frameMetricSkip=0;itemDiag.frameHiddenSkip=0;itemDiag.frameIdentitySkip=0
+  itemDiag.frameBoundsSkip=0;itemDiag.frameErrors=0;itemDiag.frameReportPending=false
+  -- Texture rendering only needs the official frame dispatcher; hover/click
+  -- registration is optional and must not suppress visible item icons.
+  local advTable=type(advEvent)=="table"
+  local frameRegister=advTable and type(advEvent.RegisterEventHandler)=="function"
+  local frameUnregister=advTable and type(advEvent.UnRegisterEventHandler)=="function"
+  local canCreate=type(mainForm.CreateChildByDesc)=="function"
+  local metric,template=child("ItemIconMetric"),child("ItemIconTemplate")
+  local clockOk,world,play=pcall(function() return mission.GetWorldTimeMs(),mission.GetPlayTimeMs() end)
+  if frameRegister and canCreate then
+    local metricOk=metric and type(metric.GetTextRect)=="function"
+    if metricOk and template and clockOk and safeInteger(world,0) and safeInteger(play,0) and world>=play then
+      itemIcons.enabled=true;itemIcons.clocks={world=world,play=play}
+    end
+  end
+  iconDiag("GATE|events="..(itemEventsAvailable and "1" or "0")..
+    "|advR="..(frameRegister and "1" or "0")..
+    "|advU="..(frameUnregister and "1" or "0")..
+    "|create="..(canCreate and "1" or "0")..
+    "|metric="..(metric and "1" or "0")..
+    "|template="..(template and "1" or "0")..
+    "|clock="..(clockOk and "1" or "0")..
+    "|enabled="..(itemIcons.enabled and "1" or "0"))
+  for _,slot in ipairs(itemIcons.pool) do
+    slot.icon:Show(false);slot.measure:Show(false)
+    pcall(slot.icon.SetBackgroundTexture,slot.icon,nil)
+  end
+  local base=child("ItemIconMetric");if base then base:Show(false) end
+end
+function itemIcons.onFrame()
+  itemDiag.frameCalls=itemDiag.frameCalls+1
+  if itemIcons.wait>0 then itemIcons.wait=itemIcons.wait-1;return end
+  local base=child("ItemIconMetric")
+  local baseOk,baseRect=pcall(function() return base:GetTextRect() end)
+  -- One icon per frame, including its live identity check. No config, events,
+  -- logging, widget creation or HitFrameHandler in this constrained callback.
+  -- Native runtime duration still needs verification in the real client.
+  for _=1,1 do
+    local record=itemIcons.pending[itemIcons.next]
+    if not record then
+      if base then base:Show(false) end
+      unregisterItemIconFrame()
+      itemIcons.pending={};return
+    end
+    itemIcons.next=itemIcons.next+1
+    itemDiag.frameProcessed=itemDiag.frameProcessed+1
+    local slot=record.slot
+    local placed=false
+    local ok=pcall(function()
+      local rect=slot.measure:GetTextRect()
+      local p=record.widget:GetPlacementPlain()
+      if not baseOk or type(baseRect)~="table" or type(rect)~="table"
+        or type(rect.sizeX)~="number" or type(baseRect.sizeX)~="number"
+        or baseRect.sizeX<4 then itemDiag.frameMetricSkip=itemDiag.frameMetricSkip+1;return end
+      if not record.widget:IsVisibleEx() then itemDiag.frameHiddenSkip=itemDiag.frameHiddenSkip+1;return end
+      if not nativeItem(record.link) then itemDiag.frameIdentitySkip=itemDiag.frameIdentitySkip+1;return end
+      local advance=rect.sizeX-baseRect.sizeX
+      local gap=math.max(1,math.floor(record.size*0.06+0.5))
+      local size=math.floor(math.min(record.size*0.88,baseRect.sizeX-2*gap)+0.5)
+      local x=math.floor(advance+gap+0.5)
+      local y=(record.physicalLine-1)*record.size+math.floor((record.size-size)/2)
+      -- Bad/stale metrics must never paint over another row or the scrollbar.
+      if advance~=advance or size<2 or x<0 or x+size>p.sizeX or y<0 or y+size>p.sizeY then
+        itemDiag.frameBoundsSkip=itemDiag.frameBoundsSkip+1;return
+      end
+      slot.icon:SetPlacementPlain({alignX=WIDGET_ALIGN_LOW,alignY=WIDGET_ALIGN_LOW,
+        posX=p.posX+x,posY=p.posY+y,sizeX=size,sizeY=size})
+      slot.icon:Show(true)
+      placed=true
+    end)
+    if ok then
+      if placed then itemDiag.frameDrawn=itemDiag.frameDrawn+1 end
+    else itemDiag.frameErrors=itemDiag.frameErrors+1 end
+    slot.measure:Show(false)
+  end
+end
+-- Layout considers metadata only; native item/texture lookups happen after
+-- pagination, for visible runs only. A render-local cache shares identities
+-- across messages without keeping userdata or trusting a prior login.
+function itemIcons.candidate(link)
+  local clocks=itemIcons.clocks
+  return itemIcons.enabled and clocks and link and link.kind==1
+    and clocks.world>=link.world and clocks.play>=link.play
+    and math.abs((clocks.world-clocks.play)-(link.world-link.play))<=2000
+end
+function itemIcons.image(link)
+  if not itemIcons.candidate(link) then return nil end
+  iconStage("candidate=1")
+  local key=tostring(link.id)..":"..link.name
+  if itemIcons.images[key]~=nil then return itemIcons.images[key] or nil end
+  local object=nativeItem(link,itemIcons.clocks)
+  if not object then
+    iconStage("identity=0")
+    itemDiag.identityFails=itemDiag.identityFails+1
+    if itemDiag.identityFails<=3 then log("ICON_PIPE|identity=0|n="..itemDiag.identityFails) end
+    itemIcons.images[key]=false;return nil
+  end
+  iconStage("identity=1")
+  local ok,texture=pcall(function() return object:GetImage() end)
+  if not ok or not texture then
+    iconStage("texture=0")
+    itemDiag.textureFails=itemDiag.textureFails+1
+    if itemDiag.textureFails<=3 then log("ICON_PIPE|texture=0|n="..itemDiag.textureFails) end
+    itemIcons.images[key]=false;return nil
+  end
+  iconStage("texture=1")
+  if not itemIcons.registered then
+    local registered=pcall(function()
+      advEvent.RegisterEventHandler(itemIcons,itemIcons.onFrame,ITEM_ICON_FRAME_EVENT,nil,{frame=true})
+    end)
+    if not registered then
+      iconStage("frame_register=0")
+      itemDiag.registerFails=itemDiag.registerFails+1
+      if itemDiag.registerFails<=3 then log("ICON_PIPE|frame_register=0|n="..itemDiag.registerFails) end
+      itemIcons.images[key]=false;return nil
+    end
+    itemIcons.registered=true
+  end
+  iconStage("frame_register=1")
+  itemIcons.images[key]=texture;return texture
+end
+function itemIcons.queue(widget,run,prefix,physicalLine,size)
+  local index=itemIcons.used+1
+  -- Metadata bound: 32 objects x original/translation x 12 visible pieces.
+  if index>768 then return end
+  local slot=itemIcons.pool[index]
+  if not slot then
+    local ok,result=pcall(function()
+      local icon=child("ItemIcon"..index) or mainForm:CreateChildByDesc(child("ItemIconTemplate"):GetWidgetDesc())
+      icon:SetName("ItemIcon"..index)
+      local measure=child("ItemIconMeasure"..index) or mainForm:CreateChildByDesc(child("ItemIconMetric"):GetWidgetDesc())
+      measure:SetName("ItemIconMeasure"..index)
+      return {icon=icon,measure=measure}
+    end)
+    if not ok then
+      iconStage("widget=0")
+      itemDiag.createFails=itemDiag.createFails+1
+      if itemDiag.createFails<=3 then log("ICON_PIPE|create=0|n="..itemDiag.createFails) end
+      return
+    end
+    slot=result;itemIcons.pool[index]=slot
+  end
+  iconStage("widget=1")
+  itemIcons.used=index
+  local ok=pcall(function()
+    slot.icon:Show(false);slot.icon:SetBackgroundTexture(run.icon)
+    local format=ws("<header color='0x00FFFFFF' alignx='left' fontsize='"..size.."' shadow='0'><r name='value' parsing='no'/></header>")
+    local p=widget:GetPlacementPlain()
+    slot.measure:SetPlacementPlain({alignX=WIDGET_ALIGN_LOW,alignY=WIDGET_ALIGN_LOW,posX=0,posY=0,sizeX=p.sizeX+size*2,sizeY=size*2+8})
+    slot.measure:SetFormat(format);slot.measure:SetVal("value",ws(prefix..itemIcons.marker))
+    slot.measure:SetMultiline(false);slot.measure:SetWrapText(false);slot.measure:SetEllipsis(false);slot.measure:SetAlignY(0);slot.measure:Show(true)
+    local base=child("ItemIconMetric")
+    base:SetPlacementPlain({alignX=WIDGET_ALIGN_LOW,alignY=WIDGET_ALIGN_LOW,posX=0,posY=0,sizeX=size*3,sizeY=size*2+8})
+    base:SetFormat(format);base:SetVal("value",ws(itemIcons.marker))
+    base:SetMultiline(false);base:SetWrapText(false);base:SetEllipsis(false);base:SetAlignY(0);base:Show(true)
+  end)
+  if ok then
+    iconStage("queue=1")
+    itemDiag.frameReportPending=true
+    itemIcons.pending[#itemIcons.pending+1]={slot=slot,widget=widget,link=run.link,physicalLine=physicalLine,size=size}
+  else
+    iconStage("queue=0")
+    itemDiag.queueFails=itemDiag.queueFails+1
+    if itemDiag.queueFails<=3 then log("ICON_PIPE|queue=0|n="..itemDiag.queueFails) end
+    slot.icon:Show(false);slot.measure:Show(false)
+  end
+  return ok
+end
+-- Also hide reusable dynamic children if a host reexecutes this script in place.
+for index=1,768 do
+  local icon,measure=child("ItemIcon"..index),child("ItemIconMeasure"..index)
+  if not icon and not measure then break end
+  if icon then icon:Show(false) end;if measure then measure:Show(false) end
 end
 local function hideItemTooltip()
   if tooltipBinding and type(common.CallTooltip)=="function" then pcall(common.CallTooltip,false) end
   tooltipBinding=nil;tooltipUntil=0
 end
 local function clearItemBindings()
-  hideItemTooltip();itemBindings={};itemBindingList={};itemBindingSerial=itemBindingSerial+1
+  hideItemTooltip();itemIcons.clear();itemBindings={};itemBindingList={};itemBindingSerial=itemBindingSerial+1
 end
 local function bindItemRun(widget,run)
   local value=ws(run.text)
   if not itemEventsAvailable or not run.link or type(common.CreateValuedObject)~="function"
-    or type(common.CallTooltip)~="function" or type(TOOLTIP_ITEM)~="number"
+    or (run.link.kind~=2 and (type(common.CallTooltip)~="function" or type(TOOLTIP_ITEM)~="number"))
     or not safeInteger(MOUSE_BUTTON_LEFT,1) or not nativeItem(run.link) then return value end
   itemBindingSerial=itemBindingSerial+1
   local token={cbMarker="LB_Allods_ChatBridge",epoch=itemBindingSerial,slot=#itemBindingList+1}
@@ -622,12 +858,15 @@ end
 local function itemMouseover(event)
   local binding=eventItemBinding(event)
   if not binding then return end
+  if binding.link.kind==2 then return end
   if event.isActive==true and tooltipBinding~=binding then showItemTooltip(binding)
   elseif event.isActive==false and tooltipBinding==binding then hideItemTooltip() end
 end
 local function itemClicked(event)
   local binding=eventItemBinding(event)
-  if binding and (event.mouseButton==MOUSE_BUTTON_LEFT or event.mouseButton==1) then showItemTooltip(binding) end
+  if binding and (event.mouseButton==MOUSE_BUTTON_LEFT or event.mouseButton==1) then
+    if binding.link.kind==2 and reader then reader.openMedal(binding.link) else showItemTooltip(binding) end
+  end
 end
 -- Metadata describes only actual captured objects. Never infer a quality from
 -- typed brackets, an item name, the channel, or the active theme.
@@ -643,7 +882,8 @@ local function translatedSpans(value,metadata)
   end
   local spans,at,count={},1,0
   for record in (metadata..";"):gmatch("([^;]*);") do
-    local first,length,color,itemId,world,play=record:match("^(%d+),(%d+),([A-Fa-f0-9]+),(%d+),(%d+),(%d+)$")
+    local first,length,color,itemId,world,play,kind=record:match("^(%d+),(%d+),([A-Fa-f0-9]+),(%d+),(%d+),(%d+),(2)$")
+    if not first then first,length,color,itemId,world,play=record:match("^(%d+),(%d+),([A-Fa-f0-9]+),(%d+),(%d+),(%d+)$") end
     if not first then first,length,color=record:match("^(%d+),(%d+),([A-Fa-f0-9]+)$") end
     first,length=decimalInteger(first,1),decimalInteger(length,1)
     count=count+1
@@ -653,7 +893,7 @@ local function translatedSpans(value,metadata)
       itemId,world,play=decimalInteger(itemId,0),decimalInteger(world,0),decimalInteger(play,0)
       if not itemId or not world or not play or world<play
         or (itemId==0 and (world~=0 or play~=0)) then return {{value=value}} end
-      if itemId>0 then identity={id=itemId,world=world,play=play} end
+      if itemId>0 then identity={id=itemId,world=world,play=play,kind=kind=="2" and 2 or 1} end
     end
     local last=first+length-1
     color=color:upper()
@@ -663,7 +903,7 @@ local function translatedSpans(value,metadata)
     local opening=object:sub(1,#itemOpen)==itemOpen and itemOpen or object:sub(1,#medalOpen)==medalOpen and medalOpen or nil
     if not opening or object:sub(-#objectClose)~=objectClose then return {{value=value}} end
     local label=object:sub(#opening+1,-#objectClose-1)
-    if label=="" or (identity and opening~=itemOpen) then return {{value=value}} end
+    if label=="" or (identity and opening~=(identity.kind==2 and medalOpen or itemOpen)) then return {{value=value}} end
     if identity then identity.name=unbracket(label) end
     if label:sub(1,1)~="[" or label:sub(-1)~="]" then label="["..label.."]" end
     if first>at then spans[#spans+1]={value=value:sub(at,first-1)} end
@@ -674,11 +914,11 @@ local function translatedSpans(value,metadata)
   if at<=#value then spans[#spans+1]={value=value:sub(at)} end
   return spans
 end
-local function appendRun(piece,text,color,original,link)
+local function appendRun(piece,text,color,original,link,icon)
   local runs=original and piece.originalRuns or piece.runs
   local run=runs[#runs]
-  if run and run.color==color and run.link==link then run.text=run.text..text
-  else runs[#runs+1]={text=text,color=color,link=link} end
+  if run and not icon and not run.icon and run.color==color and run.link==link then run.text=run.text..text
+  else runs[#runs+1]={text=text,color=color,link=link,icon=icon} end
   if color or link then
     if original then piece.hasOriginalColor=true else piece.hasTranslationColor=true end
   end
@@ -776,6 +1016,24 @@ local function entryPieces(translation,original,columns,color,style,prefix,trans
   end
   for _,span in ipairs(spans) do
     local value=span.value:gsub("[\r\n\t]"," ")
+    local hasIcon=itemIcons.candidate(span.link)
+    if hasIcon then
+      local units,index=0,1
+      while index<=#value do local length,width=entryCharacter(value,index);units=units+width;index=index+length end
+      local need=units+2<=columns and units+2 or math.min(columns,6)
+      if used>0 and used+need>columns then newline(span.original) end
+      -- Match native chat: [icon name], not icon [name]. The opening bracket
+      -- stays literal and is counted once in plain/copy text; only the gap and
+      -- name bind the live item. Missing textures can remove just the gap.
+      if value:sub(1,1)=="[" and value:sub(-1)=="]" then
+        local field=span.original and "originalText" or "text"
+        current[field]=current[field].."["
+        appendRun(current,"[",span.color,span.original)
+        value=value:sub(2);used=used+1
+      end
+      appendRun(current,itemIcons.gap,span.color,span.original,span.link,true)
+      used=used+2
+    end
     local i=1
     while i<=#value do
       local length,units,word=entryCharacter(value,i)
@@ -789,7 +1047,10 @@ local function entryPieces(translation,original,columns,color,style,prefix,trans
         end
         -- Ordinary alphabet words move together. Only an unbroken token
         -- wider than the whole line falls back to character wrapping.
-        if wordUnits<=columns and used>0 and used+wordUnits>columns then newline(span.original) end
+        -- Do not move the first word away from its reserved icon. A name
+        -- that cannot fit together with the icon may split at characters.
+        if wordUnits<=columns and used>0 and used+wordUnits>columns
+          and not (hasIcon and i==1) then newline(span.original) end
       end
       while i<finish do
         length,units=entryCharacter(value,i)
@@ -815,6 +1076,11 @@ local cssColors={
   LogColorMagenta="0xFFE155E1",LogColorOrange="0xFFE17D32",LogColorPink="0xFFFB5EAD",
   LogColorRed="0xFFE13232",LogColorSlateBlue="0xFF6A5ACD",LogColorViolet="0xFF7D55AA",
   LogColorWhite="0xFFFFFFFF",LogColorYellow="0xFFFFFF00",
+}
+-- Expanded from the audited native catalog during packaging. Only these
+-- exact filter keys can select a CSS class; message text never becomes markup.
+local nativeChatColors={
+-- __NATIVE_CHAT_COLORS__
 }
 -- The native client stores optional overrides in this section. Access is not
 -- part of the public user-addon contract: read only, whitelist, safe fallback.
@@ -883,8 +1149,18 @@ local internalStyles={
   [-10200]=nativeStyle("combat_message","LogColorCian"),
   [-10201]=nativeStyle("astral_ship_notice","LogColorYellow"),
 }
-local function channelColor(channel)
+local function channelColor(channel,filter)
   -- A theme decorates the panel, never the player's channel identity.
+  local default=type(filter)=="string" and nativeChatColors[filter] or nil
+  local compatible=default and (
+    ((channel>=-10199 and channel<=-10100 or channel==-10002) and filter:match("^system_"))
+    or (channel>=-10299 and channel<=-10200 and (filter:match("^combat_") or filter:match("^astral_")))
+    or (channel>=-10006 and channel<=-10003 and filter:match("^npc_"))
+    or (filter=="players_spouse" and type(_G)=="table" and channel==_G.CHAT_TYPE_WHISPER))
+  if compatible then
+    local entry=nativeStyle(filter,default)
+    return entry.color,entry.style
+  end
   local entry=channelStyles[channel] or internalStyles[channel]
   if entry then return entry.color,entry.style end
   return "0xFFF5F1E7",nil
@@ -924,8 +1200,28 @@ local function chatLine(name,piece,size)
   end
   pcall(function() w:SetMultiline(true);w:SetWrapText(true);w:SetEllipsis(false) end)
   w:SetVal("value",ws(piece.text));w:SetVal("original",ws(piece.originalText))
-  if piece.hasTranslationColor then for index,run in ipairs(piece.runs) do w:SetVal("part"..index,bindItemRun(w,run)) end end
-  if piece.hasOriginalColor then for index,run in ipairs(piece.originalRuns) do w:SetVal("originalPart"..index,bindItemRun(w,run)) end end
+  local fixedLines=pcall(function() w:SetLinespacing(size);w:SetAlignY(0) end)
+  local prefix,physicalLine="",1
+  local function values(runs,tag,active)
+    for index,run in ipairs(runs) do
+      if run.icon then
+        iconStage("metadata=1")
+        if not fixedLines then iconStage("layout=0")
+        elseif not itemIcons.candidate(run.link) then iconStage("candidate=0") end
+        run.icon=fixedLines and itemIcons.image(run.link) or nil
+        if not run.icon or not itemIcons.queue(w,run,prefix,physicalLine,size) then
+          -- Keep the colored name; unavailable textures get no blank hit area.
+          run.text="";run.link=nil
+        end
+      end
+      if active then w:SetVal(tag..index,bindItemRun(w,run)) end
+      local last=0
+      for at in run.text:gmatch("()\n") do physicalLine=physicalLine+1;last=at end
+      prefix=last>0 and run.text:sub(last+1) or (prefix..run.text)
+    end
+  end
+  values(piece.runs,"part",piece.hasTranslationColor)
+  values(piece.originalRuns,"originalPart",piece.hasOriginalColor)
   w:Show(true)
 end
 -- Internal categories are assigned by the capture addon; ordinary/unknown
@@ -941,7 +1237,7 @@ end
 local function include(channel)
   local group=messageGroup(channel)
   if settings.view~="all" then return group==settings.view end
-  if group=="combat" then return settings.showCombat end
+  if group=="combat" then return false end
   if channel==-10101 or channel==-10102 then return settings.showRoutine end
   return true
 end
@@ -969,7 +1265,22 @@ local internalCaptions={
   [-10200]="D5BDB6B7",
   [-10201]="D0C7BDE7D5BDB6B7",
 }
-local function channelCaption(channel)
+-- Native row headings are separate from both colors and reading categories.
+-- Match the exact filter and its confirmed capture channel; legacy/unknown
+-- rows retain safe fallbacks. Routine is a reading group, not a row heading.
+local nativeCaptions={
+  system_progress_destiny={-10101,"C3FCD4CBD3A1BCC7"},
+  system_progress_experience={-10101,"BEADD1E9"},
+  system_money_avatar={-10101,"B8F6C8CB"},
+  system_progress_spells={-10101,"BCBCC4DC"},
+  system_items_avatar={-10102,"B8F6C8CB"},
+  system_quests_notice={-10105,"CDA8D6AA"},
+  system_message={-10100,"CFFBCFA2"},
+}
+local function channelCaption(channel,filter,forMessage)
+  local entry=type(filter)=="string" and nativeCaptions[filter] or nil
+  if entry and channel==entry[1] then return bytes(entry[2]) end
+  if forMessage and channel==-10101 then return bytes("CFFBCFA2") end
   if internalCaptions[channel] then return bytes(internalCaptions[channel]) end
   return channelLabels[channel] or ("#"..tostring(channel))
 end
@@ -1013,6 +1324,7 @@ local function statusAgeMs()
   return statusLastAge
 end
 local statusWidth=676
+local compactStatus=false
 local function statusParts()
   local age=statusAgeMs()
   local fresh=age~=nil and age<=statusLeaseSeconds*1000
@@ -1042,20 +1354,447 @@ local function statusParts()
   end
   local hint=bytes(dragAvailable and "416C74CDCFB6AFB1EACCE2" or "B1EACCE2CDCFB6AFD4DDB2BBBFC9D3C3")
   if resizeAvailable then hint=hint.." | "..bytes("D3D2CFC2BDC7C0ADC9EC") end
-  local first=composeTextLines(mode.." | "..queueText,statusWidth,12)
-  local second=composeTextLines(hint,statusWidth,12)
-  return first.."\n"..second,color
+  local first,firstRows=composeTextLines(mode.." | "..queueText,statusWidth,uiTextSize(12))
+  local second=composeTextLines(hint,statusWidth,uiTextSize(12))
+  return compactStatus and firstRows>1 and first or first.."\n"..second,color
 end
 local lastStatusText,lastStatusColor,lastStatusFont=nil,nil,nil
 local function updateStatus()
   local text,color=statusParts()
-  local font=scaledFont(12)
+  local font=uiFont(12)
   if text~=lastStatusText or color~=lastStatusColor or font~=lastStatusFont then
     label("Status",text,12,color)
     lastStatusText,lastStatusColor,lastStatusFont=text,color,font
   end
 end
+-- IDs-only state survives managed reloads without persisting private message text.
+reader={section="LB_Allods_ChatBridgeReader",seen={},seenOrder={},unread={},anchors={},filter="all",channelSet={},dialog=nil,selected=nil,query="",peer=nil,slots={},opacity=1,locked=false,restore=true,inputReady=false,notice="",currentOnly=false,currentSession=""}
+function reader.source(row,index)
+  local id=bytes(row.sourceId or "")
+  if type(id)=="string" and #id>0 and #id<=100 and id:match("^[%w_:%-]+$") then return id end
+  return rowId(row,index)
+end
+function reader.validId(id) return type(id)=="string" and #id>0 and #id<=100 and id:match("^[%w_:%-]+$")~=nil end
+function reader.save()
+  local unread={}
+  for id,value in pairs(reader.unread) do if #unread<512 and reader.validId(id) then unread[#unread+1]={id=id,channel=value.channel,private=value.private==true} end end
+  reader.storageOk=preferenceConfig.write(reader.section,{version=1,seen=reader.seenOrder,unread=unread,anchors=reader.anchors,filter=reader.filter,channels=reader.channels or "",opacity=reader.opacity,locked=reader.locked,currentOnly=reader.currentOnly})
+end
+function reader.remember(id)
+  if not reader.validId(id) or reader.seen[id] then return false end
+  reader.seen[id]=true;reader.seenOrder[#reader.seenOrder+1]=id
+  while #reader.seenOrder>512 do local old=table.remove(reader.seenOrder,1);reader.seen[old]=nil;reader.unread[old]=nil end
+  return true
+end
+function reader.setChannels(value)
+  local channels,ids={},{}
+  if type(value)~="string" or #value>512 or value:find("[^%d,%s%-]") then return false end
+  for token in value:gmatch("[^,%s]+") do
+    local n=tonumber(token)
+    if not n or n%1~=0 or math.abs(n)>999999999 or #ids>=32 then return false end
+    if not channels[n] then channels[n]=true;ids[#ids+1]=tostring(n) end
+  end
+  reader.channelSet=channels;reader.channels=table.concat(ids,",");return true
+end
+do
+  local ok,value=preferenceConfig.read(reader.section)
+  reader.restored=ok and type(value)=="table" and value.version==1
+  if ok and value==nil and preferenceConfig.available then
+    local legacyOk,legacy=pcall(userMods.GetGlobalConfigSection,reader.section)
+    if legacyOk and type(legacy)=="table" then
+      -- Migrate choices only, never another role's seen IDs/unread/anchors.
+      value={filter=legacy.filter,channels=legacy.channels,opacity=legacy.opacity,locked=legacy.locked}
+    end
+  end
+  if type(value)=="table" then
+    if value.filter=="whisper" or value.filter=="party" or value.filter=="guild" or value.filter=="custom" then reader.filter=value.filter end
+    reader.setChannels(value.channels or "");reader.opacity=number(value.opacity,1,0.2,1);reader.locked=value.locked==true
+    reader.currentOnly=reader.restored and value.currentOnly==true
+    -- Channel shortcuts belong only to player messages, including old saves.
+    if settings.view~="players" then reader.filter="all" end
+  end
+  if reader.restored then
+    for _,id in ipairs(type(value.seen)=="table" and value.seen or {}) do reader.remember(id) end
+    for _,entry in ipairs(type(value.unread)=="table" and value.unread or {}) do if type(entry)=="table" and reader.seen[entry.id] and type(entry.channel)=="number" then reader.unread[entry.id]={channel=entry.channel,private=entry.private==true} end end
+    for key,entry in pairs(type(value.anchors)=="table" and value.anchors or {}) do
+      if type(key)=="string" and #key<64 and type(entry)=="table" and (entry.latest==true or reader.validId(entry.id)) then reader.anchors[key]={latest=entry.latest==true,id=entry.id,part=math.floor(number(entry.part,1,1,1000))} end
+    end
+  end
+  for index,row in ipairs(data.rows or {}) do
+    local id=reader.source(row,index)
+    if reader.remember(id) and reader.restored then reader.unread[id]={channel=tonumber(row.channel) or -1,private=row.kind=="whisper" and row.direction~="out"} end
+  end
+  -- Older builds hid rows without acknowledging their source unread IDs.
+  -- Repair only confirmed cleared rows, never live events awaiting a snapshot.
+  local repaired=false
+  for index,row in ipairs(data.rows or {}) do
+    local id=reader.source(row,index)
+    if cleared[rowId(row,index)] and reader.unread[id] then reader.unread[id]=nil;repaired=true end
+  end
+  if repaired then reader.save() end
+end
+-- A retained snapshot never proves this login. Compare its capture-provided
+-- game-session epoch with the official current world/play clocks each time.
+function reader.sessionEpoch(value)
+  if type(value)~="string" or #value>64 then return nil end
+  local epoch,generation,serial=value:match("^g%-(%d+)%-(%d+)%-(%d+)$")
+  if not decimalInteger(generation,1) or not decimalInteger(serial,1) then return nil end
+  return decimalInteger(epoch,0)
+end
+function reader.updateSession(candidate)
+  local previous,known=reader.currentSession,reader.sessionClockKnown
+  local ok,world,play=pcall(function()
+    if type(mission)~="table" or type(mission.GetWorldTimeMs)~="function" or type(mission.GetPlayTimeMs)~="function" then return nil end
+    return mission.GetWorldTimeMs(),mission.GetPlayTimeMs()
+  end)
+  if not ok or not safeInteger(world,1) or not safeInteger(play,0) or world<play then
+    reader.currentSession="";reader.sessionClockKnown=false
+    return previous~="" or known~=false
+  end
+  local epoch=world-play
+  if reader.sessionPlay and play<reader.sessionPlay then
+    -- Rollback invalidates the accepted ID even inside epoch tolerance. Wait
+    -- for capture's fresh ID instead of recycling a prior snapshot identity.
+    reader.rejectedSession=reader.currentSession~="" and reader.currentSession or reader.lastSession;reader.awaitSession=true;reader.currentSession=""
+  end
+  reader.sessionPlay=play;reader.sessionClockKnown=true
+  local currentEpoch=reader.sessionEpoch(reader.currentSession)
+  if not currentEpoch or math.abs(epoch-currentEpoch)>2000 then reader.currentSession="" end
+  local candidateEpoch=reader.sessionEpoch(candidate)
+  if reader.currentSession=="" and candidateEpoch and math.abs(epoch-candidateEpoch)<=2000 and candidate~=reader.rejectedSession then
+    reader.currentSession=candidate;reader.awaitSession=false
+  end
+  if reader.currentSession=="" and not reader.awaitSession then
+    for _,row in ipairs(data.rows or {}) do
+      local session=bytes(row.session or "");local rowEpoch=reader.sessionEpoch(session)
+      if rowEpoch and math.abs(epoch-rowEpoch)<=2000 and session~=reader.rejectedSession then
+        reader.currentSession=session;if data.rowOrder~="oldest-first" then break end
+      end
+    end
+  end
+  if reader.currentSession~="" then reader.lastSession=reader.currentSession end
+  return previous~=reader.currentSession or known~=true
+end
+function reader.key() return settings.view..":"..reader.filter..(reader.currentOnly and ":current" or "") end
+function reader.matches(row)
+  local channel=tonumber(row.channel) or -1
+  if reader.currentOnly and (reader.currentSession=="" or bytes(row.session or "")~=reader.currentSession) then return false end
+  if reader.filter=="whisper" and row.kind~="whisper" and channel~=_G.CHAT_TYPE_WHISPER then return false end
+  if reader.filter=="party" and channel~=_G.CHAT_TYPE_PARTY and channel~=_G.CHAT_TYPE_RAID then return false end
+  if reader.filter=="guild" and channel~=_G.CHAT_TYPE_GUILD and channel~=_G.CHAT_TYPE_GUILD_OFFICER then return false end
+  if reader.filter=="custom" and not reader.channelSet[channel] then return false end
+  local peer=row.direction=="out" and bytes(row.recipient or "") or bytes(row.who or "")
+  if reader.peer and (peer~=reader.peer.name or bytes(row.shard or "")~=reader.peer.shard) then return false end
+  if reader.query~="" then
+    local corpus=asciiFold(bytes(row.who or "").." "..bytes(row.recipient or "").." "..bytes(row.orig or "").." "..bytes(row.zh or ""))
+    if not corpus:find(asciiFold(reader.query),1,true) then return false end
+  end
+  return true
+end
+-- Pending capture IDs can precede their published body, and retained IDs
+-- can outlive the snapshot/login they came from. Keep them for deduplication
+-- but only advertise messages that the unread action can actually reveal.
+function reader.availableUnread()
+  local result,seen={},{}
+  local rows=data.rows or {};local first,last,step=1,#rows,1
+  if data.rowOrder~="oldest-first" then first,last,step=#rows,1,-1 end
+  for index=first,last,step do
+    local row=rows[index];local id=reader.source(row,index)
+    local value=reader.unread[id]
+    if value and not seen[id] and not cleared[rowId(row,index)]
+      and (not reader.currentOnly or reader.currentSession~="" and bytes(row.session or "")==reader.currentSession)
+      and (bytes(row.orig or "")~="" or bytes(row.zh or "")~="") then
+      result[#result+1]={row=row,index=index,private=value.private==true};seen[id]=true
+    end
+  end
+  return result
+end
+function reader.badge()
+  local available=reader.availableUnread();local count,private=#available,0
+  for _,value in ipairs(available) do if value.private then private=private+1 end end
+  local text=count>0 and (bytes("D0C2CFFBCFA220")..count..(private>0 and (bytes("202F20CBBDC1C420")..private) or "")) or bytes("BBD8B5BDD7EED0C2")
+  button("ReaderUnread",text,not settingsOpen and not reader.dialog);return count,private
+end
+function reader.live(value)
+  if type(value)~="table" or not reader.validId(value.id) then return end
+  local sessionChanged=reader.updateSession(value.gameSession)
+  if reader.remember(value.id) then reader.unread[value.id]={channel=tonumber(value.channel) or -1,private=value.kind=="whisper" and value.direction~="out"};reader.save();reader.badge() end
+  if sessionChanged then itemIcons.clear();if reader.currentOnly then render() end end
+end
+if type(declareGlobal)=="function" then pcall(declareGlobal,"CBReturnCaptureObserver",reader.live) end
+function reader.position(pieces,startIndex,count)
+  local piece=pieces[startIndex]
+  if piece and not piece.readerId then piece=pieces[startIndex+1] end
+  reader.anchors[reader.key()]={latest=scrollOffset==0 and pageStart==nil,id=piece and piece.readerId or nil,part=piece and piece.readerPart or 1}
+  for i=startIndex,math.min(#pieces,startIndex+count-1) do local item=pieces[i];if item and item.readerSource then reader.unread[item.readerSource]=nil end end
+  reader.save()
+end
+function reader.restorePosition(pieces)
+  if not reader.restore then return end
+  reader.restore=false;local anchor=reader.anchors[reader.key()]
+  if anchor and not anchor.latest and reader.validId(anchor.id) then
+    for index,piece in ipairs(pieces) do if piece.readerId==anchor.id and (piece.readerPart or 1)>=(anchor.part or 1) then pageStart=index;scrollOffset=0;return end end
+    if #pieces>0 then pageStart=1;scrollOffset=0 end
+  end
+end
+
+
+function reader.input()
+  local w=child("ReaderInput");if not w then return nil end
+  local ok,value=pcall(function() return userMods.FromWString(w:GetText()) end)
+  if ok and type(value)=="string" and #value<=16000 and not value:find("[%z\1-\8\11\12\14-\31\127]") then return value end
+  return nil
+end
+function reader.open(mode,row,value)
+  reader.dialog=mode;reader.selected=row or reader.selected;reader.inputReady=false;reader.notice=""
+  reader.inputValue=value or (mode=="search" and reader.query or mode=="channels" and reader.channels or "")
+  settingsOpen=false;themeMenuOpen=false;compose.open=false;saveCompose();render()
+end
+function reader.reset(filter)
+  reader.filter=filter or "all";reader.query="";reader.peer=nil;reader.dialog=nil;reader.restore=true
+  settings.view="players";page=nil;pageStart=nil;scrollOffset=0;reader.save();saveSettings();render()
+end
+function reader.peerInfo(row)
+  row=row or {};local name=row.direction=="out" and bytes(row.recipient or "") or bytes(row.who or "")
+  local shard=bytes(row.shard or "")
+  if #name==0 or #name>100 or name:find("[%z\1-\31\127]") then return nil,shard end
+  return name,shard
+end
+function reader.canPeer(row)
+  return row and messageGroup(tonumber(row.channel) or -1)=="players" and reader.peerInfo(row)~=nil
+end
+function reader.canSocial(row)
+  local name,shard=reader.peerInfo(row)
+  if not name or shard=="" or not row or (row.kind~="player" and row.kind~="whisper")
+    or type(avatar)~="table" or type(unit)~="table" or type(avatar.GetId)~="function" or type(unit.GetPlayerShardName)~="function" then return false end
+  local ok,localShard=pcall(function() return userMods.FromWString(unit.GetPlayerShardName(avatar.GetId())) end)
+  return ok and type(localShard)=="string" and localShard~="" and localShard==shard
+end
+function reader.copy(mode)
+  local row=reader.selected or {};local original=bytes(row.orig or "");local translated=bytes(row.zh or "")
+  if translated=="" then translated=original end
+  local value=mode=="original" and original or mode=="translation" and translated or mode=="name" and (reader.peerInfo(row) or "")
+    or original..(original~=translated and (" | "..translated) or "")
+  reader.open("copy",row,value:gsub("[\r\n]+"," | "):sub(1,15000))
+end
+function reader.medal(link)
+  if not link or link.kind~=2 or type(mission)~="table" or type(medalsLib)~="table"
+    or type(mission.GetWorldTimeMs)~="function" or type(mission.GetPlayTimeMs)~="function" or type(medalsLib.GetMedalInfo)~="function" then return false end
+  local ok,world,play=pcall(function() return mission.GetWorldTimeMs(),mission.GetPlayTimeMs() end)
+  if not ok or not safeInteger(world,0) or not safeInteger(play,0) or world<play
+    or world<link.world or play<link.play or math.abs((world-play)-(link.world-link.play))>2000 then return false end
+  local infoOk,info=pcall(medalsLib.GetMedalInfo,link.id)
+  if not infoOk or type(info)~="table" then return false end
+  local nameOk,name=pcall(userMods.FromWString,info.name)
+  if not nameOk or type(name)~="string" or unbracket(name)~=link.name then return false end
+  return true,info
+end
+function reader.openMedal(link)
+  local ok,info=reader.medal(link);if not ok then return end
+  local function text(value) local valid,result=pcall(userMods.FromWString,value);return valid and type(result)=="string" and result or "" end
+  local detail=text(info.name).." | "..text(info.description)
+  if type(info.progress)=="table" then detail=detail.." | "..text(info.progress.title).." "..tostring(tonumber(info.progress.value) or 0) end
+  reader.open("medal",nil,detail:gsub("[\r\n]+"," | "):sub(1,15000))
+end
+function reader.handle(name)
+  local slot=tonumber(name:match("^ReaderRow(%d+)$"))
+  if slot then if reader.slots[slot] then reader.open("message",reader.slots[slot]) end;return true end
+  if name=="ReaderUnread" then
+    reader.updateSession()
+    local target=reader.availableUnread()[1]
+    reader.dialog=nil;reader.query="";reader.peer=nil;reader.filter="all";settings.view="all"
+    reader.restore=false;page=nil;pageStart=nil;scrollOffset=0
+    if target then
+      local channel=tonumber(target.row.channel) or -1
+      -- All hides routine and combat; open their existing dedicated view.
+      if not include(channel) then settings.view=messageGroup(channel) end
+      reader.anchors[reader.key()]={latest=false,id=rowId(target.row,target.index),part=1}
+      reader.restore=true
+    end
+    reader.save();saveSettings();render();return true
+  end
+  if name=="ReaderWhisper" then reader.reset(reader.filter=="whisper" and "all" or "whisper");return true end
+  if name=="ReaderChannels" then reader.open("channels");return true end
+  if name=="ReaderSearch" then reader.open("search");return true end
+  if name=="ReaderTools" then reader.open("tools");return true end
+  if name=="ReaderClose" then reader.dialog=nil;local w=child("ReaderInput");if w then pcall(function() w:SetFocus(false) end) end;render();return true end
+  if name=="ReaderParty" or name=="ReaderGuild" then
+    local filter=name=="ReaderParty" and "party" or "guild"
+    reader.reset(reader.filter==filter and "all" or filter);return true
+  end
+  if name=="ReaderApply" and reader.dialog=="channels" then
+    local value=reader.input();if not value or not reader.setChannels(value) then reader.notice=bytes("C6B5B5C0B8F1CABDCEDED0A7A3ACC7EBCCEED0B4CAFDD7D6A3ACCAB9D3C3B6BABAC5B7D6B8F4");render();return true end
+    reader.reset("custom");return true
+  end
+  if name=="ReaderApply" and reader.dialog=="search" then
+    local value=reader.input();if not value or #value>200 then reader.notice=bytes("B9D8BCFCB4CACCABB3A4A3ACD7EEB6E0323030D7D6BDDA");render();return true end
+    reader.query=value;reader.peer=nil;reader.dialog=nil;reader.restore=false;page=nil;pageStart=nil;scrollOffset=0;render();return true
+  end
+  if name=="ReaderCopyOriginal" then reader.copy("original");return true end
+  if name=="ReaderCopyTranslation" then reader.copy("translation");return true end
+  if name=="ReaderCopyBoth" then reader.copy("both");return true end
+  if name=="ReaderCopyName" then reader.copy("name");return true end
+  if name=="ReaderPeer" then
+    local peer,shard=reader.peerInfo(reader.selected);if peer and reader.canPeer(reader.selected) then reader.peer={name=peer,shard=shard};reader.query="";reader.filter="all";settings.view="players";reader.dialog=nil;reader.restore=false;page=nil;pageStart=nil;scrollOffset=0;reader.save();saveSettings();render() end;return true
+  end
+  if name=="ReaderFriend" or name=="ReaderIgnore" or name=="ReaderInvite" then
+    if not reader.canSocial(reader.selected) then reader.notice=bytes("CEDEB7A8C8B7C8CFCDACB7FEBDC7C9ABA3ACCEB4D6B4D0D0B2D9D7F7");render();return true end
+    local peer=reader.peerInfo(reader.selected);local fn=name=="ReaderInvite" and type(group)=="table" and group.InviteByName or type(social)=="table" and (name=="ReaderFriend" and social.AddFriend or social.AddIgnore)
+    local ok=false;if type(fn)=="function" then ok=pcall(function() if name=="ReaderInvite" then fn(ws(peer)) else fn(ws(peer),ws("")) end end) end
+    reader.notice=ok and bytes("D2D1CCE1BDBBD3CECFB7B4A6C0EDA3ACC7EBB2E9BFB4D3CECFB7CCE1CABE") or bytes("B5B1C7B0D3CECFB7BDD3BFDAB2BBBFC9D3C3");render();return true
+  end
+  if name=="ReaderOpacity" then reader.opacity=reader.opacity-0.2;if reader.opacity<0.19 then reader.opacity=1 end;reader.save();render();return true end
+  if name=="ReaderLock" then reader.locked=not reader.locked;reader.save();render();return true end
+  if name=="ReaderSession" then
+    reader.currentOnly=not reader.currentOnly;reader.dialog=nil;reader.restore=true;page=nil;pageStart=nil;scrollOffset=0;reader.save();render();return true
+  end
+  return name:match("^Reader")~=nil
+end
+function reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
+  local visible=not settingsOpen and not reader.dialog
+  local gap=(compactStatus and 4 or 6)/layoutScale;local rowHeight=math.max(30,30/layoutScale)
+  local channelY=58+serviceReserve+rowHeight+gap
+  local names={"ReaderWhisper","ReaderParty","ReaderGuild","ReaderChannels"}
+  local captions={bytes("CBBDC1C4"),bytes("B6D3CEE9"),bytes("B9ABBBE1"),bytes("D7D4B6A8D2E5")}
+  local keys={"whisper","party","guild","custom"}
+  local cell=(width-24-(#names-1)*gap)/#names
+  for i,name in ipairs(names) do
+    place(child(name),12+(i-1)*(cell+gap),channelY,cell,rowHeight)
+    local selected=settings.view=="players" and reader.filter==keys[i]
+    button(name,(selected and "[" or "")..captions[i]..(selected and "]" or ""),visible)
+  end
+  local tools={"ReaderUnread","ReaderSearch","ReaderTools"};local weights={2.5,1,1}
+  local unit=(width-24-2*gap)/4.5;local x=12
+  for i,name in ipairs(tools) do place(child(name),x,channelY+rowHeight+gap,unit*weights[i],rowHeight);button(name,nil,visible);x=x+unit*weights[i]+gap end
+  if visible then
+    reader.badge();button("ReaderSearch",reader.query~="" and bytes("5B785D20CBD1CBF7") or bytes("CBD1CBF7"),true)
+    button("ReaderTools",reader.storageOk==false and bytes("CEB4B1A3B4E6") or reader.locked and bytes("D2D1CBF8B6A8") or bytes("B8FCB6E0"),true)
+  end
+  for _,theme in ipairs(themeOrder) do local w=child(theme.prefix.."ReaderPanel");if w then pcall(function() w:SetFade(reader.opacity) end) end end
+  for _,name in ipairs({"DragHandle","ResizeHandle"}) do local w=child(name);if w then pcall(function() w:SetTransparentInput(reader.locked) end) end end
+  local modalNames={"ReaderTitle","ReaderHint","ReaderInput","ReaderApply","ReaderClose","ReaderCopyOriginal","ReaderCopyTranslation","ReaderCopyBoth","ReaderCopyName","ReaderPeer","ReaderFriend","ReaderIgnore","ReaderInvite","ReaderLock","ReaderSession"}
+  for _,name in ipairs(modalNames) do local w=child(name);if w then w:Show(false) end end
+  if not reader.dialog then return end
+  local scale=layoutScale
+  local statusPlacement=child("Status"):GetPlacementPlain()
+  local y=math.max(68+serviceReserve,(statusPlacement.posY+statusPlacement.sizeY+10)/scale)
+  themedPanels("SettingsPanel",8,y-8/scale,width-16,height-y-4/scale,true)
+  local titles={message=bytes("CFFBCFA2B2D9D7F7"),copy=bytes("B8B4D6C6CEC4B1BE"),search=bytes("CBD1CBF7B1A3C1F4B5C4C1C4CCEC"),channels=bytes("D7D4B6A8D2E5C6B5B5C0D7E9BACF"),tools=bytes("D4C4B6C1B9A4BEDF"),medal=bytes("B3C9BECDCFEAC7E9")}
+  local titleHeight=(uiFont(17,18)+6)/scale
+  label("ReaderTitle",titles[reader.dialog] or "",17,colors.accent);place(child("ReaderTitle"),28,y,width-56,titleHeight)
+  local hint=reader.notice~="" and reader.notice or reader.storageOk==false and bytes("BDC7C9ABC6ABBAC3B1A3B4E6CAA7B0DCA3ACB1BEB4CEC9E8D6C3BDF6D4DAC4DAB4E6D6D0B1A3C1F4") or reader.dialog=="message" and bytes("B8B4D6C6BBF2B2E9BFB4B4CBC8CBCFFBCFA2A3BBBAC3D3D1A1A2C6C1B1CEA1A2D7E9B6D3BDF6D6A7B3D6BFC9C8B7C8CFB5C4CDACB7FEBDC7C9AB")
+    or reader.dialog=="search" and bytes("CBD1CBF7D4ADCEC4A1A2D2EBCEC4BBF2CDE6BCD2C3FBA3BBBDF6B2E9D1AFB5B1C7B0B1A3C1F4BCC7C2BCA3ACB2BBB7A2CBCDCFFBCFA2")
+    or reader.dialog=="channels" and bytes("CAE4C8EBC6B5B5C0B1E0BAC5A3ACD2D4B6BABAC5B7D6B8F4A1A3C1F4BFD5B1EDCABEB2BBCFD4CABEC8CEBACEC6B5B5C0")
+    or (reader.dialog=="copy" or reader.dialog=="medal") and bytes("B5E3BBF7CEC4B1BEBFF2BAF3B0B4204374726C2B41A1A24374726C2B4320B8B4D6C6A3BBB2BBBBE1B7A2CBCDC1C4CCEC")
+    or bytes("CBF8B6A8BAF3B1EACCE2BACDD3D2CFC2BDC7B2BBBFC9CDCFB6AFA3BBC8D4BFC9B4D3B8FCB6E0D6D0BDE2CBF8A1A3")
+  if reader.dialog=="channels" then
+    local values={};for _,id in ipairs(data.observedChannels or {}) do values[#values+1]=tostring(id)..":"..channelCaption(id) end
+    if #values>0 then hint=hint.." | "..table.concat(values," / ") end
+  end
+  local actions={}
+  local function action(name,text) actions[#actions+1]={name=name,text=text} end
+  local hasInput=reader.dialog=="search" or reader.dialog=="channels" or reader.dialog=="copy" or reader.dialog=="medal"
+  if reader.dialog=="search" or reader.dialog=="channels" then action("ReaderApply",bytes("D3A6D3C3"))
+  elseif reader.dialog=="message" then
+    action("ReaderCopyOriginal",bytes("B8B4D6C6D4ADCEC4"));action("ReaderCopyTranslation",bytes("B8B4D6C6D2EBCEC4"));action("ReaderCopyBoth",bytes("B8B4D6C6C8ABB2BF"))
+    action("ReaderCopyName",bytes("B8B4D6C6C3FBD7D6"))
+    if reader.canPeer(reader.selected) then action("ReaderPeer",bytes("B2E9BFB4B4CBC8CBCFFBCFA2")) end
+    if reader.canSocial(reader.selected) then action("ReaderFriend",bytes("BCD3BAC3D3D1"));action("ReaderIgnore",bytes("C6C1B1CE"));action("ReaderInvite",bytes("D1FBC7EBD7E9B6D3")) end
+  elseif reader.dialog=="tools" then
+    action("ReaderLock",reader.locked and bytes("BDE2CBF8B4B0BFDA") or bytes("CBF8B6A8B4B0BFDA"))
+    action("ReaderSession",reader.currentOnly and bytes("BDF6B1BEB4CEBBE1BBB0") or bytes("C8ABB2BFBBE1BBB0"))
+  end
+  local gap=8/scale;local controlHeight=30/scale
+  local cols=reader.dialog=="message" and height*scale<360 and 4 or 3
+  local rows=math.ceil(#actions/cols)
+  local closeY=height-12/scale-controlHeight
+  local inputHeight=hasInput and 38/scale or 0
+  local reserved=inputHeight+(hasInput and gap or 0)+rows*(controlHeight+gap)+(hasInput and #actions>0 and 0 or controlHeight+gap)
+  local hintTop=y+titleHeight+gap
+  local hintLineHeight=(uiFont(12)+4)/scale
+  local maxHintRows=math.max(1,math.floor((height-12/scale-hintTop-reserved)/hintLineHeight))
+  local wrapped,hintRows=composeTextLines(hint,width-56,uiTextSize(12))
+  if hintRows>maxHintRows then
+    local lines={};for line in (wrapped.."\n"):gmatch("(.-)\n") do if #lines<maxHintRows then lines[#lines+1]=line end end
+    lines[#lines]=lines[#lines].."...";wrapped=table.concat(lines,"\n");hintRows=maxHintRows
+  end
+  label("ReaderHint",wrapped,12,reader.notice~="" and "0xFFFFCF89" or colors.muted);place(child("ReaderHint"),28,hintTop,width-56,hintRows*hintLineHeight)
+  local actionY=hintTop+hintRows*hintLineHeight+gap
+  if hasInput then
+    local input=child("ReaderInput")
+    themedPanels("ComposeInputPanel",28,actionY,width-56,inputHeight,true)
+    if input then
+      place(input,28,actionY,width-56,inputHeight);input:Show(true)
+      pcall(function() input:SetTextAttributes(false,ws(""),{[ws("fontsize")]=tostring(uiFont(16,16)),[ws("color")]="0xFFFFFFFF"}) end)
+      if not reader.inputReady then pcall(function() input:SetText(ws(reader.inputValue or "")) end);reader.inputReady=true end
+    end
+    actionY=actionY+inputHeight+gap
+  end
+  -- Size each row by its actual captions so the six-character peer action
+  -- remains readable even in the four-column short-screen message card.
+  for row=0,rows-1 do
+    local first=row*cols+1;local count=math.min(cols,#actions-row*cols)
+    local minima,total={},0
+    for col=1,count do
+      local text=actions[first+col-1].text;local units,at=0,1
+      while at<=#text do
+        local wide=text:byte(at)>=129 and text:byte(at)<=254 and at<#text
+        units=units+(wide and 1 or 0.7);at=at+(wide and 2 or 1)
+      end
+      minima[col]=units*math.max(15,scaledFont(17))/scale+16/scale;total=total+minima[col]
+    end
+    local extra=(width-56-(count-1)*gap-total)/count;local x=28
+    for col=1,count do
+      local entry=actions[first+col-1];local cell=minima[col]+extra
+      place(child(entry.name),x,actionY+row*(controlHeight+gap),cell,controlHeight);button(entry.name,entry.text,true)
+      x=x+cell+gap
+    end
+  end
+  -- Search/apply and close may share the bottom row; message actions reserve
+  -- their own close row, including in a short 240px offline viewport.
+  place(child("ReaderClose"),width-28-96/scale,closeY,96/scale,controlHeight);button("ReaderClose",bytes("B9D8B1D5"),true)
+end
+
+-- Settings keep physical text and hit-target sizes on short game screens.
+-- A compact four-row card replaces whole-card shrinking only when necessary.
+local function settingsGeometry(width,reserve,availableHeight,menuVisible)
+  local px=1/layoutScale
+  local g={left=28,right=width-28,gap=8,top=56+reserve,compact=false}
+  g.titleY=60+reserve;g.titleH=math.max(26,24*px);g.hintH=math.max(22,18*px)
+  g.rowH=math.max(32,24*px);g.stride=math.max(37,29*px)
+  g.rowY=math.max(91+reserve,g.titleY+g.titleH+5*px)
+  g.labelH=math.max(24,(uiFont(15)+4)*px)
+  g.controlsX=28+math.max(112,68*px)+16
+  g.selectWidth=width-g.controlsX-28
+  g.footer=reader.storageOk==false and bytes("BDC7C9ABC6ABBAC3B1A3B4E6CAA7B0DCA3ACB1BEB4CEC9E8D6C3BDF6D4DAC4DAB4E6D6D0B1A3C1F4") or bytes("D0DEB8C4D7D4B6AFB1A3B4E620A1A420B7D6C0E0BDF6D3B0CFECCFD4CABEA3ACD6D0CEC4D4ADCEC4D6B1BDD3B1A3C1F4")
+  local count
+  g.footer,count=composeTextLines(g.footer,width-56,uiTextSize(11))
+  g.footerH=math.max(22,count*(uiTextSize(11)+4))
+  g.footerY=g.rowY+5*g.stride+g.rowH+5*px
+  g.bottom=math.max(356+reserve,g.footerY+g.footerH+16*px)
+  local normalMenuBottom=g.rowY+3*g.stride+g.rowH+12*px+#themeOrder*(math.max(29,24*px)+2)+10
+  if g.bottom+8*px>availableHeight or menuVisible and normalMenuBottom>availableHeight then
+    g.compact=true;g.gap=4*px;g.titleY=g.top+4*px
+    g.titleH=(uiFont(17,18)+4)*px;g.hintH=(uiFont(12)+3)*px
+    g.rowH=24*px;g.stride=28*px;g.rowY=g.titleY+g.titleH+3*px
+    g.labelH=(uiFont(15)+3)*px
+    g.footer=reader.storageOk==false and bytes("C9E8D6C3B1A3B4E6CAA7B0DCA3ACB1BEB4CED4DDB4E6") or bytes("D0DEB8C4D7D4B6AFB1A3B4E6")
+    g.footerH=(uiFont(11)+3)*px;g.footerY=g.rowY+3*g.stride+g.rowH+4*px
+    g.bottom=g.footerY+g.footerH+5*px
+  end
+  g.menuCols=g.compact and 2 or 1
+  g.menuX=g.compact and g.left-4*px or g.controlsX-4
+  g.menuY=g.compact and g.rowY-2*px or g.rowY+3*g.stride+g.rowH+4*px
+  g.menuW=g.compact and width-56+8*px or g.selectWidth+8
+  g.menuRowH=g.compact and 24*px or math.max(29,24*px);g.menuGap=g.compact and 4*px or 2
+  g.menuH=math.ceil(#themeOrder/g.menuCols)*(g.menuRowH+g.menuGap)-g.menuGap+8*px
+  g.menuBottom=g.menuY+g.menuH
+  g.contentY=g.bottom+18*px
+  return g
+end
+
 render=function()
+  reader.updateSession()
   clearItemBindings()
   local space=screen()
   local customSize=settings.windowWidth~=nil and settings.windowHeight~=nil
@@ -1068,51 +1807,69 @@ render=function()
   local width=actualWidth/layoutScale
   local availableHeight=space.fullVirtualSizeY/layoutScale
   -- One comfortable spacing, independent of preferences saved by older builds.
-  local rowGap=5
+  local rowGap=math.max(5,26/layoutScale-settings.fontSize)
   local rowHeight=settings.fontSize+rowGap
-  local composeStatus,composeStatusLines=composeTextLines(composeMessage(),width-56,12)
-  local composeFooter,composeFooterLines=composeTextLines(bytes("C7EBB0B4D3CECFB7C1C4CCECBFECBDDDBCFCA3A8CDA8B3A320456E746572A3A9B4F2BFAACAE4C8EBC0B8A3BBCCEEC8EBBAF3CAD6B6AFB7A2CBCD"),width-56,12)
-  local composeStatusHeight=math.max(20,composeStatusLines*17)
-  local composeFooterHeight=math.max(20,composeFooterLines*17)
+  local composeStatus,composeStatusLines=composeTextLines(composeMessage(),width-56,uiTextSize(12))
+  local composeFooter,composeFooterLines=composeTextLines(bytes("C7EBB0B4D3CECFB7C1C4CCECBFECBDDDBCFCA3A8CDA8B3A320456E746572A3A9B4F2BFAACAE4C8EBC0B8A3BBCCEEC8EBBAF3CAD6B6AFB7A2CBCD"),width-56,uiTextSize(12))
+  local composeStatusHeight=math.max(20,composeStatusLines*(uiTextSize(12)+5))
+  local composeFooterHeight=math.max(20,composeFooterLines*(uiTextSize(12)+5))
   local composeCardHeight=146+composeStatusHeight+composeFooterHeight
   local composeReserve=compose.open and composeCardHeight+16 or 0
   local serviceText=(data.serviceState=="error" or data.serviceState=="warning") and statusBytes(data.serviceMessageGbk) or nil
   local serviceLines,serviceCount="",0
-  if serviceText then serviceLines,serviceCount=composeTextLines(serviceText,width-32,14) end
-  local serviceHeight=serviceText and math.max(24,serviceCount*19) or 0
+  if serviceText then serviceLines,serviceCount=composeTextLines(serviceText,width-32,uiTextSize(14)) end
+  local serviceHeight=serviceText and math.max(24,serviceCount*(uiTextSize(14)+5)) or 0
   statusWidth=width-24
+  compactStatus=space.fullVirtualSizeY<420
   -- Timing and the complete movement/resize hint use separate rows. Reserve
   -- for the longest bounded values so ticking never relays out the reader.
-  local _,statusRows=composeTextLines(bytes("B5C8B4FDD6FACAD6C1ACBDD3207C20B6D3C1D03AB4A6C0EDD6D020D2D1D3C3333539393939C3EB202F20B4FD35303030CCF520D7EEBEC3333539393939C3EB"),statusWidth,12)
-  local _,hintRows=composeTextLines(bytes("B1EACCE2CDCFB6AFD4DDB2BBBFC9D3C3207C20D3D2CFC2BDC7C0ADC9EC"),statusWidth,12)
-  local statusHeight=(statusRows+hintRows)*16+2
+  local _,statusRows=composeTextLines(bytes("B5C8B4FDD6FACAD6C1ACBDD3207C20B6D3C1D03AB4A6C0EDD6D020D2D1D3C3333539393939C3EB202F20B4FD35303030CCF520D7EEBEC3333539393939C3EB"),statusWidth,uiTextSize(12))
+  local _,hintRows=composeTextLines(bytes("B1EACCE2CDCFB6AFD4DDB2BBBFC9D3C3207C20D3D2CFC2BDC7C0ADC9EC"),statusWidth,uiTextSize(12))
+  local statusHeight=(compactStatus and math.max(2,statusRows) or statusRows+hintRows)*(uiTextSize(12)+4)+2
+  local footerReserve=compactStatus and 34 or 46
   local statusExtra=math.max(0,statusHeight-22)
-  local serviceReserve=statusExtra+(serviceText and serviceHeight+10 or 0)
+  local headerExtra=math.max(0,5+(uiFont(16,16)+6)/layoutScale-34)
+  local serviceReserve=headerExtra+statusExtra+(serviceText and serviceHeight+10 or 0)
   local menuVisible=settingsOpen and themeMenuOpen
-  local menuHeight=#themeOrder*31+8
-  local menuBottom=242+serviceReserve+menuHeight
-  local filterReserve=settingsOpen and 0 or 34
-  local contentY=(settingsOpen and 334 or 60)+serviceReserve+filterReserve
+  local settingsLayout=settingsGeometry(width,serviceReserve,availableHeight,menuVisible)
+  local menuBottom=settingsLayout.menuBottom
+  local barRowHeight=math.max(30,30/layoutScale)
+  local filterReserve=settingsOpen and 0 or 3*barRowHeight+(compactStatus and 14 or 22)/layoutScale-2
+  local contentY=settingsOpen and settingsLayout.contentY or 60+serviceReserve+filterReserve
   local requestedHeight=customSize and number(settings.windowHeight,300,160*layoutScale,space.fullVirtualSizeY)/layoutScale
     or availableHeight
   local minimumHeight=contentY+2*settings.fontSize+48+composeReserve
+  if reader.dialog then minimumHeight=math.max(minimumHeight,410+serviceReserve) end
   if menuVisible then minimumHeight=math.max(minimumHeight,menuBottom+12) end
   local expandedHeight=customSize and math.min(availableHeight,math.max(requestedHeight,minimumHeight)) or availableHeight
-  local settingsOnly=(settingsOpen or compose.open) and expandedHeight<minimumHeight-2
+  local settingsOnly=reader.dialog~=nil or (settingsOpen or compose.open) and expandedHeight<minimumHeight-2
   local pieces={}
-  local columns=math.max(24,math.floor((width-48)/(settings.fontSize*0.61)))
+  local actionWidth=math.max(24,24/layoutScale)
+  local columns=math.max(24,math.floor((width-54-actionWidth)/(settings.fontSize*0.61)))
   local rows=data.rows or {}
   local first,last,step=1,#rows,1
+  local previousSession,sessionNumber=nil,0
   if data.rowOrder~="oldest-first" then first,last,step=#rows,1,-1 end
   for index=first,last,step do
     local row=rows[index]
     local channel=tonumber(row.channel) or -1
-    if include(channel) and not cleared[rowId(row,index)] then
+    if include(channel) and reader.matches(row) and not cleared[rowId(row,index)] then
+      local session=bytes(row.session or "")
+      if session~="" and session~=previousSession then
+        sessionNumber=sessionNumber+1;previousSession=session
+        for _,separator in ipairs(entryPieces(bytes("A1AAD3CECFB7BBE1BBB020")..tostring(sessionNumber)..bytes("A1AA"),"",columns,"0xFF989898","LogColorBlack","",nil,nil)) do pieces[#pieces+1]=separator end
+      end
       local who=bytes(row.who or "")
       local timestamp=settings.showTimestamp and formatTimestamp(row.capturedAtMs) or ""
       local prefix=(timestamp~="" and ("["..timestamp.."] ") or "")
-        ..(settings.showChannel and ("["..channelCaption(channel).."] ") or "")
+        ..(settings.showChannel and ("["..channelCaption(channel,row.nativeStyle,true).."] ") or "")
         ..(settings.showNickname and who~="" and (who..": ") or "")
+      if row.kind=="whisper" then
+        local shard=bytes(row.shard or "");local suffix=shard~="" and ("@"..shard) or ""
+        prefix=(row.direction=="out" and (bytes("5BCED2202D3E20")..bytes(row.recipient or "")..suffix.."] ") or ("["..who..suffix..bytes("202D3E20CED25D20")))
+      end
+      if row.translationState=="pending" then prefix=prefix..bytes("5BB4FDD2EB5D20") elseif row.translationState=="failed" then prefix=prefix..bytes("5BD2EBCEC4CAA7B0DC5D20") elseif row.translationState=="paused" then prefix=prefix..bytes("5BD2D1D4DDCDA35D20") elseif row.translationState=="dropped" then prefix=prefix..bytes("5BD2D1CCF8B9FD5D20") end
+
       local rawOriginal=bytes(row.orig or "")
       local translated=bytes(row.zh or "")
       local translatedObjects=row.translatedObjects
@@ -1121,8 +1878,9 @@ render=function()
       if translated=="" then translated=rawOriginal;translatedObjects=row.objects end
       if translated==rawOriginal and (translatedObjects==nil or translatedObjects=="") then translatedObjects=row.objects end
       local original=settings.showOriginal and rawOriginal~=translated and rawOriginal or ""
-      local rowColor,rowStyle=channelColor(channel)
-      for _,piece in ipairs(entryPieces(translated,original,columns,rowColor,rowStyle,prefix,translatedObjects,row.objects)) do
+      local rowColor,rowStyle=channelColor(channel,row.nativeStyle)
+      for part,piece in ipairs(entryPieces(translated,original,columns,rowColor,rowStyle,prefix,translatedObjects,row.objects)) do
+        piece.readerId=rowId(row,index);piece.readerSource=reader.source(row,index);piece.readerPart=part;piece.readerRow=row
         pieces[#pieces+1]=piece
       end
     end
@@ -1151,7 +1909,7 @@ render=function()
     -- Keep the panel visually compact while selecting the largest safe page.
     -- A page budget prevents long two-line translations from pushing the
     -- navigation below the game area; short messages still use all eight slots.
-    local budget=math.max(rowHeight,(customSize and expandedHeight or availableHeight)-contentY-46-composeReserve)
+    local budget=math.max(rowHeight,(customSize and expandedHeight or availableHeight)-contentY-footerReserve-composeReserve)
     pageRows=maxRows
     while pageRows>1 do
       local pages=math.max(1,math.ceil(#pieces/pageRows))
@@ -1168,6 +1926,7 @@ render=function()
   maxScrollOffset=math.max(0,#pieces-pageRows)
   scrollOffset=math.max(0,math.min(maxScrollOffset,scrollOffset or 0))
   totalPages=math.max(1,math.ceil(#pieces/pageRows))
+  reader.restorePosition(pieces)
   local visibleStart
   if pageStart then
     page=math.max(1,math.min(totalPages,math.floor((pageStart-1)/pageRows)+1))
@@ -1176,20 +1935,23 @@ render=function()
     page=scrollOffset==0 and totalPages or math.max(1,math.min(totalPages,math.floor((maxScrollOffset-scrollOffset)/pageRows)+1))
     visibleStart=math.max(1,maxScrollOffset-scrollOffset+1)
   end
+  if not reader.dialog and not settingsOpen then reader.position(pieces,visibleStart,pageRows) end
   local visibleHeight=segmentHeight(visibleStart,pageRows)
-  local height=customSize and expandedHeight or settingsOnly and math.min((compose.open and 60+composeReserve or (menuVisible and menuBottom+12-serviceReserve or 278))+serviceReserve,availableHeight)
-    or contentY+math.max(rowHeight,visibleHeight)+46+composeReserve
+  local height=reader.dialog and math.min(410+serviceReserve,availableHeight) or customSize and expandedHeight or settingsOnly and math.min((compose.open and 60+composeReserve or (menuVisible and menuBottom+12-serviceReserve or 278))+serviceReserve,availableHeight)
+    or contentY+math.max(rowHeight,visibleHeight)+footerReserve+composeReserve
   -- A short final history page still needs room for two arrows, a draggable
   -- track and the footer. Do not collapse those controls onto one another.
   if maxScrollOffset>0 and not settingsOnly and not menuVisible then
     height=math.min(availableHeight,math.max(height,contentY+110+composeReserve))
   end
+  if settingsOpen and settingsOnly then height=math.min(availableHeight,math.max(height,settingsLayout.bottom+4/layoutScale)) end
   if menuVisible then height=math.min(availableHeight,math.max(height,menuBottom+12)) end
   -- A small physical game area still needs every setting/input control to fit.
   -- Scale the entire card once more rather than hiding its bottom actions.
-  local cardMinimumHeight=compose.open and 60+composeReserve+serviceReserve+filterReserve or contentY-14
+  local cardMinimumHeight=compose.open and 60+composeReserve+serviceReserve+filterReserve or settingsOpen and settingsLayout.bottom+4/layoutScale or contentY-14
   if menuVisible then cardMinimumHeight=math.max(cardMinimumHeight,menuBottom+12) end
-  if (settingsOpen or compose.open) and height<cardMinimumHeight then
+  if reader.dialog then cardMinimumHeight=410+serviceReserve end
+  if (compose.open or reader.dialog) and height<cardMinimumHeight then
     local fit=height/cardMinimumHeight
     layoutScale=layoutScale*fit;width=actualWidth/layoutScale
     height=height/fit
@@ -1215,7 +1977,7 @@ render=function()
   place(child("DragHandle"),8,4,width-328,32)
   local colors=uiColors()
   label("Title","LB_Allods_ChatBridge v"..ADDON_VERSION,16,colors.accent)
-  place(child("Title"),12,5,width-344,28)
+  place(child("Title"),12,5,width-344,math.max(28,22/layoutScale))
   place(child("Compose"),width-310,4,112,30)
   button("Compose",(compose.open and "[-] " or "")..bytes(compose.open and "CAD5C6F0B7A2D1D4" or "D6D0CEC4B7A2D1D4"),true)
   place(child("Clear"),width-190,4,88,30)
@@ -1224,14 +1986,14 @@ render=function()
   button("Settings",(settingsOpen and "[-] " or "")..bytes("C9E8D6C3"),true)
   statusWidth=width-24
   updateStatus()
-  place(child("Status"),12,34,width-24,statusHeight)
+  place(child("Status"),12,34+headerExtra,width-24,statusHeight)
   label("ServiceAlert",serviceLines,14,data.serviceState=="error" and "0xFFFFB4B4" or "0xFFFFD391")
-  place(child("ServiceAlert"),16,57+statusExtra,width-32,math.max(1,serviceHeight))
+  place(child("ServiceAlert"),16,57+statusExtra+headerExtra,width-32,math.max(1,serviceHeight))
   local alert=child("ServiceAlert");if alert then alert:Show(serviceText~=nil) end
   local filterWidth=math.floor((width-24-4*(#readingViews-1))/#readingViews)
   for index,entry in ipairs(readingViews) do
-    place(child(entry.button),12+(index-1)*(filterWidth+4),58+serviceReserve,filterWidth,28)
-    button(entry.button,(settings.view==entry.key and "[x] " or "")..bytes(entry.title),not settingsOpen)
+    place(child(entry.button),12+(index-1)*(filterWidth+4),58+serviceReserve,filterWidth,barRowHeight)
+    button(entry.button,(settings.view==entry.key and "[x] " or "")..bytes(entry.title),not settingsOpen and not reader.dialog)
   end
   themedPanels("ComposePanel",8,composeY,width-16,composeCardHeight,compose.open)
   themedPanels("ComposeInputPanel",28,composeY+42,width-56,36,compose.open)
@@ -1240,7 +2002,7 @@ render=function()
   end
   for _,name in ipairs({"ComposeRu","ComposeEn","ComposeTranslate","ComposeCancel"}) do button(name,nil,compose.open) end
   if compose.open then
-    label("ComposeTitle",bytes("D6D0CEC4B7A2D1D4"),17,colors.accent);place(child("ComposeTitle"),28,composeY+8,width-324,26)
+    label("ComposeTitle",bytes("D6D0CEC4B7A2D1D4"),17,colors.accent);place(child("ComposeTitle"),28,composeY+8,width-324,math.max(26,24/layoutScale))
     place(child("ComposeRu"),width-274,composeY+6,116,30);place(child("ComposeEn"),width-150,composeY+6,122,30)
     button("ComposeRu",(compose.language=="ru" and "[x] " or "")..bytes("B6EDD3EF"),true)
     button("ComposeEn",(compose.language=="en" and "[x] " or "")..bytes("D3A2D3EF"),true)
@@ -1263,58 +2025,92 @@ render=function()
     label("ComposeFooter",composeFooter,12,colors.muted)
     place(child("ComposeFooter"),28,composeY+136+composeStatusHeight,width-56,composeFooterHeight)
   end
-  local settingButtons={"FontDown","FontUp","FontNormal","FontLarge","FontHuge","Original","Nickname","Timestamp","Channel","ThemeSelect","Routine","Combat","Restore","Refresh"}
+  local settingButtons={"FontDown","FontUp","FontNormal","FontLarge","FontHuge","Original","Nickname","Timestamp","Channel","ThemeSelect","Routine","Restore","Refresh","ReaderOpacity"}
   for _,name in ipairs(settingButtons) do button(name,nil,settingsOpen) end
   for _,theme in ipairs(themeOrder) do button(theme.button,nil,false) end
   for _,name in ipairs({"SettingsTitle","SettingsHint","FontLabel","FontValue","DisplayLabel","ThemeLabel","SettingsFooter"}) do local w=child(name);if w then w:Show(settingsOpen) end end
-  themedPanels("SettingsPanel",8,56+serviceReserve,width-16,260,settingsOpen)
-  local controlsX=156
-  local selectWidth=width-controlsX-28
-  themedPanels("ThemeMenuPanel",controlsX-4,238+serviceReserve,selectWidth+8,menuHeight,menuVisible)
+  local g=settingsLayout
+  themedPanels("SettingsPanel",8,g.top,width-16,g.bottom-g.top,settingsOpen)
+  themedPanels("ThemeMenuPanel",g.menuX,g.menuY,g.menuW,g.menuH,menuVisible)
   if settingsOpen then
-    label("SettingsTitle",bytes("D4C4B6C1C9E8D6C3"),17,colors.accent);place(child("SettingsTitle"),28,60+serviceReserve,220,26)
-    label("SettingsHint",bytes("CFD4CABEC3BF20")..tostring(refreshSeconds)..bytes("20C3EBCBA2D0C2"),12,colors.muted);place(child("SettingsHint"),width-230,62+serviceReserve,202,22)
-    local controlWidth=math.floor((width-controlsX-54)/3)
-    label("FontLabel",bytes("D7D6BAC5"),13,colors.muted);place(child("FontLabel"),28,96+serviceReserve,112,24)
-    label("DisplayLabel",bytes("EAC7B3C6CFD4CABE"),13,colors.muted);place(child("DisplayLabel"),28,133+serviceReserve,112,24)
-    label("ThemeLabel",bytes("C5E4C9ABD6F7CCE2"),13,colors.muted);place(child("ThemeLabel"),28,207+serviceReserve,112,24)
+    local px=1/layoutScale
+    local controlsX=g.controlsX
     local function choice(name,text,selected,x,y,w,h)
-      place(child(name),x,y+serviceReserve,w,h or 32)
+      place(child(name),x,y,w,h or g.rowH)
       button(name,(selected and "[x] " or "")..text,true)
     end
-    choice("FontDown","-",false,controlsX,91,62)
-    label("FontValue",tostring(settings.fontSize),15,colors.accent);place(child("FontValue"),controlsX+70,94+serviceReserve,54,24)
-    choice("FontUp","+",false,controlsX+132,91,62)
-    local twoWidth=math.floor((width-controlsX-42)/2)
-    choice("Original",bytes(settings.showOriginal and "D2EBCEC4A3A8D4ADCEC4A3A9" or "D6BBBFB4D2EBCEC4"),settings.showOriginal,controlsX,128,twoWidth)
-    choice("Nickname",bytes(settings.showNickname and "CFD4CABEEAC7B3C6" or "D2FEB2D8EAC7B3C6"),settings.showNickname,controlsX+twoWidth+8,128,twoWidth)
-    choice("Timestamp",bytes(settings.showTimestamp and "CAB1BCE4B4C1BFAA" or "CAB1BCE4B4C1B9D8"),settings.showTimestamp,controlsX,165,twoWidth)
-    choice("Channel",bytes(settings.showChannel and "C6B5B5C0" or "C6B5B5C0B9D8"),settings.showChannel,controlsX+twoWidth+8,165,twoWidth)
+    local function settingLabel(name,text,x,y,w,h,size,color)
+      label(name,text,size or 13,color or colors.muted);place(child(name),x,y,w,h or g.labelH)
+    end
+    settingLabel("SettingsTitle",bytes("D4C4B6C1C9E8D6C3"),28,g.titleY,180*px,g.titleH,17,colors.accent)
+    settingLabel("SettingsHint",bytes("CFD4CABEC3BF20")..tostring(refreshSeconds)..bytes("20C3EBCBA2D0C2"),width-28-180*px,g.titleY+2*px,180*px,g.hintH,12)
+    local fontY=g.rowY
+    local fontX=g.compact and 28+60*px or controlsX
+    local fontStep=g.compact and 40*px or 70
+    local fontButton=g.compact and 36*px or 62
+    settingLabel("FontLabel",bytes("D7D6BAC5"),28,fontY+2*px,fontX-28-8*px,g.labelH)
+    choice("FontDown","-",false,fontX,fontY,fontButton)
+    settingLabel("FontValue",tostring(settings.fontSize),fontX+fontStep,fontY+2*px,g.compact and 34*px or 54,g.labelH,15,colors.accent)
+    choice("FontUp","+",false,fontX+(g.compact and 80*px or 132),fontY,fontButton)
     local selectedTheme=themeOrder[1]
     for _,theme in ipairs(themeOrder) do if theme.key==settings.theme then selectedTheme=theme;break end end
-    choice("ThemeSelect",bytes(selectedTheme.title).."  "..bytes(themeMenuOpen and "A1F8" or "A88B"),false,controlsX,202,selectWidth)
+    local themeCaption=bytes(selectedTheme.title).."  "..bytes(themeMenuOpen and "A1F8" or "A88B")
+    if g.compact then
+      local cell=(width-56-3*g.gap)/4
+      local names={"Original","Nickname","Timestamp","Channel"}
+      local texts={bytes("D4ADCEC4"),bytes("EAC7B3C6"),bytes("CAB1BCE4"),bytes("C6B5B5C0")}
+      local selected={settings.showOriginal,settings.showNickname,settings.showTimestamp,settings.showChannel}
+      for i,name in ipairs(names) do choice(name,texts[i],selected[i],28+(i-1)*(cell+g.gap),g.rowY+g.stride,cell) end
+      local half=(width-56-g.gap)/2
+      choice("ThemeSelect",themeCaption,false,28,g.rowY+2*g.stride,half)
+      choice("ReaderOpacity",bytes("B1B3BEB020")..math.floor(reader.opacity*100+0.5).."%",false,28+half+g.gap,g.rowY+2*g.stride,half)
+      child("DisplayLabel"):Show(false);child("ThemeLabel"):Show(false)
+    else
+      local twoWidth=math.floor((width-controlsX-42)/2)
+      settingLabel("DisplayLabel",bytes("EAC7B3C6CFD4CABE"),28,g.rowY+g.stride+5,controlsX-44,g.labelH)
+      settingLabel("ThemeLabel",bytes("C5E4C9ABD6F7CCE2"),28,g.rowY+3*g.stride+5,controlsX-44,g.labelH)
+      choice("Original",bytes(settings.showOriginal and "D2EBCEC4A3A8D4ADCEC4A3A9" or "D6BBBFB4D2EBCEC4"),settings.showOriginal,controlsX,g.rowY+g.stride,twoWidth)
+      choice("Nickname",bytes(settings.showNickname and "CFD4CABEEAC7B3C6" or "D2FEB2D8EAC7B3C6"),settings.showNickname,controlsX+twoWidth+8,g.rowY+g.stride,twoWidth)
+      choice("Timestamp",bytes(settings.showTimestamp and "CAB1BCE4B4C1BFAA" or "CAB1BCE4B4C1B9D8"),settings.showTimestamp,controlsX,g.rowY+2*g.stride,twoWidth)
+      choice("Channel",bytes(settings.showChannel and "C6B5B5C0" or "C6B5B5C0B9D8"),settings.showChannel,controlsX+twoWidth+8,g.rowY+2*g.stride,twoWidth)
+      choice("ThemeSelect",themeCaption,false,controlsX,g.rowY+3*g.stride,g.selectWidth)
+      choice("ReaderOpacity",bytes("B1B3BEB0B2BBCDB8C3F7B6C820")..math.floor(reader.opacity*100+0.5).."%",false,28,g.rowY+4*g.stride,width-56)
+    end
+    local bottomWidth=(width-56-2*g.gap)/4
+    local bottomY=g.rowY+(g.compact and 3 or 5)*g.stride
+    choice("Routine",bytes("D7DBBACFCFD4CABEC8D5B3A3"),settings.showRoutine,28,bottomY,2*bottomWidth)
+    choice("Restore",bytes("BBD6B8B4C4ACC8CF"),false,28+2*bottomWidth+g.gap,bottomY,bottomWidth)
+    choice("Refresh",bytes("CBA2D0C2D2EBCEC4"),false,28+3*bottomWidth+2*g.gap,bottomY,bottomWidth)
+    settingLabel("SettingsFooter",g.footer,28,g.footerY,width-56,g.footerH,11,reader.storageOk==false and "0xFFFFCF89" or colors.muted)
     if menuVisible then
+      if g.compact then
+        for _,name in ipairs({"FontLabel","FontValue","FontDown","FontUp","Original","Nickname","Timestamp","Channel","ReaderOpacity","Routine","Restore","Refresh","SettingsHint"}) do child(name):Show(false) end
+        place(child("ThemeSelect"),width-28-180*px,g.titleY,180*px,g.rowH)
+      end
+      local cell=(g.menuW-8*px-(g.menuCols-1)*g.menuGap)/g.menuCols
       for i,theme in ipairs(themeOrder) do
-        choice(theme.button,bytes(theme.title),settings.theme==theme.key,controlsX,242+(i-1)*31,selectWidth,29)
+        local col=(i-1)%g.menuCols;local row=math.floor((i-1)/g.menuCols)
+        choice(theme.button,bytes(theme.title),settings.theme==theme.key,g.menuX+4*px+col*(cell+g.menuGap),g.menuY+4*px+row*(g.menuRowH+g.menuGap),cell,g.menuRowH)
       end
     end
-    local bottomWidth=math.floor((width-56-24)/4)
-    choice("Routine",bytes("D7DBBACFC8D5B3A3"),settings.showRoutine,28,236,bottomWidth)
-    choice("Combat",bytes("D7DBBACFD5BDB6B7"),settings.showCombat,28+bottomWidth+8,236,bottomWidth)
-    label("SettingsFooter",bytes("D0DEB8C4D7D4B6AFB1A3B4E620A1A420B7D6C0E0BDF6D3B0CFECCFD4CABEA3ACD6D0CEC4D4ADCEC4D6B1BDD3B1A3C1F4"),11,colors.muted);place(child("SettingsFooter"),28,273+serviceReserve,width-56,18)
-    place(child("Restore"),28+2*(bottomWidth+8),236+serviceReserve,bottomWidth,32);place(child("Refresh"),28+3*(bottomWidth+8),236+serviceReserve,bottomWidth,32)
-    button("Restore",bytes("BBD6B8B4C4ACC8CF"),true);button("Refresh",bytes("CBA2D0C2D2EBCEC4"),true)
   end
   local lineY=contentY
   for i=1,DISPLAY_ROWS do
     local piece=i<=pageRows and pieces[visibleStart+i-1] or nil
     local pieceHeight=piece and (settings.fontSize*(piece.lines or 1)+rowGap) or rowHeight
-    place(child("Line"..i),12,lineY,width-44,pieceHeight-2)
+    place(child("Line"..i),12,lineY,width-54-actionWidth,pieceHeight-2)
+    local actionName="ReaderRow"..i;local showAction=piece and piece.readerRow and (piece.readerPart or 1)==1 and not settingsOnly and not menuVisible
+    reader.slots[i]=showAction and piece.readerRow or nil
+    place(child(actionName),width-36-actionWidth,lineY,actionWidth,math.max(24/layoutScale,math.min(28,pieceHeight-2)));button(actionName,"...",showAction)
     lineY=lineY+pieceHeight
     if piece and not settingsOnly and not menuVisible then chatLine("Line"..i,piece,settings.fontSize)
     else local w=child("Line"..i);if w then w:Show(false) end end
   end
-  if #pieces==0 and not settingsOnly and not menuVisible then label("Line1",bytes(#rows==0 and "B5C8B4FDD0C2CFFBCFA2" or "D4DDCEDEB4CBC0E0CFFBCFA2"),settings.fontSize,"0xFFAAA79F") end
+  if #pieces==0 and not settingsOnly and not menuVisible then
+    local empty=reader.currentOnly and (reader.sessionClockKnown and "B1BEB4CEBBE1BBB0C9D0CEDECFFBCFA2" or "D3CECFB7CAB1D6D3B2BBBFC9D3C3A3ACD4DDB2BBCFD4CABEB1BEB4CEBBE1BBB0")
+      or (#rows==0 and "B5C8B4FDD0C2CFFBCFA2" or "D4DDCEDEB4CBC0E0CFFBCFA2")
+    label("Line1",bytes(empty),settings.fontSize,"0xFFAAA79F")
+  end
   local hasScroll=maxScrollOffset>0 and not settingsOnly and not menuVisible
   local gripSize=math.max(24,24/layoutScale)
   local footerRight=width-12
@@ -1340,6 +2136,7 @@ render=function()
   label("ResizeGrip","//",18,colors.accent)
   place(child("ResizeGrip"),width-gripSize+1,height-gripSize-3,gripSize-6,gripSize-2)
   local gripText=child("ResizeGrip");if gripText then gripText:Show(resizeAvailable) end
+  reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
   mainForm:Show(true)
   log("RENDER|"..tostring(data.revision).."|"..tostring(#(data.rows or {})))
 end
@@ -1401,7 +2198,9 @@ local function click(p)
   if not p or not p.widget then return end
   local name=p.widget:GetName()
   refreshElapsed=0
+  if reader.handle(name) then return end
   if name=="Compose" then
+    reader.dialog=nil
     if compose.open then composeChanged() end
     compose.open=not compose.open;settingsOpen=false;themeMenuOpen=false;saveCompose();render();return
   end
@@ -1412,10 +2211,11 @@ local function click(p)
     return
   end
   if readingButtons[name] then
-    settings.view=readingButtons[name];page=nil;pageStart=nil;scrollOffset=0;refreshElapsed=0
-    saveSettings();render();return
+    settings.view=readingButtons[name];reader.dialog=nil;reader.filter="all";reader.peer=nil;reader.query="";reader.restore=true
+    page=nil;pageStart=nil;scrollOffset=0;refreshElapsed=0
+    reader.save();saveSettings();render();return
   end
-  if name=="Settings" then settingsOpen=not settingsOpen;themeMenuOpen=false;compose.open=false;saveCompose();render();return end
+  if name=="Settings" then reader.dialog=nil;settingsOpen=not settingsOpen;themeMenuOpen=false;compose.open=false;saveCompose();render();return end
   if name=="ThemeSelect" then
     if settingsOpen then themeMenuOpen=not themeMenuOpen;render() end
     return
@@ -1428,14 +2228,16 @@ local function click(p)
   if name=="Refresh" then refresh();return end
   if name=="Clear" then
     for index,row in ipairs(data.rows or {}) do
-      if include(tonumber(row.channel) or -1) then
+      if include(tonumber(row.channel) or -1) and reader.matches(row) then
         local id=rowId(row,index)
         if not cleared[id] then settings.clearedIds[#settings.clearedIds+1]=id;cleared[id]=true end
+        -- Unread is counted by capture source, not by the split display row ID.
+        reader.unread[reader.source(row,index)]=nil
       end
     end
     while #settings.clearedIds>MAX_CLEARED_IDS do cleared[table.remove(settings.clearedIds,1)]=nil end
     actionFeedback="Clear";actionFeedbackUntil=ticks+2
-    page=nil;saveSettings();render();return
+    page=nil;saveSettings();reader.save();render();return
   end
   if name=="ScrollTop" then scrollToOffset(maxScrollOffset);return end
   if name=="ScrollLatest" then scrollToOffset(0);return end
@@ -1464,16 +2266,15 @@ local function click(p)
   elseif name=="Timestamp" then settings.showTimestamp=not settings.showTimestamp
   elseif name=="Channel" then settings.showChannel=not settings.showChannel
   elseif name=="Routine" then settings.showRoutine=not settings.showRoutine;pageStart=nil;scrollOffset=0
-  elseif name=="Combat" then settings.showCombat=not settings.showCombat;pageStart=nil;scrollOffset=0
   elseif name=="Restore" then
-    settings.fontSize=22;settings.showOriginal=true;settings.showNickname=true;settings.showTimestamp=false;settings.showChannel=true;settings.theme="native";settings.view="all";settings.showRoutine=false;settings.showCombat=false
+    settings.fontSize=22;settings.showOriginal=true;settings.showNickname=true;settings.showTimestamp=false;settings.showChannel=true;settings.theme="native";settings.view="all";settings.showRoutine=false;reader.filter="all";reader.peer=nil;reader.query="";reader.save()
     settings.windowWidth=nil;settings.windowHeight=nil;settings.partX=0.02;settings.partY=0.12
   else return end
   if name=="Restore" then actionFeedback="Restore";actionFeedbackUntil=ticks+2 end
   page=nil;saveSettings();render()
 end
 local function dragPick(p)
-  if not p or drag then return end
+  if not p or drag or reader.locked then return end
   local resizing=resizeId~=nil and p.srcId==resizeId
   if not resizing and (not dragId or p.srcId~=dragId) then return end
   -- Resizing is an explicit corner target; moving the title still needs Alt.
@@ -1544,11 +2345,25 @@ local function heartbeat()
   log("HEARTBEAT|"..tostring(data.revision).."|"..(data.capture==true and "1" or "0")
     .."|"..(now and string.format("%.0f",now) or "0"))
 end
+local function reportItemIconFrame()
+  if not itemDiag.frameReportPending then return end
+  itemDiag.frameReportPending=false
+  log("ICON_PIPE|FRAME|callbacks="..itemDiag.frameCalls
+    .."|processed="..itemDiag.frameProcessed
+    .."|visible="..itemDiag.frameDrawn
+    .."|metric="..itemDiag.frameMetricSkip
+    .."|hidden="..itemDiag.frameHiddenSkip
+    .."|identity="..itemDiag.frameIdentitySkip
+    .."|bounds="..itemDiag.frameBoundsSkip
+    .."|errors="..itemDiag.frameErrors)
+end
 local function timer()
+  reportItemIconFrame()
   if CBReturnCaptureTick then CBReturnCaptureTick() end
   applyDraft()
   ticks=ticks+1;refreshElapsed=refreshElapsed+1
   updateStatus()
+  if reader.updateSession() then itemIcons.clear();if reader.currentOnly then render() end end
   if tooltipBinding and (ticks>=tooltipUntil or not nativeItem(tooltipBinding.link)) then hideItemTooltip() end
   if actionFeedback and ticks>=actionFeedbackUntil then actionFeedback=nil;render() end
   if compose.pendingId then
@@ -1559,7 +2374,7 @@ local function timer()
   end
   if ticks%5==0 then heartbeat() end
   -- Do not interrupt reading, changing settings, or dragging the window.
-  if data.auto and refreshElapsed>=refreshSeconds and pageStart==nil and page==totalPages and not settingsOpen and (not compose.open or compose.pendingId~=nil) and not draftAttempt and not drag and not tooltipBinding then refreshElapsed=0;if compose.pendingId then saveCompose() end;refresh() end
+  if data.auto and refreshElapsed>=refreshSeconds and (reader.storageOk or (pageStart==nil and (page==nil or page==totalPages))) and not reader.dialog and reader.query=="" and not reader.peer and not settingsOpen and (not compose.open or compose.pendingId~=nil) and not draftAttempt and not drag and not tooltipBinding then refreshElapsed=0;if compose.pendingId then saveCompose() end;refresh() end
 end
 local hoverOk=pcall(common.RegisterEventHandler,itemMouseover,"EVENT_VALUED_OBJECT_MOUSEOVER")
 local clickOk=pcall(common.RegisterEventHandler,itemClicked,"EVENT_VALUED_OBJECT_CLICKED")
@@ -1568,6 +2383,9 @@ common.RegisterReactionHandler(click,"button_click")
 common.RegisterReactionHandler(function() scrollWheel(1) end,"reader_wheel_up")
 common.RegisterReactionHandler(function() scrollWheel(-1) end,"reader_wheel_down")
 common.RegisterReactionHandler(scrollChanged,"reader_scroll_changed")
+common.RegisterReactionHandler(function() refreshElapsed=0 end,"reader_input_changed")
+common.RegisterReactionHandler(function() if reader.dialog=="search" or reader.dialog=="channels" then reader.handle("ReaderApply") end end,"reader_input_enter")
+common.RegisterReactionHandler(function() reader.handle("ReaderClose") end,"reader_input_escape")
 common.RegisterReactionHandler(composeChanged,"compose_changed")
 common.RegisterReactionHandler(composeEnter,"compose_enter")
 common.RegisterReactionHandler(function() local w=child("ComposeInput");if w then pcall(function() w:SetFocus(false) end) end end,"compose_escape")
@@ -1580,3 +2398,4 @@ applyDraft()
 -- Managed reload can happen before the fifth second. A load-time receipt is
 -- required so the first clock acknowledgement cannot be starved by reloads.
 heartbeat()
+

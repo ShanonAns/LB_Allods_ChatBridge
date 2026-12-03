@@ -11,6 +11,7 @@ native/ChatBridgeReturn/*
 !native/ChatBridgeReturn/*.lua
 !native/ChatBridgeReturn/*.py
 !native/ChatBridgeReturn/*.md
+!native/ChatBridgeReturn/NativeChatColors.json
 !native/ChatBridgeReturn/GameArt/
 native/ChatBridgeReturn/GameArt/*
 !native/ChatBridgeReturn/GameArt/*.bin

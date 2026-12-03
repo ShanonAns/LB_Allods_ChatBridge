@@ -1,0 +1,208 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+namespace ChatBridgeReturn {
+// Favorites are explicit user selections; ordinary reception does not create a
+// second unbounded chat archive. Persist only display data, never live object IDs.
+public sealed class ReaderFavorite {
+    public string Id,Who,Original,Translation,Session,Direction,Recipient,Shard;
+    public int Channel;public long CapturedAtMs;
+    public static ReaderFavorite From(Row row) {
+        return new ReaderFavorite {Id=row.id,Who=row.who,Original=row.original,Translation=row.chinese,Session=row.session,Direction=row.direction,Recipient=row.recipient,Shard=row.shard,Channel=row.channel,CapturedAtMs=row.capturedAtMs};
+    }
+    public Row ToRow() {return new Row {id=Id,who=Who,original=Original,chinese=Translation,session=Session,direction=Direction,recipient=Recipient,shard=Shard,channel=Channel,capturedAtMs=CapturedAtMs,translationState="original"};}
+}
+public static class ReaderLibrary {
+    public const int MaximumFavorites=100,MaximumBytes=262144;
+    static bool Text(string value,int limit) {return value==null||value.Length<=limit&&value.IndexOf('\0')<0;}
+    public static List<ReaderFavorite> Validate(IEnumerable<ReaderFavorite> source) {
+        var result=new List<ReaderFavorite>();var ids=new HashSet<string>(StringComparer.Ordinal);
+        if(source==null)throw new IOException("收藏文件没有有效的记录列表。");
+        foreach(var item in source) {
+            if(item==null||String.IsNullOrEmpty(item.Id)||!Regex.IsMatch(item.Id,@"\A[A-Za-z0-9_-]{1,100}\z")||!ids.Add(item.Id)||!Text(item.Who,240)||!Text(item.Recipient,240)||!Text(item.Shard,240)||!Text(item.Session,256)||!Text(item.Original,6000)||!Text(item.Translation,6000)||String.IsNullOrWhiteSpace(item.Original)||item.CapturedAtMs<0||item.CapturedAtMs>ChatObjects.MaximumSafeInteger)throw new IOException("收藏文件含无效、重复或过长的记录，原文件保留。");
+            if(item.Direction!=null&&item.Direction!="in"&&item.Direction!="out"&&item.Direction!="none")throw new IOException("收藏的消息方向无效。");
+            result.Add(item);if(result.Count>MaximumFavorites)throw new IOException("最多保留 100 条收藏，请先移除一些记录。");
+        }return result;
+    }
+    public static List<ReaderFavorite> Load(string path) {
+        if(path==null||!File.Exists(path))return new List<ReaderFavorite>();Bridge.Plain(Path.GetDirectoryName(path));
+        if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0||new FileInfo(path).Length>MaximumBytes)throw new IOException("收藏文件异常或超过 256 KB，原文件保留。");
+        try {return Validate(new JavaScriptSerializer {MaxJsonLength=MaximumBytes}.Deserialize<List<ReaderFavorite>>(File.ReadAllText(path,Encoding.UTF8)));}
+        catch(IOException) {throw;}catch {throw new IOException("收藏文件无法读取，原文件保留；请检查后再操作。");}
+    }
+    public static void Save(string path,IEnumerable<ReaderFavorite> source) {
+        var data=Validate(source);string json=new JavaScriptSerializer {MaxJsonLength=8388608}.Serialize(data);
+        if(Encoding.UTF8.GetByteCount(json)>MaximumBytes)throw new IOException("收藏总内容超过 256 KB，请减少记录后重试。");
+        if(path==null)return;Bridge.Plain(Path.GetDirectoryName(path));Directory.CreateDirectory(Path.GetDirectoryName(path));Bridge.Atomic(path,json);
+    }
+    public static bool Matches(Row row,string query,int? channel,string person) {
+        if(channel.HasValue&&row.channel!=channel.Value)return false;
+        if(!String.IsNullOrWhiteSpace(person)&&((row.who??"").IndexOf(person,StringComparison.OrdinalIgnoreCase)<0&&(row.recipient??"").IndexOf(person,StringComparison.OrdinalIgnoreCase)<0))return false;
+        if(String.IsNullOrWhiteSpace(query))return true;
+        return ((row.original??"")+"\n"+(row.chinese??"")+"\n"+(row.who??"")+"\n"+(row.recipient??"")+"\n"+(row.shard??"")).IndexOf(query,StringComparison.OrdinalIgnoreCase)>=0;
+    }
+    public static string DisplayTime(long value) {try {return value>0?new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc).AddMilliseconds(value).ToLocalTime().ToString("MM-dd HH:mm:ss"):"时间未知";}catch(ArgumentOutOfRangeException) {return "时间未知";}}
+    public static string CopyText(Row row,int mode) {
+        if(row==null)return "";if(mode==0)return row.original??"";if(mode==1)return String.IsNullOrWhiteSpace(row.chinese)?row.original??"":row.chinese;
+        string original=row.original??"",translated=row.chinese??"";return original+(String.IsNullOrWhiteSpace(translated)||translated==original?"":Environment.NewLine+translated);
+    }
+}
+public static class ReaderLibraryTests {
+    static void Check(bool value,string message) {if(!value)throw new InvalidOperationException(message);}
+    public static void Run() {
+        string directory=Path.Combine(Path.GetTempPath(),"lb-reader-tests-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(directory);string path=Path.Combine(directory,"favorites.json");
+        try {
+            var row=new Row {id="msg-fixture",who="Alice",recipient="Bob",shard="Server",session="game-123",original="Привет, traveler",chinese="你好，旅行者",channel=17,capturedAtMs=1796170000000L,objects="PRIVATE_LIVE_OBJECT_METADATA",direction="in"};
+            Check(ReaderLibrary.Matches(row,"TRAVELER",17,"bob")&&!ReaderLibrary.Matches(row,"travel",18,"bob")&&!ReaderLibrary.Matches(row,"travel",17,"other"),"Reader filtering lost exact channel, participant, or case-insensitive query");
+            Check(ReaderLibrary.CopyText(row,0)==row.original&&ReaderLibrary.CopyText(row,1)==row.chinese&&ReaderLibrary.CopyText(row,2)==row.original+Environment.NewLine+row.chinese,"Reader copy modes changed text");row.chinese=row.original;Check(ReaderLibrary.CopyText(row,2)==row.original,"Bilingual copy duplicated original-only message");
+            Check(ReaderLibrary.DisplayTime(ChatObjects.MaximumSafeInteger)=="时间未知","Unrepresentable historical date crashed display");
+            var favorites=new List<ReaderFavorite> {ReaderFavorite.From(row)};ReaderLibrary.Save(path,favorites);var loaded=ReaderLibrary.Load(path);Check(loaded.Count==1&&loaded[0].ToRow().original==row.original&&loaded[0].Direction=="in"&&!File.ReadAllText(path).Contains("PRIVATE_LIVE_OBJECT_METADATA"),"Favorites lost fields or persisted live object identity");
+            for(int i=1;i<ReaderLibrary.MaximumFavorites;i++) {var copy=row.Clone();copy.id="favorite-"+i;favorites.Add(ReaderFavorite.From(copy));}ReaderLibrary.Save(path,favorites);string before=File.ReadAllText(path);favorites.Add(ReaderFavorite.From(new Row {id="overflow",original="one too many"}));bool rejected=false;try {ReaderLibrary.Save(path,favorites);}catch(IOException){rejected=true;}Check(rejected&&File.ReadAllText(path)==before,"Favorite cap replaced valid file");
+            rejected=false;try {ReaderLibrary.Save(path,new[]{new ReaderFavorite {Id="duplicate",Original="first"},new ReaderFavorite {Id="duplicate",Original="second"}});}catch(IOException){rejected=true;}Check(rejected&&File.ReadAllText(path)==before,"Duplicate favorites replaced valid file");
+            var huge=new List<ReaderFavorite>();for(int i=0;i<90;i++)huge.Add(new ReaderFavorite {Id="huge-"+i,Original=new string('中',6000)});rejected=false;try {ReaderLibrary.Save(path,huge);}catch(IOException){rejected=true;}Check(rejected&&File.ReadAllText(path)==before,"Favorite byte budget bypassed or changed old file");
+            File.WriteAllText(path,"not JSON");rejected=false;try {ReaderLibrary.Load(path);}catch(IOException){rejected=true;}Check(rejected&&File.ReadAllText(path)=="not JSON","Malformed favorite file was silently overwritten");
+            Console.WriteLine("PASS: bounded explicit favorites, atomic preserve-on-error, no live object IDs, original/translation/bilingual copy, person/channel/text filtering and safe history dates; synthetic offline data");
+        }finally {if(Directory.Exists(directory))Directory.Delete(directory,true);}
+    }
+}
+public sealed partial class App {
+    ReaderOptions readerNotifications;int readerHistoryLimit=80;bool readerSoundWhisper,readerSoundKeywords;string readerFavoritesFile;
+    readonly HashSet<string> readerNotified=new HashSet<string>(StringComparer.Ordinal);readonly Queue<string> readerNotifiedOrder=new Queue<string>();
+    DateTime readerLastSoundUtc=DateTime.MinValue;Action readerSoundAction;
+    void InitializeReaderTools(UiPreferences preferences,string local) {
+        readerNotifications=new ReaderOptions {social=preferences.NotifySocial,progress=preferences.NotifyProgress,partyLoot=preferences.NotifyPartyLoot};
+        readerHistoryLimit=preferences.HistoryLimit==160||preferences.HistoryLimit==320?preferences.HistoryLimit:80;
+        readerSoundWhisper=preferences.SoundWhisper;readerSoundKeywords=preferences.SoundKeywords;
+        readerFavoritesFile=fixtureMode?null:Path.Combine(local,"reader-favorites.json");
+        readerSoundAction=delegate {if(!fixtureMode)System.Media.SystemSounds.Asterisk.Play();};
+    }
+    void BuildReaderSettings(TabPage page) {
+        if(page.Controls.Count==0)return;var host=page.Controls[0];var box=Expandable(host,"聊天记录与提醒");
+        box.Controls.Add(Muted("接收即显示原文，译文在原位置补齐。额外通知只影响对应类别，不会改变玩家聊天采集。"));
+        var countRow=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true};countRow.Controls.Add(Label("最近记录上限"));
+        var count=new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList,Width=140,AccessibleName="最近聊天记录保留条数"};count.Items.AddRange(new object[]{"80 条","160 条","320 条"});count.SelectedIndex=readerHistoryLimit==320?2:readerHistoryLimit==160?1:0;countRow.Controls.Add(count);box.Controls.Add(countRow);
+        box.Controls.Add(Muted("仍受 200,000 字节文件预算及日常／战斗分类配额限制，实际条数可能更少。升级或重开不默认清空；失效旧物品只显示文字。"));
+        var social=new CheckBox {Text="好友、公会、队伍状态通知",AutoSize=true,Checked=readerNotifications.social};
+        var progress=new CheckBox {Text="任务目标、倒计时和声望进度",AutoSize=true,Checked=readerNotifications.progress};
+        var party=new CheckBox {Text="队友拾取物品和钱币",AutoSize=true,Checked=readerNotifications.partyLoot};
+        var whisper=new CheckBox {Text="新收到私聊时播放助手提示音",AutoSize=true,Checked=readerSoundWhisper};
+        var keywords=new CheckBox {Text="匹配已保存重点词时播放助手提示音",AutoSize=true,Checked=readerSoundKeywords};
+        foreach(var control in new[]{social,progress,party,whisper,keywords}) {control.Margin=new Padding(0,3,0,5);box.Controls.Add(control);}
+        box.Controls.Add(Muted("助手提示音默认关闭，使用 Windows 声音设置；它与游戏静音独立。每条只提醒一次，全局至少间隔 15 秒，不在通知中展示聊天内容。"));
+        EventHandler changed=delegate {if(initializing)return;readerHistoryLimit=count.SelectedIndex==2?320:count.SelectedIndex==1?160:80;readerNotifications.social=social.Checked;readerNotifications.progress=progress.Checked;readerNotifications.partyLoot=party.Checked;readerSoundWhisper=whisper.Checked;readerSoundKeywords=keywords.Checked;SavePreferences();PublishReading();};
+        count.SelectedIndexChanged+=changed;foreach(var control in new[]{social,progress,party,whisper,keywords})control.CheckedChanged+=changed;
+        var open=new SoftButton {Text="搜索、复制与收藏聊天记录",MinimumSize=new Size(220,38),AccessibleName="打开本机聊天记录工具"};open.Click+=delegate {ShowReaderHistory();};box.Controls.Add(open);
+        box.Controls.Add(Muted("搜索只涵盖助手当前已保留的记录。收藏仅在主动点击时保存到本机，最多 100 条／256 KB，可单独移除；不会随插件或诊断导出。"));
+    }
+    void PreserveFailedOriginal(Row row) {
+        if(row==null)return;var copy=row.Clone();copy.translationState="failed";copy.chinese=copy.original;copy.translatedObjects=copy.objects;
+        var merged=Bridge.UpsertRows(rows,new[]{copy});rows.Clear();rows.AddRange(merged);
+        if(currentRoot!=null&&!closing)try {RecordRevision(PublishRows(currentRoot,rows,capture.Checked),false);}catch(IOException) {queueStatusPublishPending=true;}catch(UnauthorizedAccessException) {queueStatusPublishPending=true;}
+    }
+    void MarkPendingReaderRows(string state) {MarkPendingReaderRows(rows,state);}
+    static void MarkPendingReaderRows(IEnumerable<Row> values,string state) {foreach(var row in values)if(row.translationState=="pending")row.translationState=state;}
+    bool ReaderKeywordMatch(string text) {
+        if(!initialHighlightEnabled||String.IsNullOrWhiteSpace(text))return false;
+        foreach(string word in GameGlossary.ParseHighlightKeywords(initialHighlightKeywords??"")) {
+            int at=0;while((at=text.IndexOf(word,at,StringComparison.OrdinalIgnoreCase))>=0) {
+                bool ascii=true;foreach(char c in word)if(c>127) {ascii=false;break;}
+                if(!ascii||((at==0||!ReaderAsciiWord(text[at-1]))&&(at+word.Length==text.Length||!ReaderAsciiWord(text[at+word.Length]))))return true;at+=Math.Max(1,word.Length);
+            }
+        }return false;
+    }
+    static bool ReaderAsciiWord(char c) {return c>='a'&&c<='z'||c>='A'&&c<='Z'||c>='0'&&c<='9'||c=='_';}
+    void NotifyReaderRows(IEnumerable<Row> values) {
+        foreach(var row in values) {
+            if(row.direction=="out"||CaptureProtocol.IsDisplayOnlyChannel(row.channel))continue;
+            if(row.translationState!="pending"&&row.translationState!="original"&&!String.IsNullOrEmpty(row.translationState))continue;
+            if(!(readerSoundWhisper&&row.kind=="whisper"||readerSoundKeywords&&ReaderKeywordMatch(row.original)))continue;
+            // A nonmatching first segment must not consume its source ID before
+            // another segment carrying a keyword arrives. Cooldown still consumes
+            // an eligible source, so suppressed alerts are never replayed later.
+            string id=String.IsNullOrEmpty(row.sourceId)?row.id:row.sourceId;if(String.IsNullOrEmpty(id)||!readerNotified.Add(id))continue;readerNotifiedOrder.Enqueue(id);if(readerNotifiedOrder.Count>1024)readerNotified.Remove(readerNotifiedOrder.Dequeue());
+            DateTime now=DateTime.UtcNow;if((now-readerLastSoundUtc).TotalSeconds<15)continue;readerLastSoundUtc=now;try {readerSoundAction();}catch {}
+        }
+    }
+    void ReaderToolsFixture(string root) {
+        buffer.ClearQueue();var previousRows=Bridge.UpsertRows(new List<Row>(),rows);bool oldWhisper=readerSoundWhisper,oldKeywords=readerSoundKeywords,oldHighlight=initialHighlightEnabled;string oldWords=initialHighlightKeywords;Action oldSound=readerSoundAction;DateTime oldSoundTime=readerLastSoundUtc;var oldIds=new List<string>(readerNotifiedOrder);int sounds=0;
+        try {
+            readerSoundAction=delegate {sounds++;};readerSoundWhisper=true;readerSoundKeywords=false;readerNotified.Clear();readerNotifiedOrder.Clear();readerLastSoundUtc=DateTime.MinValue;
+            var message=new Row {original="Uncached synthetic incoming whisper for immediate rendering.",who="Fixture sender",recipient="Fixture avatar",shard="Fixture realm",kind="whisper",direction="in",channel=77};
+            buffer.Observe(new CaptureEvent {Id="immediate-reader-1:1",Channel=77,Row=message},true);int pending=buffer.Count;PublishOriginalRows();
+            var placeholder=rows.Find(delegate(Row r){return r.original==message.original;});if(placeholder==null||placeholder.translationState!="pending"||placeholder.chinese!=message.original||sounds!=1||buffer.Count!=pending)throw new InvalidOperationException("Original did not appear before translation, or incoming private notification failed");
+            string id=placeholder.id;long order=placeholder.order;var translated=buffer.Take();if(translated==null||translated.id!=id)throw new InvalidOperationException("Translation lost original stable identity");translationCache.Store(Provider,message.original,"离线夹具译文");Process(translated).GetAwaiter().GetResult();
+            var updated=rows.FindAll(delegate(Row r){return r.id==id;});if(updated.Count!=1||updated[0].chinese!="离线夹具译文"||updated[0].translationState!="ready"||updated[0].order!=order||placeholder.chinese!=message.original)throw new InvalidOperationException("Translation did not replace exactly one stable original row or mutated its snapshot");
+            NotifyReaderRows(updated);if(sounds!=1)throw new InvalidOperationException("Translation update repeated private notification");
+            readerLastSoundUtc=DateTime.MinValue;NotifyReaderRows(new[]{new Row {id="outgoing-no-sound",sourceId="outgoing-no-sound",kind="whisper",direction="out",original="123"}});if(sounds!=1)throw new InvalidOperationException("Outgoing private echo played incoming sound");
+            readerSoundWhisper=false;readerSoundKeywords=true;initialHighlightEnabled=true;initialHighlightKeywords="needle";readerLastSoundUtc=DateTime.MinValue;
+            NotifyReaderRows(new[]{new Row {id="split-alert-0",sourceId="split-alert",original="ordinary segment"},new Row {id="split-alert-1500",sourceId="split-alert",original="A needle in the next segment"}});if(sounds!=2)throw new InvalidOperationException("Keyword after first split segment did not notify");
+            NotifyReaderRows(new[]{new Row {id="split-alert-last",sourceId="split-alert",original="needle"}});if(sounds!=2)throw new InvalidOperationException("Split message repeated its alert");
+            if(ReaderKeywordMatch("needless needlepoint")||!ReaderKeywordMatch("needle!")||!ReaderKeywordMatch("NEEDLE"))throw new InvalidOperationException("Keyword sound word boundaries differ from highlighting");
+            NotifyReaderRows(new[]{new Row {id="cooldown-alert",sourceId="cooldown-alert",original="needle"}});if(sounds!=2)throw new InvalidOperationException("Sound cooldown ignored");readerLastSoundUtc=DateTime.MinValue;NotifyReaderRows(new[]{new Row {id="cooldown-alert",sourceId="cooldown-alert",original="needle"}});if(sounds!=2)throw new InvalidOperationException("Cooldown-suppressed sound replayed later");
+            var archived=new List<Row>{new Row {translationState="pending"},new Row {translationState="ready"}};MarkPendingReaderRows(archived,"paused");if(archived[0].translationState!="paused"||archived[1].translationState!="ready")throw new InvalidOperationException("Restart archival did not preserve completed states");
+            var failed=new Row {original="Synthetic failed original",who="Fixture",automatic=true,channel=77,id="failed-original",order=++buffer.OrderSequence};PreserveFailedOriginal(failed);var failure=Bridge.ReadRows(root).Find(delegate(Row r){return r.id==failed.id;});if(failure==null||failure.original!=failed.original||failure.chinese!=failed.original||failure.translationState!="failed")throw new InvalidOperationException("Terminal failure lost source text");
+            Console.WriteLine("PASS: actual App publishes original before translation, same-ID replacement preserves order and snapshot, failed original retained, private alert once and outbound echo silent; no network");
+        }finally {readerSoundWhisper=oldWhisper;readerSoundKeywords=oldKeywords;initialHighlightEnabled=oldHighlight;initialHighlightKeywords=oldWords;readerSoundAction=oldSound;readerLastSoundUtc=oldSoundTime;readerNotified.Clear();readerNotifiedOrder.Clear();foreach(string id in oldIds){readerNotified.Add(id);readerNotifiedOrder.Enqueue(id);}buffer.ClearQueue();translationCache.Clear();rows.Clear();rows.AddRange(previousRows);RecordRevision(PublishRows(root,rows,capture.Checked),false);}
+    }
+    void ShowReaderHistory(Action<Form> inspect=null) {
+        List<ReaderFavorite> favorites;try {favorites=ReaderLibrary.Load(readerFavoritesFile);}catch(Exception ex) {MessageBox.Show(this,ex.Message,"收藏未读取",MessageBoxButtons.OK,MessageBoxIcon.Information);return;}
+        using(var window=new Form {Text="本机聊天记录 · 搜索与收藏",StartPosition=FormStartPosition.CenterParent,Size=new Size(880,650),MinimumSize=new Size(620,450),Font=Font,BackColor=Theme.Canvas}) {
+            var panel=new TableLayoutPanel {Dock=DockStyle.Fill,Padding=new Padding(14),ColumnCount=1,RowCount=5};panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));panel.RowStyles.Add(new RowStyle(SizeType.Percent,55));panel.RowStyles.Add(new RowStyle(SizeType.Percent,45));panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));window.Controls.Add(panel);
+            var filters=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Fill,WrapContents=true};var query=new TextBox {Width=180,MaxLength=100,AccessibleName="搜索聊天正文和译文"};var person=new TextBox {Width=125,MaxLength=100,AccessibleName="按昵称筛选聊天"};
+            var channel=new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList,Width=145,AccessibleName="按频道筛选聊天"};var sessions=new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList,Width=140,AccessibleName="按会话筛选聊天"};var onlyFavorites=new CheckBox {Text="只看收藏",AutoSize=true};
+            filters.Controls.Add(Label("搜索"));filters.Controls.Add(query);filters.Controls.Add(Label("昵称"));filters.Controls.Add(person);filters.Controls.Add(channel);filters.Controls.Add(sessions);filters.Controls.Add(onlyFavorites);panel.Controls.Add(filters,0,0);
+            var grid=new DataGridView {Dock=DockStyle.Fill,ReadOnly=true,AllowUserToAddRows=false,AllowUserToDeleteRows=false,AutoGenerateColumns=false,MultiSelect=false,SelectionMode=DataGridViewSelectionMode.FullRowSelect,RowHeadersVisible=false,BackgroundColor=Color.White,AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill,AccessibleName="保留的聊天消息列表"};
+            grid.Columns.Add(new DataGridViewTextBoxColumn {HeaderText="时间／会话",FillWeight=22});grid.Columns.Add(new DataGridViewTextBoxColumn {HeaderText="频道／发言者",FillWeight=30});grid.Columns.Add(new DataGridViewTextBoxColumn {HeaderText="正文或译文",FillWeight=70});panel.Controls.Add(grid,0,1);
+            var detail=new TextBox {Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,Dock=DockStyle.Fill,AccessibleName="所选消息原文与译文，可用 Ctrl+C 复制"};panel.Controls.Add(detail,0,2);
+            var actions=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Fill,WrapContents=true};var original=new SoftButton {Text="复制原文"};var translated=new SoftButton {Text="复制译文"};var bilingual=new SoftButton {Text="复制双语"};var favorite=new SoftButton {Text="收藏所选"};var refresh=new SoftButton {Text="刷新列表"};foreach(var c in new[]{original,translated,bilingual,favorite,refresh})actions.Controls.Add(c);panel.Controls.Add(actions,0,3);
+            var hint=Muted("只搜索当前已保留消息；上一会话链接只保留文字。收藏仅在主动操作时落盘。");panel.Controls.Add(hint,0,4);
+            Action fitHint=delegate {hint.MaximumSize=new Size(Math.Max(200,panel.ClientSize.Width-panel.Padding.Horizontal-12),0);};panel.SizeChanged+=delegate {fitHint();};fitHint();
+            var channelIds=new List<int?> {null};var sessionIds=new List<string> {null};List<Row> snapshot=new List<Row>();Row selected=null;
+            Action updateSelection=delegate {selected=grid.SelectedRows.Count==0?null:grid.SelectedRows[0].Tag as Row;detail.Text=selected==null?"":ReaderLibrary.CopyText(selected,2);bool exists=selected!=null&&favorites.Exists(delegate(ReaderFavorite f) {return f.Id==selected.id;});favorite.Text=exists?"移除收藏":"收藏所选";original.Enabled=translated.Enabled=bilingual.Enabled=favorite.Enabled=selected!=null;};
+            Action filter=delegate {
+                grid.Rows.Clear();int? ch=channel.SelectedIndex>=0&&channel.SelectedIndex<channelIds.Count?channelIds[channel.SelectedIndex]:null;string session=sessions.SelectedIndex>=0&&sessions.SelectedIndex<sessionIds.Count?sessionIds[sessions.SelectedIndex]:null;
+                foreach(Row row in snapshot) {if(session!=null&&row.session!=session||!ReaderLibrary.Matches(row,query.Text,ch,person.Text))continue;if(onlyFavorites.Checked&&!favorites.Exists(delegate(ReaderFavorite f) {return f.Id==row.id;}))continue;
+                    string time=row.capturedAtMs>0?ReaderLibrary.DisplayTime(row.capturedAtMs):"时间未知";int at=grid.Rows.Add(time,CaptureProtocol.ChannelName(row.channel)+" · "+(row.direction=="out"&&!String.IsNullOrWhiteSpace(row.recipient)?"我 → "+row.recipient:row.who)+(String.IsNullOrEmpty(row.shard)?"":"@"+row.shard),String.IsNullOrWhiteSpace(row.chinese)?row.original:row.chinese);grid.Rows[at].Tag=row;
+                }hint.Text="显示 "+grid.Rows.Count+" 条；当前保留 "+rows.Count+" 条，收藏 "+favorites.Count+" / 100 条。仅搜索插件已收到并保留的记录。";updateSelection();
+            };
+            Action reload=delegate {
+                snapshot=Bridge.UpsertRows(new List<Row>(),rows);var seen=new HashSet<string>();foreach(var row in snapshot)if(row.id!=null)seen.Add(row.id);foreach(var f in favorites)if(seen.Add(f.Id))snapshot.Add(f.ToRow());
+                channelIds.Clear();channelIds.Add(null);channel.Items.Clear();channel.Items.Add("全部频道");sessionIds.Clear();sessionIds.Add(null);sessions.Items.Clear();sessions.Items.Add("全部会话");var cs=new SortedSet<int>();var ss=new HashSet<string>();foreach(var row in snapshot){cs.Add(row.channel);if(!String.IsNullOrEmpty(row.session)&&ss.Add(row.session)){sessionIds.Add(row.session);sessions.Items.Add("登录会话 "+(sessionIds.Count-1).ToString());}}foreach(int c in cs){channelIds.Add(c);channel.Items.Add(CaptureProtocol.ChannelName(c));}channel.SelectedIndex=0;sessions.SelectedIndex=0;filter();
+            };
+            grid.SelectionChanged+=delegate {updateSelection();};query.TextChanged+=delegate {filter();};person.TextChanged+=delegate {filter();};channel.SelectedIndexChanged+=delegate {filter();};sessions.SelectedIndexChanged+=delegate {filter();};onlyFavorites.CheckedChanged+=delegate {filter();};refresh.Click+=delegate {reload();};
+            Action<int> copy=delegate(int mode) {if(selected==null)return;try {string value=ReaderLibrary.CopyText(selected,mode);if(value.Length>0)Clipboard.SetText(value);hint.Text="已复制所选消息。";}catch {hint.Text="剪贴板暂不可用，请在下方详情中选中文字后按 Ctrl+C。";}};original.Click+=delegate {copy(0);};translated.Click+=delegate {copy(1);};bilingual.Click+=delegate {copy(2);};
+            favorite.Click+=delegate {if(selected==null)return;try {var nextFavorites=new List<ReaderFavorite>(favorites);int index=nextFavorites.FindIndex(delegate(ReaderFavorite f){return f.Id==selected.id;});if(index>=0)nextFavorites.RemoveAt(index);else nextFavorites.Add(ReaderFavorite.From(selected));ReaderLibrary.Save(readerFavoritesFile,nextFavorites);favorites=nextFavorites;reload();}catch(Exception ex){hint.Text=ex.Message;}};reload();if(inspect==null)window.ShowDialog(this);else inspect(window);
+        }
+    }
+    static Control FindReaderControl(Control parent,string accessibleName) {
+        if(parent.AccessibleName==accessibleName)return parent;foreach(Control child in parent.Controls) {var found=FindReaderControl(child,accessibleName);if(found!=null)return found;}return null;
+    }
+    void ReaderWindowFixture(string directory) {
+        var previousRows=Bridge.UpsertRows(new List<Row>(),rows);int tab=tabs.SelectedIndex;Size previousSize=Size;long timestamp=Bridge.UnixMilliseconds(DateTime.UtcNow);
+        try {
+            rows.Clear();rows.Add(new Row {id="reader-window-1",who="旅行者 Alice",recipient="我",shard="测试服",original="A needle in a synthetic message",chinese="这是一条离线私聊夹具",channel=77,kind="whisper",direction="in",session="fixture-session-1",capturedAtMs=timestamp});
+            rows.Add(new Row {id="reader-window-2",who="我",recipient="旅行者 Alice",shard="测试服",original="Synthetic reply",chinese="离线回复",channel=77,kind="whisper",direction="out",session="fixture-session-1",capturedAtMs=timestamp});
+            rows.Add(new Row {id="reader-window-3",who="系统",original="Fixture quest complete",chinese="测试任务已交付",channel=-10105,session="fixture-session-0",capturedAtMs=timestamp-1000});
+            ShowReaderHistory(delegate(Form window) {
+                window.Show(this);Application.DoEvents();
+                var grid=(DataGridView)FindReaderControl(window,"保留的聊天消息列表");var query=(TextBox)FindReaderControl(window,"搜索聊天正文和译文");var people=(TextBox)FindReaderControl(window,"按昵称筛选聊天");var detail=(TextBox)FindReaderControl(window,"所选消息原文与译文，可用 Ctrl+C 复制");
+                if(grid==null||query==null||people==null||detail==null||grid.Rows.Count!=3||!detail.ReadOnly)throw new InvalidOperationException("Actual history window is missing read-only records or filters");
+                query.Text="needle";Application.DoEvents();if(grid.Rows.Count!=1)throw new InvalidOperationException("Actual history search does not filter original text");query.Text="";people.Text="Alice";Application.DoEvents();if(grid.Rows.Count!=2)throw new InvalidOperationException("Actual history person filter does not include counterpart");people.Text="";
+                SoftButton favorite=null;CheckBox only=null;foreach(Control child in ((TableLayoutPanel)window.Controls[0]).Controls)if(child is FlowLayoutPanel)foreach(Control action in child.Controls) {if(action is SoftButton&&(action.Text=="收藏所选"||action.Text=="移除收藏"))favorite=(SoftButton)action;if(action is CheckBox&&action.Text=="只看收藏")only=(CheckBox)action;}
+                if(favorite==null||only==null)throw new InvalidOperationException("Explicit favorite controls missing");grid.Rows[0].Selected=true;favorite.PerformClick();only.Checked=true;Application.DoEvents();if(grid.Rows.Count!=1||favorite.Text!="移除收藏")throw new InvalidOperationException("Favorite click did not store exactly one explicit selection");favorite.PerformClick();Application.DoEvents();if(grid.Rows.Count!=0)throw new InvalidOperationException("Favorite removal failed");only.Checked=false;Application.DoEvents();
+                foreach(Size size in new[]{new Size(880,650),window.MinimumSize}) {window.Size=size;Application.DoEvents();var viewport=window.RectangleToScreen(window.ClientRectangle);foreach(Control child in ((TableLayoutPanel)window.Controls[0]).Controls)if(child.Visible&&!viewport.Contains(child.RectangleToScreen(child.ClientRectangle)))throw new InvalidOperationException("History window clipped a control at "+size);using(var bitmap=new Bitmap(window.Width,window.Height)){window.DrawToBitmap(bitmap,new Rectangle(Point.Empty,bitmap.Size));bitmap.Save(Path.Combine(directory,"reader-history-"+size.Width+".png"),System.Drawing.Imaging.ImageFormat.Png);}}
+                window.Close();
+            });
+            tabs.SelectedIndex=1;var toggle=(SoftButton)FindReaderControl(tabs.TabPages[1],"聊天记录与提醒");if(toggle==null)throw new InvalidOperationException("Reader settings section missing");toggle.PerformClick();ReflowReading();Application.DoEvents();CaptureImage(Path.Combine(directory,"reader-settings.png"),true);toggle.PerformClick();
+            Console.WriteLine("PASS: actual history window filters original and counterpart, explicit favorites add/remove in memory, read-only selection, normal/compact layout and reader settings screenshots; no clipboard, user storage or live game");
+        }finally {rows.Clear();rows.AddRange(previousRows);Size=previousSize;tabs.SelectedIndex=tab;ReflowReading();}
+    }
+
+}
+}

@@ -4,6 +4,7 @@ from datetime import datetime
 import os
 import hashlib
 import json
+import re
 import sys
 import subprocess
 import shutil
@@ -17,7 +18,7 @@ import theme_art
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-VERSION = '1.1.1'
+VERSION = '1.2.9'
 EXE_NAME = 'LB_Allods_ChatBridge-v' + VERSION + '.exe'
 PACKAGE = ROOT / ('build/LB_Allods_ChatBridge-v' + VERSION)
 ADDON = HERE / 'Addon'
@@ -27,7 +28,7 @@ BUILD_MANIFEST = PACKAGE / 'build-manifest.json'
 SOURCE_NAMES = ('Program.cs', 'Companion.cs', 'AppLifetime.cs', 'Transport.cs',
                 'Distribution.cs', 'GameDiscovery.cs', 'UiTheme.cs',
                 'DeepSeekSettings.cs', 'TranslationServices.cs', 'TranslationCache.cs',
-                'GameGlossary.cs', 'RuntimeDiagnostics.cs', 'ChatObjects.cs', 'ChatObjectTests.cs')
+                'GameGlossary.cs', 'RuntimeDiagnostics.cs', 'ChatObjects.cs', 'ChatObjectTests.cs', 'ReadingTools.cs')
 BUTTONS = {
     'Compose': '中文发言', 'ComposeRu': '俄语', 'ComposeEn': '英语',
     'ComposeTranslate': '翻译并填入', 'ComposeCancel': '取消等待',
@@ -39,7 +40,14 @@ BUTTONS = {
     'Restore': '恢复默认', 'Refresh': '刷新译文', 'Previous': '较旧', 'Next': '较新',
     'ScrollTop': '跳到顶部', 'ScrollLatest': '回到最新',
     'ViewAll': '综合', 'ViewPlayers': '玩家', 'ViewSystem': '系统',
-    'ViewNpc': 'NPC', 'ViewCombat': '战斗', 'Routine': '综合日常', 'Combat': '综合战斗',
+    'ViewNpc': 'NPC', 'ViewCombat': '战斗', 'Routine': '综合显示日常',
+    'ReaderUnread': '回到最新', 'ReaderWhisper': '私聊', 'ReaderChannels': '自定义',
+    'ReaderSearch': '搜索', 'ReaderTools': '更多', 'ReaderApply': '应用', 'ReaderClose': '关闭',
+    'ReaderCopyOriginal': '复制原文', 'ReaderCopyTranslation': '复制译文', 'ReaderCopyBoth': '复制全部',
+    'ReaderCopyName': '复制名字', 'ReaderPeer': '查看此人消息', 'ReaderFriend': '加好友',
+    'ReaderIgnore': '屏蔽', 'ReaderInvite': '邀请组队',
+    'ReaderParty': '队伍与团队', 'ReaderGuild': '公会', 'ReaderSession': '全部会话', 'ReaderOpacity': '背景透明度', 'ReaderLock': '锁定窗口',
+    **{'ReaderRow' + str(i): '...' for i in range(1, 13)},
 }
 THEMES = (
     ('Warm', '0x88392D23', '0xC0FFD18A', '0xC848362A', '0xD0241E19'),
@@ -64,7 +72,7 @@ def build_dependencies():
     """Only actual public build inputs, never installed addon/player state."""
     paths = [HERE / name for name in SOURCE_NAMES]
     paths += [HERE / name for name in ('BuildArtwork.cs', 'Bridge.lua',
-                                      'ChatCapture.lua', 'build_package.py', 'theme_art.py')]
+                                      'ChatCapture.lua', 'NativeChatColors.json', 'build_package.py', 'theme_art.py')]
     paths.append(ROOT / 'wizard_ru2.png')
     paths += sorted((HERE / 'GameArt').glob('*.bin'))
     paths += sorted((HERE / 'GameArt').glob('*.xdb'))
@@ -156,6 +164,23 @@ def atomic_write(path, content, encoding='utf-8'):
     atomic_bytes(path, content.encode(encoding))
 
 
+def native_chat_colors():
+    """Audited native filter defaults; never load player configuration at build time."""
+    catalog = json.loads((HERE / 'NativeChatColors.json').read_text(encoding='utf-8'))
+    colors = catalog.get('colors')
+    allowed = {'LogColorBlack', 'LogColorBlue', 'LogColorBrown', 'LogColorCian',
+               'LogColorCyan', 'LogColorGold', 'LogColorGreen', 'LogColorLightGreen',
+               'LogColorLightRed', 'LogColorMagenta', 'LogColorOrange', 'LogColorPink',
+               'LogColorRed', 'LogColorSlateBlue', 'LogColorViolet', 'LogColorWhite',
+               'LogColorYellow'}
+    if catalog.get('schema') != 1 or not isinstance(colors, dict) or len(colors) != 116:
+        raise RuntimeError('Native chat color catalog must contain the 116 audited filter keys.')
+    for key, value in colors.items():
+        if not re.fullmatch(r'(?:players|npc|system|combat|astral)_[a-z0-9_]{1,72}', key) or value not in allowed:
+            raise RuntimeError('Invalid native chat filter/color in public catalog.')
+    return colors
+
+
 def generate_addon(destination):
     """Generate only public addon resources; safe to call in isolated tests."""
     destination = Path(destination)
@@ -172,6 +197,11 @@ def generate_addon(destination):
     bridge = (HERE / 'Bridge.lua').read_text(encoding='ascii')
     if bridge.count('__ADDON_VERSION__') != 1:
         raise RuntimeError('Display Lua must contain exactly one build-version placeholder.')
+    if bridge.count('-- __NATIVE_CHAT_COLORS__') != 1:
+        raise RuntimeError('Display Lua must contain exactly one native-color catalog placeholder.')
+    colors = native_chat_colors()
+    color_lua = '\n'.join('  ' + key + '="' + value + '",' for key, value in sorted(colors.items()))
+    bridge = bridge.replace('-- __NATIVE_CHAT_COLORS__', color_lua)
     write('Bridge.lua', bridge.replace('__ADDON_VERSION__', VERSION), 'ascii')
     write('ChatCapture.lua', (HERE / 'ChatCapture.lua').read_text(encoding='ascii'), 'ascii')
     def themed_panels(suffix):
@@ -195,9 +225,9 @@ def generate_addon(destination):
         'ComposeState': (28, compose_y + 128, 644, 20),
         'ComposeFooter': (28, compose_y + 156, 644, 20),
     }
-    children = list(reader_panels) + list(settings_panels) + list(compose_panels) + list(input_panels) + list(resize_panels) + list(menu_panels) + ['ServiceAlert', 'ComposeTitle', 'ComposeState', 'ComposeFooter', 'ComposeInput'] + [ 'DragHandle', 'ResizeHandle', 'ResizeGrip', 'ScrollBar', 'Title', 'Status', 'Page', 'SettingsTitle', 'SettingsHint', 'FontLabel', 'FontValue', 'DisplayLabel', 'ThemeLabel', 'SettingsFooter'] + ['Line' + str(i) for i in range(1, 13)] + list(BUTTONS)
+    children = list(reader_panels) + list(settings_panels) + list(compose_panels) + list(input_panels) + list(resize_panels) + list(menu_panels) + ['ItemIconTemplate', 'ItemIconMetric', 'ServiceAlert', 'ComposeTitle', 'ComposeState', 'ComposeFooter', 'ComposeInput', 'ReaderTitle', 'ReaderHint', 'ReaderInput'] + [ 'DragHandle', 'ResizeHandle', 'ResizeGrip', 'ScrollBar', 'Title', 'Status', 'Page', 'SettingsTitle', 'SettingsHint', 'FontLabel', 'FontValue', 'DisplayLabel', 'ThemeLabel', 'SettingsFooter'] + ['Line' + str(i) for i in range(1, 13)] + list(BUTTONS)
     def resource(name):
-        return name + ('.(WidgetDiscreteScrollBar).xdb' if name == 'ScrollBar' else '.(WidgetDiscreteSlider).xdb' if name == 'ScrollSlider' else '.(WidgetButton).xdb' if name == 'ScrollSliderButton' or name in BUTTONS else '.(WidgetPanel).xdb' if name in ('DragHandle', 'ResizeHandle') or name in reader_panels or name in settings_panels or name in compose_panels or name in input_panels or name in resize_panels or name in menu_panels else '.(WidgetEditLine).xdb' if name == 'ComposeInput' else '.(WidgetTextView).xdb')
+        return name + ('.(WidgetDiscreteScrollBar).xdb' if name == 'ScrollBar' else '.(WidgetDiscreteSlider).xdb' if name == 'ScrollSlider' else '.(WidgetButton).xdb' if name == 'ScrollSliderButton' or name in BUTTONS else '.(WidgetPanel).xdb' if name in ('DragHandle', 'ResizeHandle', 'ItemIconTemplate') or name in reader_panels or name in settings_panels or name in compose_panels or name in input_panels or name in resize_panels or name in menu_panels else '.(WidgetEditLine).xdb' if name in ('ComposeInput', 'ReaderInput') else '.(WidgetTextView).xdb')
     refs = ''.join('<Item href="' + resource(name) + '"/>' for name in children)
     write('MainForm.(WidgetForm).xdb', '''<?xml version="1.0" encoding="UTF-8"?>
 <WidgetForm><Name>LB_Allods_ChatBridge</Name><Priority>1000</Priority><Children>''' + refs + '''</Children>
@@ -263,13 +293,14 @@ def generate_addon(destination):
             # Neutral white ModernFill keeps the actual selected color, unlike
             # the shaded button tile which would darken pastel pink to brown.
             write(theme + 'Button' + state + '.(WidgetLayerTiledTexture).xdb', rounded_layer('ModernFill', tint))
-    write('ButtonFormat.txt', "<header color='0xFFE6D3A0' alignx='center' fontsize='15' shadow='1'><r name='button_label'/></header>", 'utf-16')
-    write('ButtonPressedFormat.txt', "<header color='0xFFFFFFFF' alignx='center' fontsize='15' shadow='1'><r name='button_label'/></header>", 'utf-16')
-    write('ModernButtonFormat.txt', "<header color='0xFF2A1D24' alignx='center' fontsize='15' shadow='0'><r name='button_label'/></header>", 'utf-16')
+    write('ButtonFormat.txt', "<header color='0xFFE6D3A0' alignx='center' fontsize='17' shadow='1'><r name='button_label'/></header>", 'utf-16')
+    write('ButtonPressedFormat.txt', "<header color='0xFFFFFFFF' alignx='center' fontsize='17' shadow='1'><r name='button_label'/></header>", 'utf-16')
+    write('ModernButtonFormat.txt', "<header color='0xFF2A1D24' alignx='center' fontsize='17' shadow='0'><r name='button_label'/></header>", 'utf-16')
     # Public EditLine schema: complete local cursor/selection layers prevent
     # a blank cursor reference from making the edit control unusable.
     for name, color in (('ComposeCursor', '0xFFFFFFFF'), ('ComposeCursorHidden', '0x00FFFFFF'), ('ComposeSelection', '0xFF3266B8'), ('ComposeInputBackground', '0xFF15202E')):
         write(name + '.(WidgetLayerSimpleTexture).xdb', '<?xml version="1.0" encoding="UTF-8"?><WidgetLayerSimpleTexture><Color>' + color + '</Color><BlendEffect>BLEND_EFFECT_ALPHABLND</BlendEffect><Scaling>true</Scaling><textureItem href="ThemeFill.(UISingleTexture).xdb"/></WidgetLayerSimpleTexture>')
+    write('ItemIcon.(WidgetLayerSimpleTexture).xdb', '<?xml version="1.0" encoding="UTF-8"?><WidgetLayerSimpleTexture><Color>0xFFFFFFFF</Color><Grayed>false</Grayed><BlendEffect>BLEND_EFFECT_ALPHABLND</BlendEffect><Scaling>true</Scaling><lazyLoad>false</lazyLoad></WidgetLayerSimpleTexture>')
     # Slider/button descriptions are templates instantiated internally by the
     # scrollbar, never independent children visible at the form's origin.
     for name in children + ['ScrollSlider', 'ScrollSliderButton']:
@@ -297,9 +328,16 @@ def generate_addon(destination):
             layers = '<BackLayer href="' + native_layer + '"/>' if theme is None else '<BackLayer href="' + theme + surface_suffix + '.(WidgetLayerTiledTexture).xdb"/><FrontLayer href="' + theme + 'Background.(WidgetLayerTiledTexture).xdb"/>'
             x, y, width, height = (0, 0, 700, 200) if reader else (28, compose_y + 42, 644, 36) if editing else (8, compose_y, 684, 186) if composing else (8, 56, 684, 218)
             write(resource(name), '<?xml version="1.0" encoding="UTF-8"?><WidgetPanel><Name>' + name + '</Name><Priority>' + ('10' if reader else '210' if editing else '100') + '</Priority>' + layers + '<Placement><X><Pos>' + str(x) + '</Pos><Size>' + str(width) + '</Size></X><Y><Pos>' + str(y) + '</Pos><Size>' + str(height) + '</Size></Y></Placement><Visible>' + ('true' if name == 'ReaderPanel' else 'false') + '</Visible><TransparentInput>' + ('true' if reader or editing else 'false') + '</TransparentInput><PickChildrenOnly>' + ('true' if reader or editing else 'false') + '</PickChildrenOnly></WidgetPanel>')
-        elif name == 'ComposeInput':
-            write(resource(name), '''<?xml version="1.0" encoding="UTF-8"?>
-<WidgetEditLine><Name>ComposeInput</Name><Priority>250</Priority><BackLayer href="ComposeCursorHidden.(WidgetLayerSimpleTexture).xdb"/><Placement><X><Pos>28</Pos><Size>644</Size></X><Y><Pos>238</Pos><Size>36</Size></Y></Placement><Visible>false</Visible><Enabled>true</Enabled><TabOrder>1</TabOrder><TransparentInput>false</TransparentInput><Cursor1Layer href="ComposeCursor.(WidgetLayerSimpleTexture).xdb"/><Cursor2Layer href="ComposeCursorHidden.(WidgetLayerSimpleTexture).xdb"/><CursorWidth>2</CursorWidth><CursorChangeTimeMs>500</CursorChangeTimeMs><ReactionEsc>compose_escape</ReactionEsc><ReactionEnter>compose_enter</ReactionEnter><ReactionChanged>compose_changed</ReactionChanged><reactionPaste>compose_changed</reactionPaste><TextStyle><multiline>false</multiline><wrapText>false</wrapText><ellipsis>false</ellipsis><Align>ALIGNY_MIDDLE</Align></TextStyle><isPassword>false</isPassword><maxSymbolsCount>1500</maxSymbolsCount><canPaste>true</canPaste><filterAlias/><globalClassName>EditLineGlobal</globalClassName><selectionClassName>EditLineSelection</selectionClassName><selectionLayer href="ComposeSelection.(WidgetLayerSimpleTexture).xdb"/></WidgetEditLine>''')
+        elif name in ('ComposeInput', 'ReaderInput'):
+            edit_xml = '''<?xml version="1.0" encoding="UTF-8"?>
+<WidgetEditLine><Name>ComposeInput</Name><Priority>250</Priority><BackLayer href="ComposeCursorHidden.(WidgetLayerSimpleTexture).xdb"/><Placement><X><Pos>28</Pos><Size>644</Size></X><Y><Pos>238</Pos><Size>36</Size></Y></Placement><Visible>false</Visible><Enabled>true</Enabled><TabOrder>1</TabOrder><TransparentInput>false</TransparentInput><Cursor1Layer href="ComposeCursor.(WidgetLayerSimpleTexture).xdb"/><Cursor2Layer href="ComposeCursorHidden.(WidgetLayerSimpleTexture).xdb"/><CursorWidth>2</CursorWidth><CursorChangeTimeMs>500</CursorChangeTimeMs><ReactionEsc>compose_escape</ReactionEsc><ReactionEnter>compose_enter</ReactionEnter><ReactionChanged>compose_changed</ReactionChanged><reactionPaste>compose_changed</reactionPaste><TextStyle><multiline>false</multiline><wrapText>false</wrapText><ellipsis>false</ellipsis><Align>ALIGNY_MIDDLE</Align></TextStyle><isPassword>false</isPassword><maxSymbolsCount>1500</maxSymbolsCount><canPaste>true</canPaste><filterAlias/><globalClassName>EditLineGlobal</globalClassName><selectionClassName>EditLineSelection</selectionClassName><selectionLayer href="ComposeSelection.(WidgetLayerSimpleTexture).xdb"/></WidgetEditLine>'''
+            if name == 'ReaderInput':
+                edit_xml = edit_xml.replace('<Name>ComposeInput</Name>', '<Name>ReaderInput</Name>').replace('<Priority>250</Priority>', '<Priority>450</Priority>').replace('compose_escape', 'reader_input_escape').replace('compose_enter', 'reader_input_enter').replace('compose_changed', 'reader_input_changed').replace('<maxSymbolsCount>1500</maxSymbolsCount>', '<maxSymbolsCount>8000</maxSymbolsCount>')
+            write(resource(name), edit_xml)
+        elif name == 'ItemIconTemplate':
+            write(resource(name), '<?xml version="1.0" encoding="UTF-8"?><WidgetPanel><Name>ItemIconTemplate</Name><Priority>221</Priority><BackLayer href="ItemIcon.(WidgetLayerSimpleTexture).xdb"/><Placement><X><Pos>0</Pos><Size>20</Size></X><Y><Pos>0</Pos><Size>20</Size></Y></Placement><Visible>false</Visible><TransparentInput>true</TransparentInput><PickChildrenOnly>true</PickChildrenOnly></WidgetPanel>')
+        elif name == 'ItemIconMetric':
+            write(resource(name), '<?xml version="1.0" encoding="UTF-8"?><WidgetTextView><Name>ItemIconMetric</Name><Priority>219</Priority><Placement><X><Pos>0</Pos><Size>40</Size></X><Y><Pos>0</Pos><Size>40</Size></Y></Placement><Visible>false</Visible><TransparentInput>true</TransparentInput></WidgetTextView>')
         elif name == 'DragHandle':
             write(resource(name), '''<?xml version="1.0" encoding="UTF-8"?>
 <WidgetPanel><Name>DragHandle</Name><Priority>200</Priority><Placement><X><Pos>12</Pos><Size>448</Size></X><Y><Pos>8</Pos><Size>32</Size></Y></Placement><TransparentInput>false</TransparentInput><PickChildrenOnly>false</PickChildrenOnly></WidgetPanel>''')
@@ -322,7 +360,7 @@ def generate_addon(destination):
             x, y, width, height = (604, 4, 88, 30) if name == 'Settings' else (510, 4, 88, 30) if name == 'Clear' else (12, 78, 84, 26)
             x, y, width, height = compose_layout.get(name, (x, y, width, height))
             theme_option = name.startswith('Theme') and name != 'ThemeSelect'
-            priority = 410 if theme_option else 300 if name == 'ThemeSelect' else 250
+            priority = 450 if name.startswith('Reader') and not name.startswith('ReaderRow') and name != 'ReaderOpacity' else 410 if theme_option else 300 if name == 'ThemeSelect' else 250
             if name == 'ThemeSelect':
                 x, y, width, height = 156, 165, 516, 32
             elif theme_option:
@@ -345,7 +383,7 @@ def generate_addon(destination):
             y, height = (12, 30) if name == 'Title' else (40, 24) if name == 'Status' else (70, 28) if name in ('SettingsTitle', 'SettingsHint', 'FontLabel', 'DisplayLabel', 'SettingsFooter') else (64 + (int(name[4:]) - 1) * 24, 24) if name.startswith('Line') else (274, 24)
             x, y, width, height = compose_layout.get(name, (18, y, 864, height))
             write(name + '.(WidgetTextView).xdb', '''<?xml version="1.0" encoding="UTF-8"?>
-<WidgetTextView><Name>''' + name + '''</Name><Priority>220</Priority><Placement><X><Pos>''' + str(x) + '''</Pos><Size>''' + str(width) + '''</Size></X><Y><Pos>''' + str(y) + '''</Pos><Size>''' + str(height) + '''</Size></Y></Placement><TransparentInput>''' + ('false' if name.startswith('Line') else 'true') + '''</TransparentInput>''' + ('<pickObjectsOnly>true</pickObjectsOnly>' if name.startswith('Line') else '') + '''</WidgetTextView>''')
+<WidgetTextView><Name>''' + name + '''</Name><Priority>''' + ('440' if name in ('ReaderTitle', 'ReaderHint') else '220') + '''</Priority><Placement><X><Pos>''' + str(x) + '''</Pos><Size>''' + str(width) + '''</Size></X><Y><Pos>''' + str(y) + '''</Pos><Size>''' + str(height) + '''</Size></Y></Placement><TransparentInput>''' + ('false' if name.startswith('Line') else 'true') + '''</TransparentInput>''' + ('<pickObjectsOnly>true</pickObjectsOnly>' if name.startswith('Line') else '') + '''</WidgetTextView>''')
     for path in destination.glob('*.xdb'):
         for node in ET.parse(path).iter():
             ref = node.get('href')

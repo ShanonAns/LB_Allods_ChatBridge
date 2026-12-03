@@ -2,7 +2,7 @@
 from pathlib import Path
 import subprocess
 
-CHECKS = ('object', 'history', 'transport', 'discovery', 'provider', 'lifetime')
+CHECKS = ('object', 'history', 'transport', 'discovery', 'provider', 'lifetime', 'reader')
 
 
 def main():

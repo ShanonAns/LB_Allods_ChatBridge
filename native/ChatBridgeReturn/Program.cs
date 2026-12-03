@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -12,7 +12,16 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 namespace ChatBridgeReturn {
-public sealed class Row { public string id, who, original, chinese, objects, translatedObjects; public long order,capturedAtMs; public int channel=-1,attempts; public bool automatic; public DateTime queuedUtc; }
+public sealed class Row {
+    public string id,who,original,chinese,objects,translatedObjects;
+    public string direction,recipient,shard,senderUnique,recipientUnique,kind,translationState,sourceId,session,nativeStyle;
+    public long order,capturedAtMs;public int channel=-1,attempts;public bool automatic;public DateTime queuedUtc;
+    public Row Clone() {return (Row)MemberwiseClone();}
+}
+public sealed class ReaderOptions {
+    public int historyLimit=80;
+    public bool social,progress,partyLoot;
+}
 public sealed class GameDraft {
     public readonly string Id,Text,Gbk,Language;
     public readonly DateTime CreatedUtc;
@@ -160,6 +169,18 @@ public static class Bridge {
     public static bool TryCapturedAt(string value,out long capturedAtMs) {
         capturedAtMs=0;return !String.IsNullOrEmpty(value)&&Regex.IsMatch(value,@"\A(?:0|[1-9][0-9]{0,15})\z")&&Int64.TryParse(value,NumberStyles.None,CultureInfo.InvariantCulture,out capturedAtMs)&&capturedAtMs<=ChatObjects.MaximumSafeInteger;
     }
+    public static int NormalizeHistoryLimit(int value) {return value==160||value==320?value:80;}
+    static string SafeEnum(string value,string pattern,string fallback) {return Regex.IsMatch(value??"",pattern)?value:fallback;}
+    static string BoundedMetadata(string value,int maximum) {
+        value=value??"";if(GameDraftEncoding.GetByteCount(value)>maximum||Regex.IsMatch(value,@"[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]"))throw new IOException("聊天身份信息无效，未更新游戏文件。");return value;
+    }
+    static int TranslationRank(string state) {return state=="ready"?4:state=="failed"||state=="dropped"||state=="paused"?3:state=="original"?2:1;}
+    public static List<Row> UpsertRows(IList<Row> existing,IEnumerable<Row> updates) {
+        var result=new List<Row>();var indices=new Dictionary<string,int>(StringComparer.Ordinal);
+        foreach(Row row in existing) {if(row==null)continue;Row copy=row.Clone();if(ValidRowId(copy.id)&&indices.ContainsKey(copy.id)) {result[indices[copy.id]]=copy;continue;}if(ValidRowId(copy.id))indices[copy.id]=result.Count;result.Add(copy);}
+        foreach(Row row in updates) {if(row==null)continue;Row copy=row.Clone();int index;if(ValidRowId(copy.id)&&indices.TryGetValue(copy.id,out index)) {Row previous=result[index];if(TranslationRank(previous.translationState)>TranslationRank(copy.translationState))continue;if(previous.order>0)copy.order=previous.order;result[index]=copy;}else {if(ValidRowId(copy.id))indices[copy.id]=result.Count;result.Add(copy);}}
+        result.Sort(delegate(Row left,Row right) {return left.order.CompareTo(right.order);});return result;
+    }
     public static int NormalizeGameFontSize(int value) {return Math.Max(14,Math.Min(30,value))/2*2;}
     public static List<Row> ReadRows(string root) {
         string file=Path.Combine(Addon(root),"Initial.lua");Plain(Path.GetDirectoryName(file));
@@ -168,24 +189,26 @@ public static class Bridge {
         string data=File.ReadAllText(file);
         var revision=Regex.Match(data,@"\brevision=""([A-Za-z0-9_-]{1,80})""");string oldRevision=revision.Success?revision.Groups[1].Value:"empty";
         bool oldestFirst=Regex.IsMatch(data,@"\browOrder=""oldest-first""");int index=0;
-        foreach(Match m in Regex.Matches(data,@"\{who=""(?<who>[0-9A-F]*)"",orig=""(?<orig>[0-9A-F]*)"",zh=""(?<zh>[0-9A-F]*)""(?:,channel=(?<channel>-?\d+))?(?:,id=""(?<id>[^""\r\n]*)"")?(?:,order=(?<order>-?\d+))?(?:,capturedAtMs=(?<capturedAtMs>[^,}\r\n]{1,80}))?(?:,objects=""(?<objects>[0-9A-Fa-f,;]*)"",translatedObjects=""(?<translatedObjects>[0-9A-Fa-f,;]*)"")?\}")) {
+        foreach(Match m in Regex.Matches(data,@"\{who=""(?<who>[0-9A-F]*)"",orig=""(?<orig>[0-9A-F]*)"",zh=""(?<zh>[0-9A-F]*)""(?:,channel=(?<channel>-?\d+))?(?:,id=""(?<id>[^""\r\n]*)"")?(?:,order=(?<order>-?\d+))?(?:,capturedAtMs=(?<capturedAtMs>[^,}\r\n]{1,80}))?(?:,objects=""(?<objects>[0-9A-Fa-f,;]*)"",translatedObjects=""(?<translatedObjects>[0-9A-Fa-f,;]*)"")?(?:,direction=""(?<direction>in|out|none)"",recipient=""(?<recipient>[0-9A-F]{0,480})"",shard=""(?<shard>[0-9A-F]{0,480})"",senderUnique=""(?<senderUnique>[0-9A-F]{0,512})"",recipientUnique=""(?<recipientUnique>[0-9A-F]{0,512})"",kind=""(?<kind>whisper|player|system|npc|combat)"",translationState=""(?<translationState>original|pending|ready|failed|dropped|paused)"",sourceId=""(?<sourceId>[0-9A-F]{0,512})"",session=""(?<session>[0-9A-F]{0,512})""(?:,nativeStyle=""(?<nativeStyle>[^""\r\n]*)"")?)?\}")) {
             index++;int channel=-1;if(m.Groups["channel"].Success)Int32.TryParse(m.Groups["channel"].Value,out channel);
             string id=m.Groups["id"].Success?m.Groups["id"].Value:null;if(!ValidRowId(id))id="legacy-"+oldRevision+"-"+index.ToString(CultureInfo.InvariantCulture);
             long order=0;if(m.Groups["order"].Success)Int64.TryParse(m.Groups["order"].Value,out order);if(order<0||order>MaximumRowOrder)order=0;
             long capturedAtMs=0;if(m.Groups["capturedAtMs"].Success&&!TryCapturedAt(m.Groups["capturedAtMs"].Value,out capturedAtMs))capturedAtMs=0;
-            var row=new Row{id=id,order=order,capturedAtMs=capturedAtMs,channel=channel,who=Unhex(m.Groups["who"].Value),original=Unhex(m.Groups["orig"].Value),chinese=Unhex(m.Groups["zh"].Value),objects=m.Groups["objects"].Value,translatedObjects=m.Groups["translatedObjects"].Value};
+            var row=new Row{id=id,order=order,capturedAtMs=capturedAtMs,channel=channel,who=Unhex(m.Groups["who"].Value),original=Unhex(m.Groups["orig"].Value),chinese=Unhex(m.Groups["zh"].Value),objects=m.Groups["objects"].Value,translatedObjects=m.Groups["translatedObjects"].Value,
+                direction=m.Groups["direction"].Value,recipient=Unhex(m.Groups["recipient"].Value),shard=Unhex(m.Groups["shard"].Value),senderUnique=Unhex(m.Groups["senderUnique"].Value),recipientUnique=Unhex(m.Groups["recipientUnique"].Value),kind=m.Groups["kind"].Value,translationState=m.Groups["translationState"].Value,sourceId=Unhex(m.Groups["sourceId"].Value),session=Unhex(m.Groups["session"].Value),nativeStyle=CaptureProtocol.IsNativeStyleKey(m.Groups["nativeStyle"].Value)?m.Groups["nativeStyle"].Value:null};
             List<ChatObjectSpan> spans;if(!ChatObjects.TryRead(row.original,row.objects,out spans))row.objects=null;if(!ChatObjects.TryRead(row.chinese,row.translatedObjects,out spans))row.translatedObjects=null;rows.Add(row);
         }
         if(!oldestFirst)rows.Reverse();
-        rows=RetainHistory(rows);
+        int historyLimit=80;var limitMatch=Regex.Match(data,@"\bhistoryLimit=(80|160|320)\b");if(limitMatch.Success)Int32.TryParse(limitMatch.Groups[1].Value,out historyLimit);rows=RetainHistory(rows,historyLimit);
         for(int i=0;i<rows.Count;i++)if(rows[i].order==0)rows[i].order=i+1;
         return rows;
     }
     // Hidden high-volume categories have their own retention caps so they do
     // not replace the entire player conversation while a filter is closed.
-    public static List<Row> RetainHistory(IList<Row> values) {
+    public static List<Row> RetainHistory(IList<Row> values,int historyLimit=MaximumHistoryRows) {
+        historyLimit=NormalizeHistoryLimit(historyLimit);
         var retained=new List<Row>();int routine=0,combat=0;
-        for(int i=values.Count-1;i>=0&&retained.Count<MaximumHistoryRows;i--) {
+        for(int i=values.Count-1;i>=0&&retained.Count<historyLimit;i--) {
             Row row=values[i];bool isRoutine=row.channel==-10101||row.channel==-10102;
             bool isCombat=CaptureProtocol.IsCombatChannel(row.channel);
             if(isRoutine&&routine>=MaximumRoutineHistoryRows||isCombat&&combat>=MaximumCombatHistoryRows)continue;
@@ -205,7 +228,7 @@ public static class Bridge {
         lua.Append("}");
     }
     public static long UnixMilliseconds(DateTime value) {return (long)(value.ToUniversalTime()-new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc)).TotalMilliseconds;}
-    public static string Publish(string root, IList<Row> rows, bool capture, bool auto, int refreshSeconds=3, int gameFontSize=22, long settingsRevision=0, GameDraft draft=null,ComposeStatus compose=null,ServiceStatus service=null,IList<int> observedChannels=null,IList<int> hiddenChannels=null,long channelRevision=0,long highlightRevision=0,bool highlightEnabled=false,string highlightKeywords="",string highlightColor="gold",int queueCount=0,int queueCapacity=200,int oldestWaitSeconds=0,string queueState=null,bool showTimestamp=false,bool showChannel=true,bool showNickname=true,bool assistantConnected=false,long processingStartedAtMs=0,IList<Row> retainedRows=null,bool gameClockConfirmed=false,long gamePublishedAtMs=0) {
+    public static string Publish(string root, IList<Row> rows, bool capture, bool auto, int refreshSeconds=3, int gameFontSize=22, long settingsRevision=0, GameDraft draft=null,ComposeStatus compose=null,ServiceStatus service=null,IList<int> observedChannels=null,IList<int> hiddenChannels=null,long channelRevision=0,long highlightRevision=0,bool highlightEnabled=false,string highlightKeywords="",string highlightColor="gold",int queueCount=0,int queueCapacity=200,int oldestWaitSeconds=0,string queueState=null,bool showTimestamp=false,bool showChannel=true,bool showNickname=true,bool assistantConnected=false,long processingStartedAtMs=0,IList<Row> retainedRows=null,bool gameClockConfirmed=false,long gamePublishedAtMs=0,int historyLimit=MaximumHistoryRows,ReaderOptions notifications=null) {
         string target=Addon(root);Plain(target);
         if(!OwnedMarker(target)) throw new IOException("请先安装 LB_Allods_ChatBridge。");
         DateTime publishedUtc=DateTime.UtcNow;long publishedAtMs=UnixMilliseconds(publishedUtc);
@@ -226,6 +249,8 @@ public static class Bridge {
            .Append(",processingStartedAtMs=").Append(processingStartedAtMs.ToString(CultureInfo.InvariantCulture))
            .Append(",gameClockConfirmed=").Append(gameClockConfirmed?"true":"false")
            .Append(",gamePublishedAtMs=").Append(gamePublishedAtMs.ToString(CultureInfo.InvariantCulture));
+        historyLimit=NormalizeHistoryLimit(historyLimit);notifications=notifications??new ReaderOptions();
+        lua.Append(",historyLimit=").Append(historyLimit).Append(",notifications={social=").Append(notifications.social?"true":"false").Append(",progress=").Append(notifications.progress?"true":"false").Append(",partyLoot=").Append(notifications.partyLoot?"true":"false").Append("}");
         AppendChannels(lua,"observedChannels",observedChannels);AppendChannels(lua,"hiddenChannels",null);
         if(service!=null) {
             string message=service.Message??"";
@@ -244,7 +269,7 @@ public static class Bridge {
             if(draft!=null&&draft.Id==compose.DraftRevision)lua.Append(",composeDraftRevision=\"").Append(draft.Id).Append("\"");
         }
         lua.Append(",settings={fontSize=").Append(gameFontSize).Append(",showTimestamp=").Append(showTimestamp?"true":"false").Append(",showChannel=").Append(showChannel?"true":"false").Append(",showNickname=").Append(showNickname?"true":"false").Append(",highlightEnabled=").Append(highlightEnabled?"true":"false").Append(",highlightKeywordsGbk=\"").Append(highlightHex).Append("\",highlightColor=\"").Append(highlightColor).Append("\"},rowOrder=\"oldest-first\",rows={\n");
-        var ids=new HashSet<string>(StringComparer.Ordinal);var retained=RetainHistory(rows);var encodedRows=new List<string>();
+        var ids=new HashSet<string>(StringComparer.Ordinal);var retained=RetainHistory(rows,historyLimit);var encodedRows=new List<string>();
         int payloadBytes=Encoding.UTF8.GetByteCount(lua.ToString())+Encoding.UTF8.GetByteCount("}})\n");
         for(int i=0;i<retained.Count;i++) {
             Row r=retained[i];if(!ValidRowId(r.id)||!ids.Add(r.id)) {r.id=Guid.NewGuid().ToString("N");ids.Add(r.id);}
@@ -253,7 +278,9 @@ public static class Bridge {
             string who=Hex(r.who),original=Hex(r.original),chinese=Hex(r.chinese);
             if(who.Length>16000||original.Length>16000||chinese.Length>16000)throw new IOException("译文字段超过安全大小上限，未更新游戏文件。");
             ChatObjects.Read(r.original,r.objects);ChatObjects.Read(r.chinese,r.translatedObjects);
-            string encoded="{who=\""+who+"\",orig=\""+original+"\",zh=\""+chinese+"\",channel="+r.channel+",id=\""+r.id+"\",order="+r.order.ToString(CultureInfo.InvariantCulture)+",capturedAtMs="+r.capturedAtMs.ToString(CultureInfo.InvariantCulture)+",objects=\""+(r.objects??"")+"\",translatedObjects=\""+(r.translatedObjects??"")+"\"},\n";
+            if(!String.IsNullOrEmpty(r.nativeStyle)&&!CaptureProtocol.IsNativeStyleKey(r.nativeStyle))throw new IOException("聊天颜色分类无效，未更新游戏文件。");
+            string direction=SafeEnum(r.direction,@"\A(in|out|none)\z","none"),kind=SafeEnum(r.kind,@"\A(whisper|player|system|npc|combat)\z",CaptureProtocol.IsNpcChannel(r.channel)?"npc":CaptureProtocol.IsCombatChannel(r.channel)?"combat":CaptureProtocol.IsSystemChannel(r.channel)?"system":"player"),state=SafeEnum(r.translationState,@"\A(original|pending|ready|failed|dropped|paused)\z","original");
+            string encoded="{who=\""+who+"\",orig=\""+original+"\",zh=\""+chinese+"\",channel="+r.channel+",id=\""+r.id+"\",order="+r.order.ToString(CultureInfo.InvariantCulture)+",capturedAtMs="+r.capturedAtMs.ToString(CultureInfo.InvariantCulture)+",objects=\""+(r.objects??"")+"\",translatedObjects=\""+(r.translatedObjects??"")+"\",direction=\""+direction+"\",recipient=\""+Hex(BoundedMetadata(r.recipient,240))+"\",shard=\""+Hex(BoundedMetadata(r.shard,240))+"\",senderUnique=\""+Hex(BoundedMetadata(r.senderUnique,256))+"\",recipientUnique=\""+Hex(BoundedMetadata(r.recipientUnique,256))+"\",kind=\""+kind+"\",translationState=\""+state+"\",sourceId=\""+Hex(BoundedMetadata(r.sourceId,256))+"\",session=\""+Hex(BoundedMetadata(r.session,256))+"\""+(String.IsNullOrEmpty(r.nativeStyle)?"":",nativeStyle=\""+r.nativeStyle+"\"")+"},\n";
             encodedRows.Add(encoded);payloadBytes+=Encoding.UTF8.GetByteCount(encoded);
         }
         // Keep whole newest records. Never shorten text or object identities.
@@ -347,6 +374,7 @@ public static class Program {
             if(args.Length==1&&args[0]=="--history-tests") {HistoryTests.Run();return 0;}
             if(args.Length==1&&args[0]=="--object-tests") {ChatObjectTests.Run();return 0;}
             if(args.Length==1&&args[0]=="--transport-tests") {TransportTests.Run();return 0;}
+            if(args.Length==1&&args[0]=="--reader-tests") {ReaderLibraryTests.Run();return 0;}
             if(args.Length==1&&args[0]=="--package-tests") {Distribution.RunPackageTests();return 0;}
             if(args.Length==1&&args[0]=="--discovery-tests") {DiscoveryTests.Run();return 0;}
             if(args.Length==1&&args[0]=="--provider-tests") {TranslationServices.RunTests();return 0;}
@@ -386,6 +414,23 @@ namespace ChatBridgeReturn {
 public static class HistoryTests {
     static void Check(bool condition,string message) {if(!condition)throw new InvalidOperationException("History fixture: "+message);}
     static string Line(string name,int channel=-1,string extra="") {return "{who=\""+Bridge.Hex(name)+"\",orig=\""+Bridge.Hex("same original")+"\",zh=\""+Bridge.Hex("相同译文")+"\",channel="+channel+extra+"},\n";}
+    static void NativeStyleHistoryFixture(string root,string file) {
+        var styled=new Row{id="native-color",channel=-10101,original="money fixture",chinese="money fixture",nativeStyle="system_money_avatar",order=1};
+        var rows=new[]{styled,new Row{id="legacy-color",channel=-10100,original="legacy fixture",chinese="legacy fixture",order=2},new Row{id="future-color",channel=-10100,original="future fixture",chinese="future fixture",nativeStyle="future_native_color",order=3}};
+        Bridge.Publish(root,rows,true,true);string payload=File.ReadAllText(file);var read=Bridge.ReadRows(root);
+        Check(read.Count==3&&read[0].nativeStyle=="system_money_avatar"&&read[1].nativeStyle==null&&read[2].nativeStyle=="future_native_color"&&read[0].channel==-10101,"native color history lost keys, invented a legacy key or changed classification");
+        Check(Regex.Matches(payload,",nativeStyle=").Count==2,"legacy history was given an empty native color field");
+        Bridge.Publish(root,read,false,true);Check(Bridge.ReadRows(root)[0].nativeStyle=="system_money_avatar","restart/republish discarded native color key");payload=File.ReadAllText(file);
+        foreach(string bad in new[]{"LogColorYellow","system.notice","system notice","<span>","system_notice\"",new String('a',81)}) {
+            styled.nativeStyle=bad;bool rejected=false;try {Bridge.Publish(root,new[]{styled},true,true);}catch(IOException) {rejected=true;}
+            Check(rejected&&File.ReadAllText(file)==payload,"invalid native color replaced existing history");
+        }
+        foreach(string bad in new[]{"LogColorYellow","<span>",new String('a',81)}) {
+            File.WriteAllText(file,payload.Replace("nativeStyle=\"system_money_avatar\"","nativeStyle=\""+bad+"\""));read=Bridge.ReadRows(root);
+            Check(read.Count==3&&read[0].nativeStyle==null&&read[0].original=="money fixture"&&read[2].nativeStyle=="future_native_color","invalid persisted native color removed source text or survived validation");
+        }
+        Console.WriteLine("PASS: native color key history/restart roundtrip, no fabricated legacy style, invalid-key atomic publication rejection and text-preserving invalid-history fallback");
+    }
     static void ClockSerializationFixture(string root,string file) {
         Bridge.Publish(root,new Row[0],true,true);string payload=File.ReadAllText(file);
         Check(payload.Contains("gameClockConfirmed=false,gamePublishedAtMs=0"),"legacy/default publication invented game-clock confirmation");
@@ -471,7 +516,7 @@ public static class HistoryTests {
             string toggleJson=new JavaScriptSerializer().Serialize(toggles);var savedToggles=new JavaScriptSerializer().Deserialize<UiPreferences>(toggleJson);Check(savedToggles.ShowTimestamp&&!savedToggles.ShowChannel&&!savedToggles.ShowNickname,"reading toggles did not survive preference serialization");
             for(int size=14;size<=30;size+=2) {Bridge.Publish(root,new Row[0],false,true,gameFontSize:size,showTimestamp:true,showChannel:false,showNickname:false);string reading=File.ReadAllText(file);Check(reading.Contains("settings={fontSize="+size+",showTimestamp=true,showChannel=false,showNickname=false"),"valid 14..30 even font or independent reading toggles were normalized away");}
             Bridge.Publish(root,new Row[0],false,true);Check(File.ReadAllText(file).Contains("settings={fontSize=22,showTimestamp=false,showChannel=true,showNickname=true"),"default reading publication changed");
-            ClockSerializationFixture(root,file);
+            NativeStyleHistoryFixture(root,file);ClockSerializationFixture(root,file);
             Console.WriteLine("PASS: captured event times survive publish/restart without fake legacy timestamps; reading toggle defaults/preferences and 14..30 fonts preserved");
             Console.WriteLine("PASS: old newest-first migration, oldest-first bounded 80-record retention, stable unique row ids, unsafe id rejection, 0..9e15 order metadata, routine/combat retention caps and complete-record 200 KB budgeting, exact 16-digit item identities and safe invalid-field rejection, complete history roundtrip and republish; isolated fixture only");
         } finally {

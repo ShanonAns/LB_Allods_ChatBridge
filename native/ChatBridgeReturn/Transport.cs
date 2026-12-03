@@ -1,6 +1,7 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -47,16 +48,23 @@ public static class CaptureProtocol {
     static readonly Regex Current = new Regex(@"CBRETURN\|(?<kind>CHAT2|SEEN2)\|(?<session>[A-Za-z0-9_-]{1,80})\|(?<seq>\d{1,12})\|(?<channel>-?\d{1,9})(?:\|(?<who>[A-Fa-f0-9]{0,480})\|(?<text>[A-Fa-f0-9]{2,16000}))?\s*$", RegexOptions.Compiled);
     static readonly Regex Objects = new Regex(@"CBRETURN\|(?<kind>CHAT3|CHAT4)\|(?<session>[A-Za-z0-9_-]{1,80})\|(?<seq>\d{1,12})\|(?<channel>-?\d{1,9})\|(?<who>[A-Fa-f0-9]{0,480})\|(?<text>[A-Fa-f0-9]{2,16000})\|(?<objects>[0-9A-Fa-f,;]{1,4096})[ \t\r]*$",RegexOptions.Compiled);
     static readonly Regex Timestamped = new Regex(@"CBRETURN\|CHAT5\|(?<session>[A-Za-z0-9_-]{1,80})\|(?<seq>\d{1,12})\|(?<channel>-?\d{1,9})\|(?<capturedAtMs>[0-9]{1,16})\|(?<who>[A-Fa-f0-9]{0,480})\|(?<text>[A-Fa-f0-9]{2,16000})\|(?<objects>[0-9A-Fa-f,;]{0,4096})[ \t\r]*$",RegexOptions.Compiled);
+    static readonly Regex Identified = new Regex(@"CBRETURN\|CHAT6\|(?<session>[A-Za-z0-9_-]{1,80})\|(?<seq>\d{1,12})\|(?<channel>-?\d{1,9})\|(?<capturedAtMs>[0-9]{1,16})\|(?<who>[A-Fa-f0-9]{0,480})\|(?<text>[A-Fa-f0-9]{2,16000})\|(?<objects>[0-9A-Fa-f,;]{0,4096})\|(?<direction>in|out|none)\|(?<recipient>[A-Fa-f0-9]{0,480})\|(?<shard>[A-Fa-f0-9]{0,480})\|(?<senderUnique>[A-Fa-f0-9]{0,512})\|(?<recipientUnique>[A-Fa-f0-9]{0,512})\|(?<messageKind>whisper|player|system|npc|combat)(?:\|(?<gameSession>[A-Fa-f0-9]{0,512})(?:\|(?<nativeStyle>[a-z][a-z0-9_]{0,79}))?)?[ \t\r]*$",RegexOptions.Compiled);
     static readonly Regex Legacy = new Regex(@"CBRETURN\|CHAT\|(-?\d{1,9})\|([A-Fa-f0-9]{0,480})\|([A-Fa-f0-9]{2,16000})\s*$", RegexOptions.Compiled);
+    public static bool IsNativeStyleKey(string value) {return value!=null&&Regex.IsMatch(value,@"\A[a-z][a-z0-9_]{0,79}\z");}
     public static bool TryRead(string line, out CaptureEvent result) {
-        result=null;if(line==null||line.Length>22000)return false;int channel;var timed=Timestamped.Match(line);var rich=timed.Success?timed:Objects.Match(line);
+        result=null;if(line==null||line.Length>26000)return false;int channel;var identified=Identified.Match(line);var timed=identified.Success?identified:Timestamped.Match(line);var rich=timed.Success?timed:Objects.Match(line);if(line.Length>22000&&!identified.Success)return false;
         if(rich.Success&&Int32.TryParse(rich.Groups["channel"].Value,out channel)) {
             try {
                 long capturedAtMs=0;if(timed.Success&&!Bridge.TryCapturedAt(timed.Groups["capturedAtMs"].Value,out capturedAtMs))return false;
                 var row=new Row{channel=channel,capturedAtMs=capturedAtMs,who=Bridge.Unhex(rich.Groups["who"].Value),original=Bridge.Unhex(rich.Groups["text"].Value),objects=rich.Groups["objects"].Value,automatic=true};
                 List<ChatObjectSpan> spans;if(!ChatObjects.TryRead(row.original,row.objects,out spans)||(!timed.Success&&spans.Count==0))return false;
                 bool interactiveFormat=timed.Success||rich.Groups["kind"].Value=="CHAT4";foreach(var span in spans)if(span.HasInteractionMetadata!=interactiveFormat)return false;
-                result=new CaptureEvent{Channel=channel,Id=rich.Groups["session"].Value+":"+rich.Groups["seq"].Value,Row=row};return true;
+                if(identified.Success) {
+                    row.direction=identified.Groups["direction"].Value;row.recipient=Bridge.Unhex(identified.Groups["recipient"].Value);row.shard=Bridge.Unhex(identified.Groups["shard"].Value);row.senderUnique=Bridge.Unhex(identified.Groups["senderUnique"].Value);row.recipientUnique=Bridge.Unhex(identified.Groups["recipientUnique"].Value);row.kind=identified.Groups["messageKind"].Value;row.session=Bridge.Unhex(identified.Groups["gameSession"].Value);row.nativeStyle=identified.Groups["nativeStyle"].Success?identified.Groups["nativeStyle"].Value:null;
+                    foreach(string field in new[]{row.recipient,row.shard,row.senderUnique,row.recipientUnique,row.session})if(Regex.IsMatch(field,@"[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]"))return false;
+                }
+                row.sourceId=rich.Groups["session"].Value+":"+rich.Groups["seq"].Value;
+                result=new CaptureEvent{Channel=channel,Id=row.sourceId,Row=row};return true;
             }catch(FormatException) {return false;}
         }
         var m=Current.Match(line);
@@ -117,6 +125,23 @@ public static class TranslationLanguage {
     };
     static bool Han(int value) {return value>=0x3400&&value<=0x9FFF||value>=0xF900&&value<=0xFAFF||value>=0x20000&&value<=0x323AF;}
     static int Scalar(string value,int index) {return Char.IsSurrogatePair(value,index)?Char.ConvertToUtf32(value,index):value[index];}
+    // Script eligibility only: ASCII words are English candidates, not proof of
+    // language. Unknown scripts stay visible locally rather than consume quota.
+    public static string IncomingSource(string value) {
+        if(String.IsNullOrWhiteSpace(value)||ShouldSkipChinese(value))return null;
+        string visible;try {visible=Markup.Replace(value," ").Normalize(NormalizationForm.FormC);}catch(ArgumentException) {return null;}
+        bool russian=false,english=false;
+        for(int i=0;i<visible.Length;i++) {
+            int scalar=Scalar(visible,i);
+            if(Char.IsLetter(visible,i)) {
+                if(scalar>='A'&&scalar<='Z'||scalar>='a'&&scalar<='z')english=true;
+                else if(scalar>=0x0410&&scalar<=0x044F||scalar==0x0401||scalar==0x0451)russian=true;
+                else if(!Han(scalar))return null;
+            }
+            if(Char.IsSurrogatePair(visible,i))i++;
+        }
+        return russian?"ru":english?"en":null;
+    }
     // A conservative heuristic, not a language detector: Chinese names do not suppress foreign speech.
     public static bool ShouldSkipChinese(string value) {
         if(String.IsNullOrWhiteSpace(value))return false;
@@ -152,12 +177,13 @@ public sealed class ChatBuffer {
     readonly LinkedList<Row> pending=new LinkedList<Row>();
     readonly Queue<Row> ready=new Queue<Row>();
     readonly HashSet<string> recent=new HashSet<string>(); readonly Queue<string> order=new Queue<string>();
+    readonly HashSet<string> displayedIds=new HashSet<string>(StringComparer.Ordinal);readonly Queue<string> displayedOrder=new Queue<string>();
     public readonly SortedDictionary<int,long> Channels=new SortedDictionary<int,long>();
     public int Capacity=200;public long OrderSequence;
     // Translation eligibility is separate from reception and original display.
     // Every non-reserved signed player channel remains eligible.
     public bool AcceptsChannel(int channel) {return !CaptureProtocol.IsDisplayOnlyChannel(channel);}
-    public long Received, Payloads, Filtered, ChineseSkipped, ContentFiltered, Dropped, Paused, Translated, Failed, Retries,Displayed;
+    public long Received, Payloads, Filtered, ChineseSkipped, ContentFiltered, Dropped, Paused, Translated, Failed, Retries,Displayed,DisplayUpdatesDropped;
     public int Count {get {return pending.Count;}}
     public int ReadyCount {get {return ready.Count;}}
     public int OldestWaitSeconds(DateTime nowUtc) {
@@ -169,14 +195,29 @@ public sealed class ChatBuffer {
     public static bool IsOriginalOnly(Row row) {
         return CaptureProtocol.IsDisplayOnlyChannel(row.channel)||ChatObjects.CanCompleteLocally(row,delegate(string prose) {return false;});
     }
+    static string StableId(string source,int start) {
+        using(var hash=SHA256.Create()) {byte[] bytes=hash.ComputeHash(Encoding.UTF8.GetBytes(source+":"+start.ToString(System.Globalization.CultureInfo.InvariantCulture)));var result=new StringBuilder("msg-");foreach(byte value in bytes)result.Append(value.ToString("x2"));return result.ToString();}
+    }
+    void QueueDisplay(Row row) {
+        Row snapshot=row.Clone();
+        if(snapshot.translationState!="ready") {snapshot.chinese=snapshot.original;snapshot.translatedObjects=snapshot.objects;}
+        // Coalesce status changes before publication; snapshots never alias the
+        // translator's mutable work row and retain the same original identity.
+        int count=ready.Count;while(count-->0) {Row previous=ready.Dequeue();if(String.IsNullOrEmpty(snapshot.id)||previous.id!=snapshot.id)ready.Enqueue(previous);}
+        if(ready.Count>=MaximumReadyRows) {Row removed=ready.Dequeue();DisplayUpdatesDropped++;if(removed.translationState=="original")Dropped++;}
+        ready.Enqueue(snapshot);
+    }
     void QueueOriginal(Row row) {
-        row.chinese=row.original;row.translatedObjects=row.objects;
+        row.chinese=row.original;row.translatedObjects=row.objects;row.translationState="original";
         if(row.order<=0)row.order=++OrderSequence;
-        if(ready.Count>=MaximumReadyRows) {ready.Dequeue();Dropped++;}
-        ready.Enqueue(row);
+        QueueDisplay(row);
+    }
+    public void MarkTranslationState(Row row,string state) {
+        if(row==null)return;if(state!="pending"&&state!="failed"&&state!="dropped"&&state!="paused"&&state!="ready")throw new ArgumentException("Unknown translation state.","state");
+        row.translationState=state;QueueDisplay(row);
     }
     public List<Row> ReadyRows() {return new List<Row>(ready);}
-    public void CompleteReady(int count) {while(count-->0&&ready.Count>0) {ready.Dequeue();Displayed++;}}
+    public void CompleteReady(int count) {while(count-->0&&ready.Count>0) {Row row=ready.Dequeue();if(String.IsNullOrEmpty(row.id))Displayed++;else if(displayedIds.Add(row.id)) {Displayed++;displayedOrder.Enqueue(row.id);if(displayedOrder.Count>2048)displayedIds.Remove(displayedOrder.Dequeue());}}}
     public void RetainOriginal(Row row) {QueueOriginal(row);}
     public bool Observe(CaptureEvent item,bool enabled) {
         if(item.Id!=null) {
@@ -191,13 +232,16 @@ public sealed class ChatBuffer {
         var objectSpans=ChatObjects.Read(original,item.Row.objects);
         bool originalOnly=CaptureProtocol.IsDisplayOnlyChannel(item.Channel)||IsOriginalOnly(item.Row);
         if(originalOnly&&!CaptureProtocol.IsDisplayOnlyChannel(item.Channel)&&TranslationLanguage.ShouldSkipChinese(original))ChineseSkipped++;
+        string source=item.Id??("legacy-"+Guid.NewGuid().ToString("N"));string session=item.Row.session??"";
         // Split long input without splitting UTF-16 pairs or protected objects.
         for(int start=0;start<original.Length;) {
             int length=Math.Min(1500,original.Length-start);
             foreach(var span in objectSpans)if(span.Start<start+length&&span.Start+span.Length>start+length) {length=span.Start>start?span.Start-start:span.Length;break;}
             if(start+length<original.Length && Char.IsHighSurrogate(original[start+length-1])) length--;
-            var row=new Row {who=item.Row.who,capturedAtMs=item.Row.capturedAtMs,original=original.Substring(start,length),objects=ChatObjects.Slice(original,objectSpans,start,length),channel=item.Channel,automatic=true,order=++OrderSequence,queuedUtc=DateTime.UtcNow};
-            if(originalOnly)QueueOriginal(row);else if(pending.Count>=Capacity) Dropped++; else pending.AddLast(row);
+            var row=item.Row.Clone();row.id=StableId(source,start);row.sourceId=source;row.session=session;row.capturedAtMs=item.Row.capturedAtMs;row.original=original.Substring(start,length);row.objects=ChatObjects.Slice(original,objectSpans,start,length);row.channel=item.Channel;row.automatic=true;row.order=++OrderSequence;row.queuedUtc=DateTime.UtcNow;
+            if(originalOnly)QueueOriginal(row);
+            else if(pending.Count>=Capacity) {Dropped++;MarkTranslationState(row,"dropped");}
+            else {pending.AddLast(row);MarkTranslationState(row,"pending");}
             start+=length;
         }
         return true;
@@ -214,12 +258,12 @@ public sealed class ChatBuffer {
     }
     public void Retry(Row row) {
         if(IsOriginalOnly(row)) {QueueOriginal(row);return;}
-        if(row.attempts>=2) {Failed++;return;}
-        if(pending.Count>=Capacity) {Failed++;Dropped++;return;}
+        if(row.attempts>=2) {Failed++;MarkTranslationState(row,"failed");return;}
+        if(pending.Count>=Capacity) {Failed++;Dropped++;MarkTranslationState(row,"dropped");return;}
         row.attempts++;Retries++;if(row.queuedUtc==DateTime.MinValue)row.queuedUtc=DateTime.UtcNow;pending.AddFirst(row);
     }
-    public void ClearQueue() {Paused+=pending.Count+ready.Count;pending.Clear();ready.Clear();}
-    public void Trim() {while(pending.Count>Capacity) {pending.RemoveLast();Dropped++;}}
+    public void ClearQueue() {int originals=0;foreach(Row row in ready)if(row.translationState=="original")originals++;Paused+=pending.Count+originals;pending.Clear();ready.Clear();}
+    public void Trim() {while(pending.Count>Capacity) {Row row=pending.Last.Value;pending.RemoveLast();Dropped++;MarkTranslationState(row,"dropped");}}
 }
 public sealed class LogTail {
     string path; long offset; string checkpoint; string pending=""; DateTime created;
@@ -297,6 +341,46 @@ public static class TransportTests {
         var buffer=new ChatBuffer();buffer.Observe(item,true);int count=0;Row row;while((row=buffer.Take())!=null) {Check(row.capturedAtMs==capturedAtMs,"queue segmentation replaced event timestamp");if(count==0) {buffer.Retry(row);Check(buffer.Take().capturedAtMs==capturedAtMs,"retry replaced event timestamp");}count++;}Check(count==3,"timestamped event was truncated or not split");
         Console.WriteLine("PASS: CHAT5 plain/rich capture, canonical safe event milliseconds, no fabricated legacy times, item identity coexistence and unchanged queue/slice/retry timestamps");
     }
+    static void IdentifiedAndImmediate() {
+        string wire="CBRETURN|CHAT6|identified-session|17|77|1796083200123|"+Bridge.Hex("Sender")+"|"+Bridge.Hex(new String('a',1501))+"||out|"+Bridge.Hex("Receiver")+"|"+Bridge.Hex("Server")+"|"+Bridge.Hex("sender-uid")+"|"+Bridge.Hex("recipient-uid")+"|whisper";CaptureEvent capture;
+        Check(CaptureProtocol.TryRead(wire,out capture)&&capture.Row.direction=="out"&&capture.Row.recipient=="Receiver"&&capture.Row.shard=="Server"&&capture.Row.senderUnique=="sender-uid"&&capture.Row.recipientUnique=="recipient-uid"&&capture.Row.kind=="whisper"&&capture.Row.sourceId=="identified-session:17"&&String.IsNullOrEmpty(capture.Row.session),"CHAT6 private identity lost or capture reload mistaken for login session");
+        foreach(string malformed in new[]{wire+"|extra",wire.Replace("|out|","|sideways|"),wire.Replace("|whisper","|unknown"),wire.Replace(Bridge.Hex("Receiver"),"0A"),wire.Replace(Bridge.Hex("sender-uid"),"A")})Check(!CaptureProtocol.TryRead(malformed,out capture),"malformed CHAT6 metadata accepted");
+        string withSession=wire+"|"+Bridge.Hex("game-login-1796080000000");Check(CaptureProtocol.TryRead(withSession,out capture)&&capture.Row.session=="game-login-1796080000000","CHAT6 real game session lost");
+        foreach(string malformedSession in new[]{"A","0A",new String('A',514)})Check(!CaptureProtocol.TryRead(wire+"|"+malformedSession,out capture),"malformed real game session accepted");
+        Check(CaptureProtocol.TryRead(withSession.Replace("identified-session|17", "next-reload|1"),out capture)&&capture.Row.session=="game-login-1796080000000"&&capture.Row.sourceId=="next-reload:1","capture reload changed real game session or reused source identity");
+        Check(CaptureProtocol.TryRead(withSession,out capture),"CHAT6 source fixture changed");var buffer=new ChatBuffer();buffer.Observe(capture,true);Check(buffer.Count==2&&buffer.ReadyCount==2,"foreign originals not immediately displayed beside translation queue");
+        var snapshots=buffer.ReadyRows();Row first=buffer.Take(),second=buffer.Take();
+        Check(first.id!=second.id&&first.sourceId==second.sourceId&&first.order+1==second.order&&first.direction=="out"&&second.recipient=="Receiver"&&second.kind=="whisper"&&first.session=="game-login-1796080000000"&&second.session==first.session,"segmentation lost identity/direction/stable order/game session");
+        Check(snapshots[0].id==first.id&&snapshots[0].chinese==first.original&&snapshots[0].translationState=="pending"&&!Object.ReferenceEquals(snapshots[0],first),"pending original aliases translator row");
+        first.chinese="完成译文";first.translationState="ready";Check(snapshots[0].chinese==first.original&&snapshots[0].translationState=="pending","inflight translation mutated visible snapshot");
+        var rows=Bridge.UpsertRows(new Row[0],snapshots);rows=Bridge.UpsertRows(rows,new[]{first});Check(rows.Count==2&&rows[0].id==first.id&&rows[0].chinese=="完成译文"&&rows[0].order==first.order,"translation duplicated original or moved capture order");
+        rows=Bridge.UpsertRows(rows,snapshots);Check(rows.Count==2&&rows[0].chinese=="完成译文"&&rows[0].translationState=="ready","stale pending snapshot overwrote completed translation");
+        buffer.MarkTranslationState(second,"failed");var failed=buffer.ReadyRows();Check(failed.Count==2&&failed[1].id==second.id&&failed[1].chinese==second.original&&failed[1].translationState=="failed","failure lost original or created new identity");
+        buffer.CompleteReady(buffer.ReadyCount);long displayed=buffer.Displayed;buffer.MarkTranslationState(second,"paused");Check(buffer.ReadyRows()[0].translationState=="paused"&&buffer.ReadyRows()[0].chinese==second.original,"pause did not preserve original");buffer.CompleteReady(1);Check(buffer.Displayed==displayed,"status update counted as a new displayed message");
+        var replay=new ChatBuffer();replay.Observe(capture,true);Check(replay.ReadyRows()[0].id==first.id,"same source acquired different stable row identity");
+        var capped=new ChatBuffer {Capacity=1};capped.Observe(capture,true);Check(capped.Count==1&&capped.ReadyCount==2&&capped.ReadyRows()[1].translationState=="dropped"&&capped.ReadyRows()[1].chinese==second.original,"overflow discarded readable original");
+        Console.WriteLine("PASS: CHAT6 private identity, stable source/part IDs, immediate isolated originals, upsert completion without new unread identity, failure/overflow originals and stale snapshot precedence");
+    }
+    static void NativeStyleProtocol() {
+        Func<string,string,string> envelope=delegate(string messageText,string objectMetadata) {return "CBRETURN|CHAT6|style-session|3|77|1796083200123||"+Bridge.Hex(messageText)+"|"+objectMetadata+"|in|||||player";};
+        string old=envelope("legacy style fixture","");CaptureEvent capture;
+        Check(CaptureProtocol.TryRead(old,out capture)&&capture.Row.nativeStyle==null,"legacy CHAT6 acquired a native style");
+        Check(CaptureProtocol.TryRead(old+"|"+Bridge.Hex("fixture-game"),out capture)&&capture.Row.nativeStyle==null&&capture.Row.session=="fixture-game","session-only CHAT6 acquired a native style");
+        foreach(string key in new[]{"system_money_avatar","future_native_color",new String('a',80)}) {
+            Check(CaptureProtocol.TryRead(old+"||"+key,out capture)&&capture.Row.nativeStyle==key&&capture.Row.session==""&&capture.Row.channel==77,"valid native key or empty game-session boundary lost");
+            Check(CaptureProtocol.TryRead(old+"|"+Bridge.Hex("fixture-game")+"|"+key,out capture)&&capture.Row.nativeStyle==key&&capture.Row.session=="fixture-game","native key changed game-session identity");
+            Check(capture.Row.Clone().nativeStyle==key,"row clone lost native color classification");
+        }
+        foreach(string bad in new[]{"","LogColorYellow","system.notice","system notice","<span>","system_notice|extra",new String('a',81)})Check(!CaptureProtocol.TryRead(old+"||"+bad,out capture),"invalid native style key accepted");
+        Check(!CaptureProtocol.TryRead(old+"|system_notice",out capture),"native style accepted without its game-session field");
+        string itemText="【物品：样式测试装备】",body=new String('a',1499)+itemText+" tail";
+        var span=new ChatObjectSpan{Start=1499,Length=itemText.Length,Color="FF2080FF",ItemId=123456,CapturedWorldMs=3000,CapturedPlayMs=1000,HasInteractionMetadata=true};
+        Check(CaptureProtocol.TryRead(envelope(body,ChatObjects.Encode(body,new[]{span}))+"||future_native_color",out capture),"native color and object metadata did not coexist");
+        var buffer=new ChatBuffer();buffer.Observe(capture,true);var snapshots=buffer.ReadyRows();Row first=buffer.Take(),second=buffer.Take();
+        Check(first!=null&&second!=null&&buffer.Take()==null&&first.nativeStyle=="future_native_color"&&second.nativeStyle==first.nativeStyle&&snapshots[0].nativeStyle==first.nativeStyle&&snapshots[1].nativeStyle==first.nativeStyle,"split queue or original snapshot lost native style");
+        var objects=ChatObjects.Read(second.original,second.objects);Check(objects.Count==1&&objects[0].ItemId==123456&&objects[0].Color=="FF2080FF"&&second.channel==77,"native style altered item quality, identity or channel");
+        Console.WriteLine("PASS: optional CHAT6 native color keys with old/session-only compatibility, bounded shape validation, unknown-key transport and unchanged split/item/snapshot/channel metadata");
+    }
     static void AllPlayerChannels() {
         var buffer=new ChatBuffer();
         buffer.Observe(Payload("channel:one",3021,"party message"),true);
@@ -361,6 +445,13 @@ public static class TransportTests {
         Check(full.Count==1&&full.Dropped==1&&full.Failed==1,"retry overflow invisible");
     }
     static void Languages() {
+        foreach(string local in new[]{"纯中文消息。","123 ×3","https://example.com/path?lang=en","www.example.com/hello","<header name='English'>123</header>","こんにちは","안녕하세요","γειά σου","مرحبا","Привіт друзі","hello і","café français","cafe\u0301","Hello こんにちは","Привет Україна","勇士 こんにちは"}) {
+            Check(TranslationLanguage.IncomingSource(local)==null,"unsupported script/data entered incoming provider: "+local);
+            var direct=new ChatBuffer();direct.Observe(Payload("local:1",77,local),true);
+            Check(direct.Count==0&&direct.ReadyCount==1&&direct.ReadyRows()[0].original==local&&direct.ReadyRows()[0].chinese==local&&direct.Retries==0,"local-only original lost or queued");
+        }
+        foreach(string supported in new[]{"Hello, where is the group?","Привет, герой!","Ёлка и ёж","李明 hello friend","张三 tank heal pls","Привет, hello!","hi https://example.com"})
+            Check(TranslationLanguage.IncomingSource(supported)==(supported.Contains("Привет")||supported.Contains("Ёлка")?"ru":"en"),"English/Russian candidate blocked");
         foreach(string chinese in new[]{"你好，勇士。请前往城堡。","繁體中文也不用翻譯。","你好 John Smith，背包有 [Sword of Light] x3。","HP 100，DPS 200，NPC 等级 20。","欢迎来到 Allods Online。","打开 https://example.com/path 查看帮助","获得【Sword of Light】。","<header name='foreign attribute'>中文正文</header>","我在 LFG 频道等队伍，DPS 已经够了。","队伍还缺一个 DPS，LFM 只是缩写。","说明里的 HP DPS NPC LFG WTS 都不用翻译。","中文说明：lfg lfm wts wtb wtt。","你好 John Smith，获得【Astral Mount】。","<header name='LFM astral'>中文正文</header>"})
             Check(TranslationLanguage.ShouldSkipChinese(chinese),"Chinese text/name/item unnecessarily translated: "+chinese);
         foreach(string foreign in new[]{"Привет, герой!","Hello, where is the castle?","李明: Привет, where is the group?","你好，please help me find the portal.","李明 hello friend","Привет [中文物品]","勇士 こんにちは","勇士 안녕하세요","你好，Where is it?","李明 LFM astral","李明 WTS mount","张三 tank heal pls","张三 TANK HEAL PLS","队员 WTB gear","李明 lfg heroic","李明 pls invite"})
@@ -381,8 +472,8 @@ public static class TransportTests {
         buffer.Observe(Payload("player:chinese-acronyms",98765,"说明里的 HP DPS NPC LFG WTS 都不用翻译。"),true);
         Check(buffer.Count==0&&buffer.ChineseSkipped==2,"Chinese acronym explanation entered the online queue");
         long retries=buffer.Retries,failed=buffer.Failed;
-        buffer.Retry(new Row {channel=-10003,original="Legacy NPC retry"});Check(buffer.Take()==null&&buffer.ReadyCount==5,"NPC retry entered translation or lost its original");
-        buffer.Retry(new Row {channel=-10004,original="DPS"});Check(buffer.TakeMatching(delegate(Row row) {return true;})==null&&buffer.ReadyCount==6&&buffer.Retries==retries&&buffer.Failed==failed,"NPC original changed translation retry/failure counters");
+        buffer.Retry(new Row {channel=-10003,original="Legacy NPC retry"});Check(buffer.Take()==null&&buffer.ReadyCount==8,"NPC retry entered translation or lost its original");
+        buffer.Retry(new Row {channel=-10004,original="DPS"});Check(buffer.TakeMatching(delegate(Row row) {return true;})==null&&buffer.ReadyCount==9&&buffer.Retries==retries&&buffer.Failed==failed,"NPC original changed translation retry/failure counters");
     }
     static void OriginalDisplay() {
         var buffer=new ChatBuffer();long time=1796083200123L;
@@ -392,12 +483,12 @@ public static class TransportTests {
             buffer.Observe(item,true);
         }
         buffer.Observe(Payload("display:chinese",77,"中文聊天原样保留。"),true);
-        Check(buffer.Count==1&&buffer.ReadyCount==13&&buffer.ChineseSkipped==1&&buffer.Retries==0&&buffer.Failed==0&&buffer.Translated==0,"original-only categories occupied translation work/counters");
-        var originals=buffer.ReadyRows();long previous=1;
+        Check(buffer.Count==1&&buffer.ReadyCount==14&&buffer.ChineseSkipped==1&&buffer.Retries==0&&buffer.Failed==0&&buffer.Translated==0,"original-only categories occupied translation work/counters");
+        var originals=buffer.ReadyRows();long previous=0;
         foreach(var row in originals) {Check(row.original==row.chinese&&row.order>previous&&row.automatic,"original display changed text or capture ordering");previous=row.order;}
-        Check(originals[0].capturedAtMs==1796083200123L&&originals[11].capturedAtMs==1796083200134L,"original display changed event time");
-        Check(buffer.ReadyRows().Count==13&&buffer.ReadyCount==13,"unacknowledged display batch was consumed before publication");
-        buffer.CompleteReady(5);Check(buffer.ReadyCount==8&&buffer.Displayed==5&&buffer.ReadyRows()[0]==originals[5],"display acknowledgement removed wrong records");
+        Check(originals[1].capturedAtMs==1796083200123L&&originals[12].capturedAtMs==1796083200134L,"original display changed event time");
+        Check(buffer.ReadyRows().Count==14&&buffer.ReadyCount==14,"unacknowledged display batch was consumed before publication");
+        buffer.CompleteReady(5);Check(buffer.ReadyCount==9&&buffer.Displayed==5&&buffer.ReadyRows()[0]==originals[5],"display acknowledgement removed wrong records");
         string itemText="【物品：保留装备】";var span=new ChatObjectSpan{Start=0,Length=itemText.Length,Color="FF00E526",ItemId=12345,CapturedWorldMs=5000,CapturedPlayMs=1000,HasInteractionMetadata=true};
         string metadata=ChatObjects.Encode(itemText,new[]{span});var linked=Payload("display:item",-10102,itemText);linked.Row.objects=metadata;
         buffer.Observe(linked,true);var last=buffer.ReadyRows()[buffer.ReadyCount-1];
@@ -434,7 +525,7 @@ public static class TransportTests {
         } finally {Directory.Delete(directory,true);}
     }
     public static void Run() {
-        Protocol();TimestampedProtocol();AllPlayerChannels();ComposeProtocol();Buffer();SegmentsAndRetries();Languages();OriginalDisplay();Tail();
+        Protocol();TimestampedProtocol();IdentifiedAndImmediate();NativeStyleProtocol();AllPlayerChannels();ComposeProtocol();Buffer();SegmentsAndRetries();Languages();OriginalDisplay();Tail();
         Console.WriteLine("PASS: protocol current/legacy, negative/unknown channels, malformed hex, event id dedupe, repeated text, 3000-message continuity, Chinese original display/mixed-language, player translation scope and original-only categories, overflow/filter/pause counters, lossless UTF16 segmentation, retry limit, partial/truncated/replaced log files");
     }
 }

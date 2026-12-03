@@ -23,7 +23,7 @@ public static class TranslationServices {
     public static string DisplayName(string provider) {switch(NormalizeProvider(provider)) {case FreeProvider:return "Pollinations AI";case MyMemoryProvider:return "MyMemory";case GoogleProvider:return "Google 网页翻译";default:return "DeepSeek";}}
     public static string ChoiceLabel(string provider) {switch(NormalizeProvider(provider)) {case FreeProvider:return "Pollinations AI · 免费／慢速";case MyMemoryProvider:return "MyMemory · 免费／每日限额";case GoogleProvider:return "Google 网页翻译 · 免费／实验";default:return "DeepSeek · 自己的密钥";}}
     public static string Description(string provider) {switch(NormalizeProvider(provider)) {
-        case FreeProvider:return "免费 AI，无需密钥。每 IP 至少间隔 45 秒、每天最多 100 次；本程序间隔 46 秒。游戏语境较自然，排队可能较久。";
+        case FreeProvider:return "免费 AI，无需密钥；实际限额以服务为准，本程序每次请求至少间隔 46 秒。游戏语境较自然，排队可能较久。";
         case MyMemoryProvider:return "官方免费接口，无需密钥；匿名每天 5000 字符。程序按俄语／英语翻译，长对话会分段，每段至少间隔 3 秒。常规机翻，黑话不如 AI；不能保证 3 秒返回。";
         case GoogleProvider:return "免费网页翻译接口（非官方、实验），无需密钥。程序每次请求至少间隔 2 秒；网络可达时通常较快，但可能限流、不可达或改版失效，不能保证 3 秒返回。";
         default:return "使用自己的 DeepSeek 密钥，按账户用量计费。游戏语境与黑话更自然；响应仍受网络和服务负载影响，不能保证 3 秒返回。";
@@ -48,28 +48,62 @@ public static class TranslationServices {
         }
         return "翻译未完成，请打开助手检查连接状态和服务设置后重试。";
     }
-    public static async Task<string> Translate(string input,string provider,string key,CancellationToken cancellation=default(CancellationToken)) {
+    public static async Task<string> Translate(string input,string provider,string key,CancellationToken cancellation=default(CancellationToken),TranslationCache cache=null) {
         cancellation.ThrowIfCancellationRequested();
         if(String.IsNullOrWhiteSpace(input)||input.Length>1500)throw new ArgumentException("请填写 1 至 1500 个字符。");
-        if(TranslationLanguage.ShouldSkipChinese(input))return input;
+        if(TranslationLanguage.IncomingSource(input)==null)return input;
         string exact;if(GameGlossary.TryTranslateExact(input,out exact))return exact;
         provider=NormalizeProvider(provider);
         if(RequiresKey(provider)) {if(!DeepSeekSettings.ValidKey(key))throw new ArgumentException("请粘贴完整的 DeepSeek 密钥。");Reserve(provider);string result=await Bridge.Translate(input,DeepSeekSettings.Endpoint,DeepSeekSettings.Model,key,cancellation);cancellation.ThrowIfCancellationRequested();return result;}
         if(provider==MyMemoryProvider) {
-            string source=MyMemorySource(input);var parts=SplitMyMemory(input);var result=new StringBuilder();
-            for(int i=0;i<parts.Count;i++) {
-                cancellation.ThrowIfCancellationRequested();
-                string local;if(!Regex.IsMatch(parts[i],@"[\p{L}]")||TranslationLanguage.ShouldSkipChinese(parts[i])) {result.Append(parts[i]);continue;}if(GameGlossary.TryTranslateExact(parts[i],out local)) {result.Append(local);continue;}
-                if(i>0) {int wait=RemainingMilliseconds(provider);if(wait>0)await Task.Delay(wait+10,cancellation);}
-                Reserve(provider);string address="https://api.mymemory.translated.net/get?q="+Uri.EscapeDataString(parts[i])+"&langpair="+Uri.EscapeDataString(source+"|zh-CN")+"&mt=1";
-                result.Append(ParseMyMemory(await Request(address,null,provider,30000,cancellation)));
-                if(result.Length>2500)throw new IOException("译文过长，未发布本次结果。");
-            }
-            return ValidChinese(result.ToString());
+            bool requested=false;
+            return await TranslateMyMemory(input,cache,cancellation,async delegate(string part,string source,CancellationToken token) {
+                // App waits for the first request. Only later real requests in
+                // this message wait here; cache/local hits reserve no interval.
+                if(requested) {int wait=RemainingMilliseconds(provider);if(wait>0)await Task.Delay(wait+10,token);}
+                token.ThrowIfCancellationRequested();Reserve(provider);requested=true;
+                string address="https://api.mymemory.translated.net/get?q="+Uri.EscapeDataString(part)+"&langpair="+Uri.EscapeDataString(source+"|zh-CN")+"&mt=1";
+                return ParseMyMemory(await Request(address,null,provider,30000,token));
+            });
         }
         Reserve(provider);
         if(provider==GoogleProvider)return ParseGoogle(await Request("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q="+Uri.EscapeDataString(input),null,provider,20000,cancellation));
         return ParseResponse(await Request(FreeEndpoint,RequestBody(input),provider,45000,cancellation));
+    }
+    static bool TryLocalMyMemoryPart(string part,string source,TranslationCache cache,bool remember,out string translated) {
+        translated=null;if(source==null) {translated=part;return true;}
+        return GameGlossary.TryTranslateExact(part,out translated)||remember&&cache.TryGetMyMemorySegment(source,"zh-CN",part,out translated);
+    }
+    // A reassembled cache hit is still local: App must not wait for the remote
+    // gate or clear an existing service warning when no request was necessary.
+    internal static bool TryCachedMyMemory(string input,TranslationCache cache,out string translated) {
+        translated=null;if(cache==null||String.IsNullOrWhiteSpace(input)||input.Length>1500)return false;
+        var parts=SplitMyMemory(input);if(parts.Count<2)return false;var result=new StringBuilder();
+        foreach(string part in parts) {
+            string local;if(!TryLocalMyMemoryPart(part,TranslationLanguage.IncomingSource(part),cache,true,out local))return false;
+            result.Append(local);if(result.Length>2500)return false;
+        }
+        try {translated=ValidChinese(result.ToString());return true;}catch(IOException) {return false;}
+    }
+    // Pure orchestration seam: tests supply an offline fetch with no network or
+    // delays. Cache each successful long-message segment before a later one can
+    // fail, so a retry spends quota only on the remaining segments.
+    internal static async Task<string> TranslateMyMemory(string input,TranslationCache cache,CancellationToken cancellation,Func<string,string,CancellationToken,Task<string>> fetch) {
+        cancellation.ThrowIfCancellationRequested();
+        if(String.IsNullOrWhiteSpace(input)||input.Length>1500)throw new ArgumentException("请填写 1 至 1500 个字符。");
+        if(fetch==null)throw new ArgumentNullException("fetch");
+        var parts=SplitMyMemory(input);var result=new StringBuilder();bool remember=cache!=null&&parts.Count>1;
+        foreach(string part in parts) {
+            cancellation.ThrowIfCancellationRequested();string source=TranslationLanguage.IncomingSource(part),translated;
+            if(!TryLocalMyMemoryPart(part,source,cache,remember,out translated)) {
+                translated=ValidChinese(await fetch(part,source,cancellation));
+                cancellation.ThrowIfCancellationRequested();
+                if(remember)cache.StoreMyMemorySegment(source,"zh-CN",part,translated);
+            }
+            result.Append(translated);
+            if(result.Length>2500)throw new IOException("译文过长，未发布本次结果。");
+        }
+        cancellation.ThrowIfCancellationRequested();return ValidChinese(result.ToString());
     }
     // Incoming Chinese is skipped; player-authored drafts use an explicit target.
     public static string NormalizeGameLanguage(string targetLanguage) {
@@ -143,11 +177,7 @@ public static class TranslationServices {
     static string ParseMyMemoryGame(string raw,bool part=false,string targetLanguage="ru") {
         targetLanguage=NormalizeGameLanguage(targetLanguage);
         try {
-            var obj=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(raw);object quota,status;
-            if(obj.TryGetValue("quotaFinished",out quota)&&String.Equals(Convert.ToString(quota),"true",StringComparison.OrdinalIgnoreCase))throw new DeepSeekException(429,"MyMemory 今日免费额度已用完，请稍后重试或手动换服务。",TranslationFailureKind.QuotaExhausted);
-            if(!obj.TryGetValue("responseStatus",out status)||Convert.ToString(status)!="200") {if(status!=null&&(Convert.ToString(status)=="429"||Convert.ToString(status)=="403"))throw new DeepSeekException(429,"MyMemory 免费额度或请求频率受限，请稍后重试或手动换服务。",TranslationFailureKind.QuotaOrRateLimited);throw new FormatException();}
-            var data=(Dictionary<string,object>)obj["responseData"];string translated=WebUtility.HtmlDecode(data["translatedText"] as string);
-            if((translated??"").TrimStart().StartsWith("MYMEMORY WARNING",StringComparison.OrdinalIgnoreCase))throw new DeepSeekException(429,"MyMemory 免费额度或请求频率受限，请稍后重试或手动换服务。",TranslationFailureKind.QuotaOrRateLimited);
+            string translated=MyMemoryText(raw);
             return ValidateGameText(translated,!part,targetLanguage);
         }catch(DeepSeekException) {throw;}catch(Exception ex) {if(ex is OutOfMemoryException||ex is StackOverflowException)throw;throw new IOException("MyMemory 没有返回可用的单行"+GameLanguageName(targetLanguage)+"草稿，未填入游戏。");}
     }
@@ -172,10 +202,15 @@ public static class TranslationServices {
                     }
                 }
             }catch(WebException ex) {
-                cancellation.ThrowIfCancellationRequested();var response=ex.Response as HttpWebResponse;int status=response==null?0:(int)response.StatusCode;if(response!=null)response.Dispose();bool limited=status==402||status==429;
-                throw new DeepSeekException(limited?429:0,DisplayName(provider)+(limited?" 免费额度或请求频率受限，请稍后重试或手动换服务。":" 暂未连接"+(status>0?"（HTTP "+status+"）":"（连接或超时）")+"，请稍后重试或手动换服务。")+"不会自动使用收费服务。",limited?TranslationFailureKind.QuotaOrRateLimited:TranslationFailureKind.Unknown);
+                cancellation.ThrowIfCancellationRequested();var response=ex.Response as HttpWebResponse;int status=response==null?0:(int)response.StatusCode;if(response!=null)response.Dispose();
+                throw HttpFailure(status,provider);
             }catch {cancellation.ThrowIfCancellationRequested();throw;}
         }
+    }
+    static DeepSeekException HttpFailure(int status,string provider) {
+        // A forbidden/rate-limited response alone does not prove daily quota.
+        bool limited=status==402||status==403||status==429;
+        return new DeepSeekException(limited?429:0,DisplayName(provider)+(limited?" 免费额度、访问权限或请求频率受限，请稍后重试或手动换服务。":" 暂未连接"+(status>0?"（HTTP "+status+"）":"（连接或超时）")+"，请稍后重试或手动换服务。")+"不会自动使用收费服务。",limited?TranslationFailureKind.QuotaOrRateLimited:TranslationFailureKind.Unknown);
     }
     static string ValidChinese(string value) {string result=(value??"").Trim();if(result.Length==0||result.Length>2500||!Regex.IsMatch(result,@"[㐀-鿿]")||result.IndexOf('\0')>=0)throw new IOException("服务没有返回可用的中文，未发布本次结果。");return result.Replace("\r"," ").Replace("\n"," ");}
     static string ParseResponse(string raw) {
@@ -186,18 +221,24 @@ public static class TranslationServices {
         try {var root=(IList)new JavaScriptSerializer().DeserializeObject(raw);var segments=(IList)root[0];var text=new StringBuilder();foreach(object item in segments) {var segment=(IList)item;if(segment.Count>0&&segment[0] is string)text.Append((string)segment[0]);else throw new FormatException();}return ValidChinese(text.ToString());}
         catch(Exception ex) {if(ex is OutOfMemoryException||ex is StackOverflowException)throw;throw new IOException("Google 网页接口没有返回可用的中文；接口可能改版，未发布本次结果。");}
     }
-    static string ParseMyMemory(string raw) {
-        try {
-            var obj=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(raw);object quota,status;
-            if(obj.TryGetValue("quotaFinished",out quota)&&String.Equals(Convert.ToString(quota),"true",StringComparison.OrdinalIgnoreCase))throw new DeepSeekException(429,"MyMemory 今日免费额度已用完（匿名每天 5000 字符），请明天重试或手动换服务；不会自动付费。",TranslationFailureKind.QuotaExhausted);
-            if(!obj.TryGetValue("responseStatus",out status)||Convert.ToString(status)!="200") {if(status!=null&&(Convert.ToString(status)=="429"||Convert.ToString(status)=="403"))throw new DeepSeekException(429,"MyMemory 免费额度或请求频率受限，请稍后重试或手动换服务。",TranslationFailureKind.QuotaOrRateLimited);throw new FormatException();}
-            var data=(Dictionary<string,object>)obj["responseData"];return ValidChinese(WebUtility.HtmlDecode(data["translatedText"] as string));
-        }catch(DeepSeekException) {throw;}catch(Exception ex) {if(ex is OutOfMemoryException||ex is StackOverflowException)throw;throw new IOException("MyMemory 没有返回可用的中文，未发布本次结果。");}
+    static DeepSeekException MyMemoryLimit(bool daily) {return new DeepSeekException(429,daily?"MyMemory 今日免费额度已用完，额度恢复后重试或手动换服务；不会自动付费。":"MyMemory 免费额度或请求频率受限，请稍后重试或手动换服务。",daily?TranslationFailureKind.QuotaExhausted:TranslationFailureKind.QuotaOrRateLimited);}
+    static bool MyMemoryWarning(string value) {return (value??"").TrimStart().StartsWith("MYMEMORY WARNING",StringComparison.OrdinalIgnoreCase);}
+    static bool MyMemoryDailyWarning(string value) {return MyMemoryWarning(value)&&value.IndexOf("YOU USED ALL AVAILABLE FREE TRANSLATIONS FOR TODAY",StringComparison.OrdinalIgnoreCase)>=0;}
+    static string MyMemoryText(string raw) {
+        var obj=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(raw);object quota,status,details,value;
+        if(obj.TryGetValue("quotaFinished",out quota)&&String.Equals(Convert.ToString(quota),"true",StringComparison.OrdinalIgnoreCase))throw MyMemoryLimit(true);
+        string detail=obj.TryGetValue("responseDetails",out details)?WebUtility.HtmlDecode(details as string):null;
+        string translated=null;
+        if(obj.TryGetValue("responseData",out value)) {var data=value as Dictionary<string,object>;if(data!=null&&data.TryGetValue("translatedText",out value))translated=WebUtility.HtmlDecode(value as string);}
+        // Check notices even with responseStatus=200 or an absent quota flag.
+        if(MyMemoryDailyWarning(translated)||MyMemoryDailyWarning(detail))throw MyMemoryLimit(true);
+        if(MyMemoryWarning(translated)||MyMemoryWarning(detail))throw MyMemoryLimit(false);
+        if(!obj.TryGetValue("responseStatus",out status)||Convert.ToString(status)!="200") {if(status!=null&&(Convert.ToString(status)=="429"||Convert.ToString(status)=="403"))throw MyMemoryLimit(false);throw new FormatException();}
+        return translated;
     }
-    static string MyMemorySource(string input) {
-        if(Regex.IsMatch(input,@"[Ѐ-ӿ]"))return "ru";
-        if(Regex.IsMatch(input,"[A-Za-z]"))return "en";
-        throw new IOException("MyMemory 模式目前用于俄语／英语，请为其他语言手动选择另一翻译服务。");
+    static string ParseMyMemory(string raw) {
+        try {return ValidChinese(MyMemoryText(raw));}
+        catch(DeepSeekException) {throw;}catch(Exception ex) {if(ex is OutOfMemoryException||ex is StackOverflowException)throw;throw new IOException("MyMemory 没有返回可用的中文，未发布本次结果。");}
     }
     static List<string> SplitMyMemory(string input) {
         var result=new List<string>();int start=0;
@@ -210,7 +251,7 @@ public static class TranslationServices {
         return result;
     }
     public static void RunTests() {
-        RunComposeFailureTests();
+        RunComposeFailureTests();RunMyMemoryLimitTests();RunMyMemoryCacheTests().GetAwaiter().GetResult();
         DeepSeekSettings.RunTests();GameGlossary.RunTests();
         if(RequiresKey(FreeProvider)||RequiresKey(GoogleProvider)||RequiresKey(MyMemoryProvider)||!RequiresKey(DeepSeekProvider)||MinimumIntervalSeconds(FreeProvider)!=46||NormalizeProvider("unknown")!=DefaultProvider||ProviderIds.Length!=4)throw new Exception("Provider defaults failed");
         foreach(string provider in ProviderIds)if(Translate("这是一句中文 NPC 对话。",provider,"UNUSED PRIVATE KEY").GetAwaiter().GetResult()!="这是一句中文 NPC 对话。"||Translate("спс",provider,"").GetAwaiter().GetResult()!="谢谢")throw new Exception("Chinese/glossary made a network request");
@@ -222,7 +263,8 @@ public static class TranslationServices {
         foreach(string bad in new[]{"{}","{\"choices\":[]}","{\"choices\":[{\"message\":{\"content\":\"not translated\"}}]}"}) {bool rejected=false;try {ParseResponse(bad);}catch(IOException){rejected=true;}if(!rejected)throw new Exception("Invalid AI response accepted");}
         foreach(string bad in new[]{"{}","[]","[[[\"not translated\",\"original\"]]]"}) {bool rejected=false;try {ParseGoogle(bad);}catch(IOException){rejected=true;}if(!rejected)throw new Exception("Invalid Google response accepted");}
         string longText=String.Concat(new string[]{new string('Я',230)," text 😀 ",new string('я',400)});var chunks=SplitMyMemory(longText);if(String.Concat(chunks.ToArray())!=longText||chunks.Count<2)throw new Exception("MyMemory splitting lost text");foreach(string chunk in chunks)if(Encoding.UTF8.GetByteCount(chunk)>480)throw new Exception("MyMemory byte limit exceeded");
-        if(MyMemorySource("Hello, traveler.")!="en"||MyMemorySource("Привет, путник.")!="ru")throw new Exception("MyMemory source selection failed");
+        if(TranslationLanguage.IncomingSource("Hello, traveler.")!="en"||TranslationLanguage.IncomingSource("Привет, путник.")!="ru")throw new Exception("MyMemory source selection failed");
+        foreach(string unsupported in new[]{"こんにちは","مرحبا","café français","123 ×3"})foreach(string provider in ProviderIds)if(Translate(unsupported,provider,"UNUSED PRIVATE KEY").GetAwaiter().GetResult()!=unsupported||NextAvailableAt(provider)!=DateTime.MinValue)throw new Exception("Unsupported incoming language consumed a request interval");
         bool cancelled=false;using(var cancellation=new CancellationTokenSource()) {cancellation.Cancel();try {Translate("Hello, traveler. Where is the group meeting?",MyMemoryProvider,"",cancellation.Token).GetAwaiter().GetResult();}catch(OperationCanceledException) {cancelled=true;}}if(!cancelled)throw new Exception("Cancelled translation attempted a request");
         // Outgoing fixtures never contact a provider or the game.
         var serializer=new JavaScriptSerializer();
@@ -286,6 +328,65 @@ public static class TranslationServices {
         lock(Gate) {AllowedAt.Clear();}
         Console.WriteLine("PASS: outgoing Russian parsers, mixed Latin names, quota/status warnings, command/control/Chinese rejection, cancelled inputs, shared direction gates and concurrent reservation; no network");
         Console.WriteLine("PASS: three free choices / explicit paid DeepSeek, Chinese and 140 glossary phrases stay local; real-shaped Google segments and MyMemory quota fixtures, bounded parsers, UTF-8-preserving long dialogue splitting; no network");
+    }
+    static async Task RunMyMemoryCacheTests() {
+        string first=new string('Я',240),second=new string('e',480),input=first+second,found;
+        var cache=new TranslationCache();int firstCalls=0,secondCalls=0;DateTime allowed=NextAvailableAt(MyMemoryProvider);
+        Func<string,string,CancellationToken,Task<string>> fetch=delegate(string part,string source,CancellationToken token) {
+            if(part==first) {if(source!="ru")throw new Exception("Russian segment source changed");firstCalls++;return Task.FromResult("第一段");}
+            if(part!=second||source!="en")throw new Exception("English segment inherited Russian source");
+            secondCalls++;if(secondCalls==1)throw new IOException("OFFLINE SECOND SEGMENT FAILURE");return Task.FromResult("第二段");
+        };
+        bool failed=false;try {await TranslateMyMemory(input,cache,CancellationToken.None,fetch);}catch(IOException) {failed=true;}
+        if(!failed||firstCalls!=1||secondCalls!=1||cache.Count!=1||!cache.TryGetMyMemorySegment("ru","zh-CN",first,out found)||found!="第一段")throw new Exception("Successful segment lost after a later failure");
+        if(TryCachedMyMemory(input,cache,out found))throw new Exception("Incomplete segments bypassed missing remote work");
+        string translated=await TranslateMyMemory(input,cache,CancellationToken.None,fetch);
+        if(translated!="第一段第二段"||firstCalls!=1||secondCalls!=2||cache.Count!=2)throw new Exception("Retry re-requested an already successful segment");
+        translated=await TranslateMyMemory(input,cache,CancellationToken.None,delegate(string part,string source,CancellationToken token) {throw new Exception("Cached segment called fetch");});
+        if(translated!="第一段第二段"||NextAvailableAt(MyMemoryProvider)!=allowed)throw new Exception("Cache/offline seam reserved a provider interval");
+        if(!TryCachedMyMemory(input,cache,out found)||found!="第一段第二段"||NextAvailableAt(MyMemoryProvider)!=allowed)throw new Exception("Assembled cache hit missed or reserved remote service");
+        if(TryCachedMyMemory("Hello",cache,out found)||TryCachedMyMemory(new string('e',1501),cache,out found)||TryCachedMyMemory(input,null,out found))throw new Exception("Invalid/single-segment cache probe accepted");
+        cache.Clear();int invalidCalls=0;failed=false;
+        try {await TranslateMyMemory(input,cache,CancellationToken.None,delegate(string part,string source,CancellationToken token) {invalidCalls++;return Task.FromResult("not translated");});}catch(IOException) {failed=true;}
+        if(!failed||invalidCalls!=1||cache.Count!=0)throw new Exception("Invalid segment was cached");
+        await TranslateMyMemory(input,cache,CancellationToken.None,delegate(string part,string source,CancellationToken token) {invalidCalls++;return Task.FromResult("有效译文");});
+        if(invalidCalls!=3||cache.Count!=2)throw new Exception("Invalid segment was reused on retry");
+        cache.Clear();bool cancelled=false;int cancelledCalls=0;
+        using(var cts=new CancellationTokenSource()) {
+            try {await TranslateMyMemory(input,cache,cts.Token,delegate(string part,string source,CancellationToken token) {cancelledCalls++;cts.Cancel();return Task.FromResult("取消前返回");});}catch(OperationCanceledException) {cancelled=true;}
+        }
+        if(!cancelled||cancelledCalls!=1||cache.Count!=0)throw new Exception("Cancelled segment entered the cache");
+        await TranslateMyMemory(input,cache,CancellationToken.None,delegate(string part,string source,CancellationToken token) {cancelledCalls++;return Task.FromResult("重新翻译");});
+        if(cancelledCalls!=3||cache.Count!=2)throw new Exception("Cancelled segment was reused on retry");
+        cache.Clear();int singleCalls=0;
+        for(int i=0;i<2;i++)await TranslateMyMemory("Hello, independent offline chunk.",cache,CancellationToken.None,delegate(string part,string source,CancellationToken token) {singleCalls++;return Task.FromResult("单段译文");});
+        if(singleCalls!=2||cache.Count!=0)throw new Exception("Single message duplicated App whole-message cache");
+        int remoteCalls=0;
+        translated=await TranslateMyMemory(new string('.',480)+"Hello, another independent offline chunk.",cache,CancellationToken.None,delegate(string part,string source,CancellationToken token) {remoteCalls++;if(source!="en")throw new Exception("Local-only segment consumed a source");return Task.FromResult("远程译文");});
+        if(remoteCalls!=1||translated!=new string('.',480)+"远程译文"||cache.Count!=1||NextAvailableAt(MyMemoryProvider)!=allowed)throw new Exception("Neutral segment consumed quota or damaged text");
+        Console.WriteLine("PASS: partial MyMemory success survives retry, per-segment ru/en source, invalid/cancelled results excluded, single-segment no duplicate, local/cache paths reserve no interval; zero network or delays");
+    }
+    static void RunMyMemoryLimitTests() {
+        var serializer=new JavaScriptSerializer();
+        foreach(bool outgoing in new[]{false,true}) {
+            string valid=outgoing?"Привет":"你好";
+            foreach(string warning in new[]{"MYMEMORY WARNING: YOU USED ALL AVAILABLE FREE TRANSLATIONS FOR TODAY","  mymemory warning: TOO MANY REQUESTS"}) {
+                string raw=serializer.Serialize(new {responseData=new {translatedText=warning},responseStatus=200,quotaFinished=false});bool rejected=false;
+                try {if(outgoing)ParseMyMemoryGame(raw);else ParseMyMemory(raw);}catch(DeepSeekException ex) {rejected=ex.Status==429&&ex.Kind==(warning.Contains("FOR TODAY")?TranslationFailureKind.QuotaExhausted:TranslationFailureKind.QuotaOrRateLimited);}
+                if(!rejected)throw new Exception("MyMemory warning classification differs by direction");
+            }
+            foreach(int status in new[]{403,429}) {
+                string raw=serializer.Serialize(new {responseData=new {translatedText=valid},responseStatus=status,quotaFinished=false});bool rejected=false;
+                try {if(outgoing)ParseMyMemoryGame(raw);else ParseMyMemory(raw);}catch(DeepSeekException ex) {rejected=ex.Kind==TranslationFailureKind.QuotaOrRateLimited;}
+                if(!rejected)throw new Exception("Unconfirmed MyMemory limit called daily exhaustion");
+            }
+            string detail=serializer.Serialize(new {responseDetails="MYMEMORY WARNING: YOU USED ALL AVAILABLE FREE TRANSLATIONS FOR TODAY",responseStatus=403,quotaFinished=false});bool daily=false;
+            try {if(outgoing)ParseMyMemoryGame(detail);else ParseMyMemory(detail);}catch(DeepSeekException ex) {daily=ex.Kind==TranslationFailureKind.QuotaExhausted;}
+            if(!daily)throw new Exception("Explicit MyMemory daily details ignored");
+        }
+        foreach(int status in new[]{402,403,429})if(HttpFailure(status,MyMemoryProvider).Kind!=TranslationFailureKind.QuotaOrRateLimited)throw new Exception("HTTP limit falsely called connection failure or daily quota");
+        if(HttpFailure(500,MyMemoryProvider).Kind!=TranslationFailureKind.Unknown)throw new Exception("Server error falsely called quota limit");
+        Console.WriteLine("PASS: incoming/outgoing MyMemory daily signals versus general warnings and HTTP 403/429, no daily claim without evidence; offline fixtures only");
     }
     static void RunComposeFailureTests() {
         const string privateError="PRIVATE_ERROR_SENTINEL https://private.invalid/?key=sk-private-fixture PRIVATE_CHAT_FIXTURE";

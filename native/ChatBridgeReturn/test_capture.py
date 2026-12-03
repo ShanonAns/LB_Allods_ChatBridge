@@ -6,6 +6,7 @@ Transport.cs fixtures run separately with ChatBridgeReturn.TestHost.exe --transp
 from pathlib import Path
 import subprocess
 import tempfile
+import build_package
 
 HERE = Path(__file__).resolve().parent
 import test_support as fixture
@@ -38,7 +39,9 @@ common.CreateValuedText=function()
   function vt:ToWString()
     local value=self.format:gsub('<r(%s[^>]*)>',function(attributes)
       local key=attributes:match('name%s*=%s*["\']([^"\']+)["\']')
-      return key and tostring(self.values[key] or '') or ''
+      local bound=key and self.values[key]
+      if type(bound)=='table' and type(bound.ToWString)=='function' then return bound:ToWString() end
+      return bound~=nil and tostring(bound) or ''
     end)
     return value:gsub('<[^>]+>','')
   end
@@ -56,7 +59,12 @@ userMods={
   SetGlobalConfigSection=function(name,value)
     assert(name=='ChatBridgeReturnCapture')
     assert(type(value.generation)=='number')
-    for key in pairs(value) do assert(key=='generation','capture persisted anything except the session generation') end
+    local allowed={generation=true,gameSession=true,gameEpochMs=true,lastPlayMs=true}
+    for key,item in pairs(value) do
+      assert(allowed[key],'capture persisted a name, body or unrelated state: '..key)
+      if key=='gameSession' then assert(type(item)=='string' and #item<=64 and item:match('^g%-%d+%-%d+%-%d+$'),'invalid persisted anonymous game session')
+      else assert(type(item)=='number' and item==item and item>=0 and item<=9007199254740991 and item==math.floor(item),'unsafe persisted session clock') end
+    end
     saved=value
   end,
 }
@@ -82,11 +90,11 @@ local function loadCapture()
   for _,name in ipairs({'EVENT_TALK_STARTED','EVENT_INTERACTION_STARTED','EVENT_TALK_STOPPED'}) do
     assert(events[name]==nil,'localized NPC event must not be registered: '..name)
   end
-  for _,name in ipairs({'EVENT_AVATAR_ITEM_DROPPED','EVENT_AVATAR_ITEM_TAKEN_BY_GROUPMATE','EVENT_CONTAINER_ITEM_ADDED','EVENT_ITEM_MOVED','EVENT_CURRENCIES_CHANGED','EVENT_AVATAR_MONEY_CHANGED','EVENT_QUEST_BOOK_CHANGED'}) do
+  for _,name in ipairs({'EVENT_CONTAINER_ITEM_ADDED','EVENT_ITEM_MOVED','EVENT_CURRENCIES_CHANGED','EVENT_AVATAR_MONEY_CHANGED','EVENT_QUEST_BOOK_CHANGED'}) do
     assert(events[name]==nil,'capture added a generic/startup or unrelated event: '..name)
   end
   local registered=0;for _ in pairs(events) do registered=registered+1 end
-  assert(registered==9,'capture event subscription scope expanded')
+  assert(registered==37,'capture official subscription set differs: '..registered)
   assert(events.EVENT_SECOND_TIMER==nil,'capture must share the display timer')
   assert(type(CBReturnCaptureTick)=='function','capture tick not exported')
 end
@@ -99,10 +107,12 @@ end
 local function records()
   local result={}
   for _,value in ipairs(logs) do
-    local session,seq,channel,capturedAtMs,who,body,spans=value:match('^CBRETURN|CHAT5|([^|]+)|(%d+)|(-?%d+)|(%d+)|(%x*)|(%x+)|([%dA-F,;]*)$')
+    local base,nativeStyle=value:match('^(.*)|([a-z][a-z0-9_]*)$')
+    if nativeStyle then value=base end
+    local session,seq,channel,capturedAtMs,who,body,spans,direction,recipient,shard,senderUnique,recipientUnique,kind,gameSession=value:match('^CBRETURN|CHAT6|([^|]+)|(%d+)|(-?%d+)|(%d+)|(%x*)|(%x+)|([%dA-F,;]*)|(%a+)|(%x*)|(%x*)|(%x*)|(%x*)|(%a+)|(%x*)$')
     if session then
       assert(capturedAtMs=='0' or capturedAtMs:match('^[1-9]%d*$'),'timestamp is not canonical decimal')
-      result[#result+1]={session=session,seq=tonumber(seq),channel=tonumber(channel),capturedAtMs=capturedAtMs,who=who,body=body,spans=spans~='' and spans or nil}
+      result[#result+1]={session=session,seq=tonumber(seq),channel=tonumber(channel),capturedAtMs=capturedAtMs,who=who,body=body,spans=spans~='' and spans or nil,direction=direction,recipient=recipient,shard=shard,senderUnique=senderUnique,recipientUnique=recipientUnique,kind=kind,gameSession=gameSession,nativeStyle=nativeStyle}
     end
   end
   return result
@@ -120,7 +130,7 @@ assert(saved.generation==1,'initial session generation incorrect')
 clear()
 plain('PRIVATE_FIXTURE_BODY',-2,'PRIVATE_FIXTURE_WHO')
 flush()
-assert(count('SEEN2')==1 and count('CHAT5')==0 and count('CHAT2')==0 and count('CHAT4')==0,'disabled capture emitted payload or lost reception statistic')
+assert(count('SEEN2')==1 and count('CHAT6')==0 and count('CHAT2')==0 and count('CHAT4')==0,'disabled capture emitted payload or lost reception statistic')
 for _,value in ipairs(logs) do
   assert(not value:find('PRIVATE_FIXTURE',1,true) and not value:find(hex('PRIVATE_FIXTURE_BODY'),1,true) and not value:find(hex('PRIVATE_FIXTURE_WHO'),1,true),'disabled capture leaked text/name')
 end
@@ -136,6 +146,7 @@ for _,row in ipairs(all) do
   assert(not identifiers[id],'duplicate message id')
   identifiers[id]=true
   assert(row.channel==-2 and row.body==hex('normal repeat'),'negative channel/body damaged')
+  assert(row.gameSession=='','unavailable mission clocks fabricated a login session')
   assert(row.capturedAtMs==string.format('%.0f',mode=='timer' and 0 or milliseconds),'capture timestamp lost, invented or rounded')
 end
 clear()
@@ -326,7 +337,7 @@ events.EVENT_CHAT_MESSAGE_WITH_OBJECTS{sender='PRIVATE_FIXTURE_WHO',chatType=5,m
   [0]={item={GetText=function() return 'PRIVATE_FIXTURE_BODY' end,GetId=function() return ITEM_QUALITY_COMMON end}},
 }}
 flush()
-assert(count('SEEN2')==1 and count('CHAT5')==0 and count('CHAT2')==0 and count('CHAT4')==0,'disabled rich capture leaked object data')
+assert(count('SEEN2')==1 and count('CHAT6')==0 and count('CHAT2')==0 and count('CHAT4')==0,'disabled rich capture leaked object data')
 for _,value in ipairs(logs) do assert(not value:find(hex('PRIVATE_FIXTURE_BODY'),1,true) and not value:find(hex('PRIVATE_FIXTURE_WHO'),1,true),'disabled rich capture leaked object name/sender') end
 CBReturnData.capture=true
 clear()
@@ -377,7 +388,9 @@ flush();assert(#records()==2,'legitimate repeated NPC pair removed')
 -- Every verified native system family stays out of the player/translation
 -- namespace. Warnings/errors retain priority over their parent category.
 local categories={
-  {'system_message',-10100},{'system_notice',-10100},{'system_new_unknown_family',-10100},
+  {'system_message',-10100},{'system_notice',-10002},{'system_notice_detail',-10002},
+  {'SYSTEM_NOTICE',-10002},{'system_noticeboard',-10100},{'system_new_unknown_family',-10100},
+  {'system_notice_warning',-10112},{'system_notice_error',-10113},
   {'system_friends',-10103},{'system_exchange_notice',-10104},{'system_quests',-10105},
   {'system_party_notice',-10106},{'system_matchmaking_notice',-10106},{'system_raid',-10107},
   {'system_guild_notice',-10108},{'system_bank_notice',-10109},{'system_mentor_notice',-10110},
@@ -389,7 +402,10 @@ local categories={
 clear()
 for _,case in ipairs(categories) do events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',sysChatChannel=case[1],text='native '..case[1]} end
 all=records();assert(#all==#categories,'supported native system family dropped')
-for i,case in ipairs(categories) do assert(all[i].channel==case[2] and all[i].body==hex('native '..case[1]),'system family misclassified: '..case[1]) end
+for i,case in ipairs(categories) do
+  assert(all[i].channel==case[2] and all[i].body==hex('native '..case[1]),'system family misclassified: '..case[1])
+  assert(all[i].nativeStyle==case[1]:lower(),'native color key lost: '..case[1])
+end
 clear()
 events.EVENT_CLIENT_MESSAGE{sysId='ENUM_WARNING_MESSAGE_RED',text='visible warning'}
 events.EVENT_CLIENT_MESSAGE{sysId='ENUM_ANNOUNCE_MESSAGE',text='visible announcement'}
@@ -454,7 +470,7 @@ local pickup=function(id,extra)
 end
 local pickupTime=milliseconds
 local stackQuery=itemLib.GetStackInfo
-itemLib.GetStackInfo=function() error('current stack count is not pickup quantity') end
+itemLib.GetStackInfo=function() error('expired event item stack unavailable') end
 for _,action in ipairs({'ENUM_TakeItemActionType_Loot','ENUM_TakeItemActionType_Quest','ENUM_TakeItemActionType_Vendor','FUTURE_REASON'}) do
   events.EVENT_AVATAR_ITEM_TAKEN{itemObject=pickup(ITEM_QUALITY_EPIC),actionType=action,count=999}
 end
@@ -467,6 +483,48 @@ for _,row in ipairs(all) do
 end
 assert(all[1].seq~=all[2].seq,'legitimate identical pickup ids conflated')
 itemLib.GetStackInfo=stackQuery
+do
+  local suffix="\161\1934\188\254"
+  local queries=0
+  itemLib.GetStackInfo=function(id) queries=queries+1;assert(id==ITEM_QUALITY_EPIC);return {count=4} end
+  clear();events.EVENT_AVATAR_ITEM_TAKEN{itemObject=pickup(ITEM_QUALITY_EPIC),count=999}
+  events.EVENT_AVATAR_ITEM_TAKEN{itemObject=pickup(ITEM_QUALITY_EPIC)}
+  local rows=records()
+  local base='C4E3BBF1B5C3C1CB20A1BECEEFC6B7A3BABDE4D6B8A1BF'
+  assert(#rows==2 and rows[1].body==base..hex(suffix) and rows[2].body==rows[1].body and queries==2,'event item quantity missing, used undocumented p.count, or legal repeats lost')
+  assert(rows[1].spans=='10,14,FFFF8000,'..ITEM_QUALITY_EPIC..',1800000000123,123456','quantity changed item span/identity')
+  itemLib.GetStackInfo=function() return {count=12} end
+  clear();events.EVENT_AVATAR_ITEM_TAKEN{itemObject=pickup(ITEM_QUALITY_EPIC)}
+  assert(#records()==1 and records()[1].body==base..hex("\161\19312\188\254"),'12-item pickup quantity lost')
+  for _,invalid in ipairs({1,0,-1,1.5,math.huge,-math.huge,9007199254740992,'4',false,0/0}) do
+    itemLib.GetStackInfo=function() return {count=invalid} end
+    clear();events.EVENT_AVATAR_ITEM_TAKEN{itemObject=pickup(ITEM_QUALITY_EPIC),count=999}
+    assert(#records()==1 and records()[1].body==base,'invalid/single count dropped readable item or invented quantity')
+  end
+  for _,result in ipairs({false,{},'4'}) do
+    itemLib.GetStackInfo=function() return result end
+    clear();events.EVENT_AVATAR_ITEM_TAKEN{itemObject=pickup(ITEM_QUALITY_EPIC)}
+    assert(#records()==1 and records()[1].body==base,'missing stack data dropped item name')
+  end
+  itemLib.GetStackInfo=function() return {count=9007199254740991} end
+  clear();events.EVENT_AVATAR_ITEM_TAKEN{itemObject=pickup(ITEM_QUALITY_EPIC)}
+  assert(records()[1].body==base..hex("\161\1939007199254740991\188\254"),'exact item quantity lost precision')
+  itemLib.GetStackInfo=function() return {count=12} end
+  CBReturnData.notifications={partyLoot=true};clear()
+  events.EVENT_AVATAR_ITEM_DROPPED{itemObject=pickup(ITEM_QUALITY_EPIC)}
+  events.EVENT_AVATAR_ITEM_TAKEN_BY_GROUPMATE{itemObject=pickup(ITEM_QUALITY_EPIC)}
+  rows=records();assert(#rows==2 and rows[1].body:find(hex("\161\19312\188\254"),1,true) and rows[2].body:find(hex("\161\19312\188\254"),1,true),'personal loss/group pickup quantity lost')
+  local disabledQueries=0
+  itemLib.GetStackInfo=function() disabledQueries=disabledQueries+1;return {count=12} end
+  clear();CBReturnData.notifications=nil
+  events.EVENT_AVATAR_ITEM_TAKEN_BY_GROUPMATE{itemObject=pickup(ITEM_QUALITY_EPIC)}
+  assert(#records()==0 and disabledQueries==0 and count('CAPTURE_ERROR')==0,'disabled party pickup queried item quantity')
+  CBReturnData.capture=false
+  events.EVENT_AVATAR_ITEM_TAKEN{itemObject=pickup(ITEM_QUALITY_EPIC)}
+  events.EVENT_AVATAR_ITEM_DROPPED{itemObject=pickup(ITEM_QUALITY_EPIC)}
+  assert(#records()==0 and disabledQueries==0 and count('CAPTURE_ERROR')==0,'paused item capture queried quantity')
+  CBReturnData.capture=true;clear();itemLib.GetStackInfo=stackQuery
+end
 clear()
 events.EVENT_AVATAR_ITEM_TAKEN{itemObject=pickup(1001)}
 events.EVENT_AVATAR_ITEM_TAKEN{itemObject=pickup(1002)}
@@ -579,7 +637,7 @@ local secretPayload=setmetatable({},{__index=function() error('paused event fiel
 for _,name in ipairs({'EVENT_AVATAR_ITEM_TAKEN','EVENT_CURRENCY_VALUE_CHANGED','EVENT_QUEST_RECEIVED'}) do
   events[name](secretPayload)
 end
-assert(count('SEEN2')==3 and count('CHAT5')==0 and count('CAPTURE_ERROR')==0 and currencyQueries==oldCurrencyQueries,'paused new source queried or exposed content')
+assert(count('SEEN2')==3 and count('CHAT6')==0 and count('CAPTURE_ERROR')==0 and currencyQueries==oldCurrencyQueries,'paused new source queried or exposed content')
 itemLib.GetQuality=oldQuality;avatar.GetQuestInfo=oldQuestGetter;CBReturnData.capture=true
 clear()
 -- Every exact r reference needs one quoted, nonempty, bound name. Valid
@@ -609,7 +667,7 @@ for _,row in ipairs(all) do assert(row.body==hex('Before Player after.'),'valid 
 clear();CLIENT_DATA_PARAM_MONEY=8824
 local badFormats={
  {text='<html>Missing <r name="missing"/>.</html>',values={}},
- {text='<html>Money <r name="amount"/>.</html>',values={[0]={name='amount',int=123,viewType=CLIENT_DATA_PARAM_MONEY}}},
+ {text='<html>Unknown <r name="amount"/>.</html>',values={[0]={name='amount',int=123,viewType=998877}}},
  {text='<html>Bad <r name="object"/>.</html>',values={[0]={name='object',resourceObject={GetText=function() error('bad fixture resource') end}}}},
  {text='<html>Bad values</html>',values='bad'},
 }
@@ -642,7 +700,7 @@ plain('sender boundary',2,string.rep('A',239)..string.char(0xD6,0xD0)..'TAIL');f
 all=records();assert(#all==1 and all[1].who==hex(string.rep('A',239)),'sender CP936 character cut at byte limit')
 clear()
 plain(string.rep('X',8001));flush()
-assert(count('CHAT5')==0 and count('CAPTURE_ERROR')>=1,'oversized input silently truncated/dropped')
+assert(count('CHAT6')==0 and count('CAPTURE_ERROR')>=1,'oversized input silently truncated/dropped')
 clear()
 events.EVENT_CHAT_MESSAGE(nil)
 events.EVENT_CHAT_MESSAGE{msg=false}
@@ -673,7 +731,594 @@ local second=records()[1]
 assert(first.session~=second.session,'plugin reload reused transport event ids')
 clear();localizedNpcEvents()
 if mode=='date' or mode=='throw' then assert(dateCalls>0,'documented date fallback not used') end
-print('PASS: capture '..mode..' clock, 2500 messages, privacy off, dynamic channels, paired source dedupe, legitimate repeats, zero/sparse object fragments, ordered item/medal labels, nine official quality colors, CP936 object spans, CHAT5 immutable Unix timestamps and bounded exact item/session metadata, live NPC say/ask/whisper and source pairing without conversation reads, native system families/valued-text/resource-list rendering, native generic-message ignore filtering, three canonical pickup/currency/quest events with signed deltas, valid repeats, no inventory/balance/questbook reads and paused resource privacy, unresolved-template rejection, paused formatter privacy, bounded client combat with omitted-count summary, CP936 boundaries, visible errors, timer flush, session reload')
+
+-- CHAT6 identity is explicit, bounded and survives plain/rich pairing exactly once.
+CHAT_TYPE_WHISPER=803
+local observed={}
+CBReturnCaptureObserver=function(row) observed[#observed+1]=row end
+clear()
+events.EVENT_CHAT_MESSAGE{sender='Mine',msg='identity-out',chatType=CHAT_TYPE_WHISPER,isEcho=true,recipient='Peer',shard='ShardA',senderUniqueId='char:abc',recipientUniqueId=12345}
+events.EVENT_CHAT_MESSAGE_WITH_OBJECTS{sender='Mine',chatType=CHAT_TYPE_WHISPER,isEcho=true,recipient='Peer',shard='ShardA',senderUniqueId='char:abc',recipientUniqueId=12345,messages={[0]={text='identity-out'}}}
+flush();all=records()
+assert(#all==1 and all[1].direction=='out' and all[1].kind=='whisper' and all[1].recipient==hex('Peer') and all[1].shard=='','outgoing private echo reused sender shard or lost identity/direction')
+assert(all[1].senderUnique==hex('char:abc') and all[1].recipientUnique==hex('12345'),'bounded scalar identity lost')
+assert(#observed==1 and observed[1].id==all[1].session..':'..all[1].seq and observed[1].body=='identity-out','observer duplicate or mismatched stable ID')
+clear()
+local opaque=setmetatable({},{__tostring=function() error('opaque identity converted to an address') end})
+events.EVENT_CHAT_MESSAGE_WITH_OBJECTS{sender='Peer',chatType=CHAT_TYPE_WHISPER,shard='ShardB',senderUniqueId=opaque,recipientUniqueId='bad|id',messages={[0]={text='identity-in'}}}
+all=records();assert(#all==1 and all[1].direction=='in' and all[1].kind=='whisper' and all[1].senderUnique=='' and all[1].recipientUnique=='' and all[1].shard==hex('ShardB'),'opaque/invalid ID leaked or incoming sender shard/direction lost')
+clear()
+events.EVENT_CHAT_MESSAGE{sender='Mine',msg='metadata-bound',chatType=2,isEcho=true,recipient=string.rep('A',239)..string.char(0xD6,0xD0)..'TAIL',shard=string.rep('B',250),senderUniqueId=string.rep('C',129)}
+flush();all=records();assert(#all==1 and all[1].recipient==hex(string.rep('A',239)) and all[1].shard==hex(string.rep('B',240)) and all[1].senderUnique=='','identity boundary split CP936 or exceeded bounds')
+-- Official shard is the sender's server, not the recipient's server. Only a
+-- valid live recipient ObjectId confirmed as a player may resolve a whisper peer.
+local savedUnit=unit
+local peerQueries,playerQueries=0,0
+local function outgoingPeer(p,expected)
+  clear()
+  p.sender='Mine';p.msg='peer-shard';p.chatType=CHAT_TYPE_WHISPER;p.isEcho=true
+  p.recipient='Peer';p.shard='SenderShardA'
+  events.EVENT_CHAT_MESSAGE(p);flush()
+  local rows=records()
+  assert(#rows==1 and rows[1].direction=='out' and rows[1].shard==hex(expected),
+    'outgoing whisper peer shard guessed, lost or replaced by sender shard')
+  assert(count('CAPTURE_ERROR')==0,'unavailable peer shard lost readable chat')
+end
+unit={IsPlayer=function() playerQueries=playerQueries+1;error('invalid ObjectId reached unit API') end,
+  GetPlayerShardName=function() peerQueries=peerQueries+1;error('invalid ObjectId reached shard API') end}
+outgoingPeer({},'')
+for _,id in ipairs({false,-1,0,1.5,math.huge,9007199254740992,'4242',opaque,{}}) do outgoingPeer({recipientId=id,recipientUniqueId=4242},'') end
+assert(playerQueries==0 and peerQueries==0,'missing/unsafe/opaque recipient ID queried live identity')
+local function playerKnown(id) playerQueries=playerQueries+1;assert(id==4242);return true end
+local function peerKnown(id) peerQueries=peerQueries+1;assert(id==4242);return 'TargetShardB' end
+unit={IsPlayer=playerKnown,GetPlayerShardName=peerKnown}
+for _,richFirst in ipairs({false,true}) do
+  clear()
+  local function plainEcho() events.EVENT_CHAT_MESSAGE{sender='Mine',msg='paired-peer-shard',chatType=CHAT_TYPE_WHISPER,isEcho=true,recipient='Peer',shard='SenderShardA'} end
+  local function richEcho() events.EVENT_CHAT_MESSAGE_WITH_OBJECTS{sender='Mine',chatType=CHAT_TYPE_WHISPER,isEcho=true,recipient='Peer',recipientId=4242,recipientUniqueId=opaque,shard='SenderShardA',messages={[0]={text='paired-peer-shard'}}} end
+  if richFirst then richEcho();plainEcho() else plainEcho();richEcho() end
+  flush();local rows=records()
+  assert(#rows==1 and rows[1].shard==hex('TargetShardB') and rows[1].recipientUnique=='','rich recipient shard or source pairing lost; opaque UniqueId used')
+end
+assert(peerQueries==2 and playerQueries==2,'valid rich recipient did not use the exact official ObjectId')
+unit=nil;outgoingPeer({recipientId=4242},'')
+unit={};outgoingPeer({recipientId=4242},'')
+unit={GetPlayerShardName=peerKnown};outgoingPeer({recipientId=4242},'')
+unit={IsPlayer=playerKnown};outgoingPeer({recipientId=4242},'')
+local beforePeerQueries=peerQueries
+for _,answer in ipairs({false,'true',1}) do
+  unit={IsPlayer=function() return answer end,GetPlayerShardName=peerKnown};outgoingPeer({recipientId=4242},'')
+end
+unit={IsPlayer=function() return nil end,GetPlayerShardName=peerKnown};outgoingPeer({recipientId=4242},'')
+unit={IsPlayer=function() error('stale player ID') end,GetPlayerShardName=peerKnown};outgoingPeer({recipientId=4242},'')
+assert(peerQueries==beforePeerQueries,'unconfirmed/nonplayer/failed recipient queried shard')
+for _,answer in ipairs({false,12345,{},''}) do
+  unit={IsPlayer=playerKnown,GetPlayerShardName=function() return answer end};outgoingPeer({recipientId=4242},'')
+end
+unit={IsPlayer=playerKnown,GetPlayerShardName=function() return nil end};outgoingPeer({recipientId=4242},'')
+unit={IsPlayer=playerKnown,GetPlayerShardName=function() error('unreplicated recipient') end};outgoingPeer({recipientId=4242},'')
+unit={IsPlayer=playerKnown,GetPlayerShardName=function() return string.rep('B',239)..string.char(0xD6,0xD0)..'TAIL' end}
+outgoingPeer({recipientId=4242},string.rep('B',239))
+-- Public echoes still carry their documented sender shard and never query a peer.
+unit={IsPlayer=function() error('public echo queried recipient') end,GetPlayerShardName=function() error('public echo queried peer shard') end}
+clear();events.EVENT_CHAT_MESSAGE{sender='Mine',msg='public-sender-shard',chatType=2,isEcho=true,shard='SenderShardA',recipientId=4242};flush()
+assert(#records()==1 and records()[1].shard==hex('SenderShardA') and count('CAPTURE_ERROR')==0,'ordinary player echo sender shard changed')
+unit=savedUnit
+local beforeObserved=#observed
+CBReturnData.capture=false;clear();plain('PRIVATE_OBSERVER');flush()
+assert(#observed==beforeObserved and count('SEEN2')==1,'paused capture called observer')
+CBReturnData.capture=true;CBReturnCaptureObserver=nil
+-- Native money is copper-based (10000 copper = 1 gold, 100 copper = 1 silver).
+-- Show denominations in live deltas and template values; no balance query.
+local moneyWords={prefix="\199\174\177\210\177\228\182\175\163\186",
+  gold="\189\240\177\210",silver="\210\248\177\210",copper="\205\173\177\210",separator="\163\172",join="\186\205\032",
+  apprentice="\180\211\209\167\205\189\180\166\187\241\181\195\163\186",stop="\161\163"}
+clear()
+events.EVENT_AVATAR_MONEY_TAKEN{money=123,actionType='ENUM_TakeItemActionType_Loot'}
+events.EVENT_AVATAR_MONEY_DROPPED{money=9,actionType='ENUM_TakeItemActionType_Vendor'}
+events.EVENT_AVATAR_MONEY_TAKEN{money=123,actionType='ENUM_TakeItemActionType_Loot'}
+all=records();assert(#all==3 and all[1].channel==-10101 and all[1].body:find(hex('+1 '..moneyWords.silver..moneyWords.join..'23 '..moneyWords.copper),1,true) and all[2].body:find(hex('-9 '..moneyWords.copper),1,true) and all[1].body==all[3].body,'money denomination, direction or same-source repetition lost')
+for _,row in ipairs(all) do assert(row.nativeStyle=='system_money_avatar','personal money native style lost') end
+for _,amount in ipairs({-1,0,0.5,'100',false,math.huge,-math.huge,9007199254740992,0/0}) do events.EVENT_AVATAR_MONEY_TAKEN{money=amount} end
+assert(#records()==3,'invalid monetary value emitted')
+do
+  -- Distinct unit boundaries, zero components and max-safe integer: the final
+  -- copper must survive even where intermediate floating operations can round.
+  local cases={
+    {1,'1 '..moneyWords.copper},{99,'99 '..moneyWords.copper},
+    {100,'1 '..moneyWords.silver},{101,'1 '..moneyWords.silver..moneyWords.join..'1 '..moneyWords.copper},
+    {9999,'99 '..moneyWords.silver..moneyWords.join..'99 '..moneyWords.copper},
+    {10000,'1 '..moneyWords.gold},{10001,'1 '..moneyWords.gold..moneyWords.join..'1 '..moneyWords.copper},
+    {10100,'1 '..moneyWords.gold..moneyWords.join..'1 '..moneyWords.silver},
+    {10101,'1 '..moneyWords.gold..moneyWords.separator..'1 '..moneyWords.silver..moneyWords.join..'1 '..moneyWords.copper},
+    {31897680,'3189 '..moneyWords.gold..moneyWords.separator..'76 '..moneyWords.silver..moneyWords.join..'80 '..moneyWords.copper},
+    {41572740,'4157 '..moneyWords.gold..moneyWords.separator..'27 '..moneyWords.silver..moneyWords.join..'40 '..moneyWords.copper},
+    {9007199254740991,'900719925474 '..moneyWords.gold..moneyWords.separator..'9 '..moneyWords.silver..moneyWords.join..'91 '..moneyWords.copper},
+  }
+  for _,sample in ipairs(cases) do
+    clear();events.EVENT_AVATAR_MONEY_TAKEN{money=sample[1]}
+    events.EVENT_AVATAR_MONEY_DROPPED{money=sample[1]}
+    local rows=records()
+    assert(#rows==2 and rows[1].body==hex(moneyWords.prefix..'+'..sample[2]) and rows[2].body==hex(moneyWords.prefix..'-'..sample[2]),'exact denomination boundary or direction failed: '..string.format('%.0f',sample[1]))
+    assert(rows[1].nativeStyle=='system_money_avatar' and rows[2].nativeStyle=='system_money_avatar','money formatting lost native style')
+  end
+  -- This exact incoming Mentor wording is confirmed by the user's native UI.
+  clear();events.EVENT_AVATAR_MONEY_TAKEN{money=31897680,actionType='ENUM_TakeItemActionType_Mentor'}
+  events.EVENT_AVATAR_MONEY_TAKEN{money=31897680,actionType='ENUM_TakeItemActionType_Mentor'}
+  local rows=records()
+  assert(#rows==2 and rows[1].body==hex(moneyWords.apprentice..'3189 '..moneyWords.gold..moneyWords.separator..'76 '..moneyWords.silver..moneyWords.join..'80 '..moneyWords.copper..moneyWords.stop) and rows[2].body==rows[1].body,'apprentice income wording, amount or true repetition incorrect')
+  for _,reason in ipairs({'ENUM_TakeItemActionType_Future','Mentor','ENUM_TakeItemActionType_Mentor|bad'}) do
+    clear();events.EVENT_AVATAR_MONEY_TAKEN{money=1,actionType=reason}
+    assert(#records()==1 and records()[1].body==hex(moneyWords.prefix..'+1 '..moneyWords.copper),'unknown money reason invented apprentice/source wording')
+  end
+end
+VAL_OBJ_TYPE_ITEM=419;VAL_OBJ_TYPE_MEDAL=619
+mission={GetWorldTimeMs=function() return 1800000000123 end,GetPlayTimeMs=function() return 123456 end}
+clear()
+events.EVENT_AVATAR_ITEM_DROPPED{itemObject=linkedObject(1002),actionType='ENUM_TakeItemActionType_Vendor'}
+all=records();assert(#all==1 and all[1].channel==-10102 and all[1].body:find('C4E3CAA7C8A5C1CB20',1,true)==1 and all[1].spans=='10,14,00000000,1002,1800000000123,123456','item loss direction or identity lost')
+assert(all[1].nativeStyle=='system_items_avatar','item loss native style lost')
+-- Optional sources are disabled before reading event fields/resources.
+CBReturnData.notifications=nil
+local forbidden=setmetatable({},{__index=function() error('disabled optional notification inspected') end})
+for _,name in ipairs({'EVENT_AVATAR_ITEM_TAKEN_BY_GROUPMATE','EVENT_AVATAR_MONEY_TAKEN_BY_GROUPMATE','EVENT_QUEST_OBJECTIVE_UPDATED','EVENT_QUEST_TIMER_UPDATED','EVENT_MEMBER_MEDAL_FINISHED','EVENT_AVATAR_FRIEND_ONLINE_CHANGED','EVENT_AVATAR_FRIEND_ADDED','EVENT_AVATAR_FRIEND_REMOVED','EVENT_GUILD_MEMBER_ONLINE_STATUS_CHANGED','EVENT_GUILD_MEMBER_ADDED','EVENT_GUILD_MEMBER_KICKED','EVENT_GROUP_MEMBER_ADDED','EVENT_GROUP_MEMBER_REMOVED','EVENT_REPUTATION_VALUE_CHANGED','EVENT_REPUTATION_LEVEL_CHANGED'}) do events[name](forbidden) end
+assert(#records()==1 and count('CAPTURE_ERROR')==0,'disabled opt-in source inspected or emitted')
+CBReturnData.notifications={social=true,progress=true,partyLoot=true}
+clear()
+events.EVENT_AVATAR_ITEM_TAKEN_BY_GROUPMATE{itemObject=linkedObject(1003)}
+events.EVENT_AVATAR_MONEY_TAKEN_BY_GROUPMATE{money=21}
+all=records();assert(#all==2 and all[1].who~='' and all[2].body:find(hex('+21 '..moneyWords.copper),1,true),'party loot could not fall back when playerId nil')
+assert(all[1].nativeStyle=='system_items_groupmate' and all[2].nativeStyle=='system_money_groupmate','party item/money native styles conflated')
+-- Task ready is reversible; completion means server-confirmed hand-in.
+local newQuest={}
+avatar.GetQuestInfo=function(id) assert(id==newQuest);return {name={ToWString=function() return 'New task' end}} end
+QUEST_READY_TO_RETURN=817;QUEST_IN_PROGRESS=712
+local questCurrent=QUEST_READY_TO_RETURN
+avatar.GetQuestProgress=function(id) assert(id==newQuest);return {state=questCurrent} end
+clear()
+events.EVENT_QUEST_READY_TO_RETURN_CHANGED{questId=newQuest}
+questCurrent=QUEST_IN_PROGRESS;events.EVENT_QUEST_READY_TO_RETURN_CHANGED{questId=newQuest}
+events.EVENT_QUEST_COMPLETED{questId=newQuest}
+events.EVENT_QUEST_FAILED{questId=newQuest}
+events.EVENT_QUEST_DISCARDED{name='Discarded task'}
+events.EVENT_QUEST_ABANDONED{name='Removed by server'}
+all=records();assert(#all==6 and all[1].body:find('C8CECEF1BFC9BDBBB8B6A3BA',1,true)==1 and all[2].body:find('C8CECEF1C9D0CEB4B4EFB1EAA3BA',1,true)==1 and all[3].body:find('C8CECEF1D2D1BDBBB8B6A3BA',1,true)==1,'quest lifecycle conflated ready and submitted')
+assert(all[5].body~=all[6].body,'player-discarded and server-abandoned tasks conflated')
+assert(all[1].nativeStyle==nil and all[2].nativeStyle==nil,'unconfirmed quest-ready event invented native style')
+assert(all[3].nativeStyle=='system_quests_notice','quest completion native style lost')
+for i=4,6 do assert(all[i].nativeStyle=='system_quests_warning','quest warning native style lost') end
+local objectiveInfo={name='Find things',progress=3,required=10,showCounterValue=true,isInternal=false}
+avatar.GetQuestObjectiveInfo=function(id) assert(id==818);return objectiveInfo end
+clear();events.EVENT_QUEST_OBJECTIVE_UPDATED{questId=newQuest,objectiveId=818}
+events.EVENT_QUEST_OBJECTIVE_UPDATED{questId=newQuest,objectiveId=818}
+all=records();assert(#all==1 and all[1].body:find(hex('3/10'),1,true),'quest progress absent or repeated identical progress spammed')
+objectiveInfo.progress=10;events.EVENT_QUEST_OBJECTIVE_UPDATED{questId=newQuest,objectiveId=818}
+assert(#records()==1,'progress did not coalesce its rapid update')
+if mode~='timer' then milliseconds=milliseconds+2000 end
+CBReturnCaptureTick();CBReturnCaptureTick()
+all=records();assert(#all==2 and all[2].body:find(hex('10/10'),1,true),'rapid final progress never flushed')
+objectiveInfo.isInternal=true;events.EVENT_QUEST_OBJECTIVE_UPDATED{questId=newQuest,objectiveId=818}
+assert(#records()==2,'internal task counter exposed')
+events.EVENT_QUEST_TIMER_UPDATED{questId=newQuest,timeLeftMs=10001,durationMs=12000}
+all=records();assert(#all==3 and all[3].body:find(hex('11'),1,true),'task timer milliseconds not converted to remaining seconds')
+-- Achievements carry medal kind 2 rather than clickable item identities.
+medalsLib={GetMedalInfo=function(id) assert(id==7001);return {name='Real medal',description='Details'} end}
+clear();events.EVENT_AVATAR_MEDAL_FINISHED{id=7001}
+all=records();assert(#all==1 and all[1].spans:match(',7001,1800000000123,123456,2$'),'achievement event lost typed ID')
+clear();events.EVENT_CHAT_MESSAGE_WITH_OBJECTS{sender='MedalPeer',chatType=5,messages={[0]={medal=linkedObject(7001,VAL_OBJ_TYPE_MEDAL)}}}
+all=records();assert(#all==1 and all[1].spans:match(',7001,1800000000123,123456,2$'),'linked achievement lost typed ID')
+clear();events.EVENT_MEMBER_MEDAL_FINISHED{id=7001,avatarName='Mate'}
+assert(#records()==1 and records()[1].who==hex('Mate'),'party achievement attribution lost')
+-- Social state notifications only query documented getters. Loaded-list false
+-- never becomes an online notification; MEMBER_REMOVED is not a quit event.
+social=social or {};social.IsFriendListLoaded=function() return false end
+clear();events.EVENT_AVATAR_FRIEND_ONLINE_CHANGED{name='Friend',isOnline=true}
+assert(#records()==0,'unloaded friend list generated initial online spam')
+social.IsFriendListLoaded=function() return true end
+events.EVENT_AVATAR_FRIEND_ONLINE_CHANGED{name='Friend',isOnline=true}
+events.EVENT_AVATAR_FRIEND_ONLINE_CHANGED{name='Friend',isOnline=false}
+events.EVENT_AVATAR_FRIEND_ADDED{name='NewFriend'}
+events.EVENT_AVATAR_FRIEND_REMOVED{name='OldFriend'}
+guild={GetMemberInfo=function(id) assert(id==820);return {onlineStatus='ENUM_AvatarOnlineStatus_OnAlt'} end}
+events.EVENT_GUILD_MEMBER_ONLINE_STATUS_CHANGED{id=820,name='Guildie'}
+events.EVENT_GUILD_MEMBER_ADDED{name='NewGuildie'}
+events.EVENT_GUILD_MEMBER_KICKED{kicked='FormerGuildie',kicker='Officer'}
+events.EVENT_GROUP_MEMBER_ADDED{name='PartyMate'}
+events.EVENT_GROUP_MEMBER_REMOVED{name='PartyMate'}
+assert(#records()==9 and events.EVENT_GUILD_MEMBER_REMOVED==nil,'social coverage missing or list refresh mistaken for quitting guild')
+all=records()
+for i=1,4 do assert(all[i].nativeStyle=='system_friends','friend native style lost') end
+assert(all[5].nativeStyle=='system_guild_notice' and all[6].nativeStyle==nil and all[7].nativeStyle=='system_guild_notice','guild style guessed or lost')
+assert(all[8].nativeStyle=='system_party_notice' and all[9].nativeStyle=='system_party_notice','party native style lost')
+-- Factions remain opt-in; actual XP/destiny rewards are basic official events.
+local faction={GetInfo=function() return {name='Faction'} end}
+clear();events.EVENT_REPUTATION_VALUE_CHANGED{factionId=faction,delta=-7}
+events.EVENT_REPUTATION_LEVEL_CHANGED{factionId=faction}
+events.EVENT_REPUTATION_VALUE_CHANGED{factionId={GetInfo=function() return {name='Hidden',hideNotification=true} end},delta=4}
+all=records();assert(#all==2 and all[1].body:find(hex('-7'),1,true),'reputation policy changed')
+assert(all[1].nativeStyle==nil and all[2].nativeStyle=='system_notice','reputation style changed')
+assert(events.EVENT_AVATAR_EXPERIENCE_CHANGED==nil,'state initialization must not masquerade as earned XP')
+ENUM_DevelopmentTrack_Experience=7241
+CBReturnData.notifications=nil
+clear();events.EVENT_AVATAR_PROGRESS_GAINED{sysType='ENUM_DevelopmentTrack_Experience',total=620,bonus=10,level=10,value=785000}
+events.EVENT_AVATAR_DESTINY_POINTS_CHANGED{total=620,bonus=20}
+all=records();assert(#all==2,'default reward capture missed first XP or destiny gain')
+assert(all[1].body:find(hex('620'),1,true) and not all[1].body:find(hex('630'),1,true),'XP bonus added twice')
+assert(all[1].nativeStyle=='system_progress_experience' and all[2].nativeStyle=='system_progress_destiny','reward native styles lost')
+CBReturnData.notifications={social=true,progress=true,partyLoot=true}
+do
+  local savedExp,savedDestiny,savedFormat=avatar.GetExpToLevel,avatar.GetDestinyPoints,common.FormatInt
+  local boundary=1000000
+  local lookupCount,formatted=0,{}
+  avatar.GetExpToLevel=function(level) assert(level==11 or level==12);lookupCount=lookupCount+1;return boundary end
+  avatar.GetDestinyPoints=function() lookupCount=lookupCount+1;return {total=113000000,bonus=100} end
+  common.FormatInt=function(value,format) assert(format=='%dK5');formatted[#formatted+1]=value;return 'N'..string.format('%.0f',value) end
+  CBReturnData.notifications={progress=false};clear()
+  events.EVENT_AVATAR_PROGRESS_GAINED{sysType='ENUM_DevelopmentTrack_Experience',total=620,bonus=99,level=10,value=785000}
+  boundary=2000000
+  events.EVENT_AVATAR_PROGRESS_GAINED{sysType='ENUM_DevelopmentTrack_Experience',total=7620,level=11,value=1000001}
+  events.EVENT_AVATAR_DESTINY_POINTS_CHANGED{total=620,bonus=99,current=999}
+  local rows=records()
+  assert(#rows==3 and rows[1].body==hex("\196\227\187\241\181\195\193\203620\181\227\190\173\209\233\161\163\201\253\214\193\207\194\210\187\188\182\187\185\208\232N215000\181\227\161\163") and rows[2].body==hex("\196\227\187\241\181\195\193\2037620\181\227\190\173\209\233\161\163\201\253\214\193\207\194\210\187\188\182\187\185\208\232N999999\181\227\161\163"),'first XP/level-up reward, remaining getter or default capture incorrect')
+  assert(rows[3].body==hex("\196\227\187\241\181\195\193\203620\195\182\195\252\212\203\181\227\202\253\161\163\185\178\211\208N113000000\181\227\161\163"),'destiny live total or included bonus misread')
+  assert(formatted[1]==215000 and formatted[2]==999999 and formatted[3]==113000000,'native number formatter not used for remaining/current totals')
+  boundary=0;clear()
+  events.EVENT_AVATAR_PROGRESS_GAINED{sysType='ENUM_DevelopmentTrack_Experience',total=-5,level=10,value=1}
+  events.EVENT_AVATAR_DESTINY_POINTS_CHANGED{total=-7}
+  rows=records();assert(#rows==2 and rows[1].body:find(hex("\196\227\202\167\200\165\193\2035\181\227\190\173\209\233\161\163\201\253\214\193\207\194\210\187\188\182\187\185\208\232N0\181\227\161\163"),1,true) and rows[2].body:find(hex("\196\227\202\167\200\165\193\2037\195\182\195\252\212\203\181\227\202\253\161\163"),1,true),'negative reward direction or remaining clamp incorrect')
+  local before=lookupCount
+  clear()
+  for _,value in ipairs({0,0.5,-0.5,'20',false,math.huge,-math.huge,9007199254740992,0/0}) do
+    events.EVENT_AVATAR_PROGRESS_GAINED{sysType='ENUM_DevelopmentTrack_Experience',total=value,level=10,value=1}
+    events.EVENT_AVATAR_DESTINY_POINTS_CHANGED{total=value}
+  end
+  for _,kind in ipairs({'ENUM_DevelopmentTrack_Reputation','Future','Experience',ENUM_DevelopmentTrack_Experience,false}) do
+    events.EVENT_AVATAR_PROGRESS_GAINED{sysType=kind,total=620,level=10,value=1}
+  end
+  assert(#records()==0 and lookupCount==before and count('CAPTURE_ERROR')==0,'zero/invalid/other development event emitted or queried totals')
+  avatar.GetExpToLevel=function() error('optional boundary unavailable') end
+  avatar.GetDestinyPoints=function() error('optional destiny total unavailable') end
+  common.FormatInt=function() error('optional formatter unavailable') end
+  clear();events.EVENT_AVATAR_PROGRESS_GAINED{sysType='ENUM_DevelopmentTrack_Experience',total=40,level=10,value=1}
+  events.EVENT_AVATAR_DESTINY_POINTS_CHANGED{total=25}
+  rows=records();assert(#rows==2 and rows[1].body==hex("\196\227\187\241\181\195\193\20340\181\227\190\173\209\233\161\163") and rows[2].body==hex("\196\227\187\241\181\195\193\20325\195\182\195\252\212\203\181\227\202\253\161\163"),'optional getter failure dropped known reward or invented total')
+  avatar.GetExpToLevel=function() return 100 end
+  avatar.GetDestinyPoints=function() return {total=50} end
+  clear();events.EVENT_AVATAR_PROGRESS_GAINED{sysType='ENUM_DevelopmentTrack_Experience',total=40,level=10,value=1}
+  events.EVENT_AVATAR_DESTINY_POINTS_CHANGED{total=25}
+  rows=records();assert(rows[1].body==hex("\196\227\187\241\181\195\193\20340\181\227\190\173\209\233\161\163\201\253\214\193\207\194\210\187\188\182\187\185\208\23299\181\227\161\163") and rows[2].body==hex("\196\227\187\241\181\195\193\20325\195\182\195\252\212\203\181\227\202\253\161\163\185\178\211\20850\181\227\161\163"),'formatter failure lost exact numeric fallback')
+  for _,bad in ipairs({false,{},'100',-1,1.5,math.huge,9007199254740992}) do
+    avatar.GetExpToLevel=function() return bad end;avatar.GetDestinyPoints=function() return {total=bad} end
+    clear();events.EVENT_AVATAR_PROGRESS_GAINED{sysType='ENUM_DevelopmentTrack_Experience',total=40,level=10,value=1}
+    events.EVENT_AVATAR_DESTINY_POINTS_CHANGED{total=25}
+    rows=records();assert(#rows==2 and rows[1].body==hex("\196\227\187\241\181\195\193\20340\181\227\190\173\209\233\161\163") and rows[2].body==hex("\196\227\187\241\181\195\193\20325\195\182\195\252\212\203\181\227\202\253\161\163"),'invalid optional totals hid rewards or produced fabricated text')
+  end
+  avatar.GetExpToLevel=savedExp;avatar.GetDestinyPoints=savedDestiny;common.FormatInt=savedFormat
+  CBReturnData.notifications={social=true,progress=true,partyLoot=true}
+end
+-- Native send feedback has its own normal-path assertions. Rejected sends
+-- never become chat echoes; Mute times are remaining d/h/m/s, not timestamps.
+local rejectPrefix="\207\251\207\162\206\180\203\205\180\239\163\186"
+local mutedLabel="\189\251\209\212"
+local unknownMute="\163\168\206\180\204\225\185\169\202\163\211\224\202\177\179\164\163\169"
+clear()
+for _,reason in ipairs({'Mute','InternalError','Silence','NoPoints','EnemyFaction','Ignored'}) do
+  events.EVENT_CHAT_MESSAGE_REJECTED{sysReason='ENUM_ChatFailedType_'..reason,time={h=23,m=59,s=58}}
+end
+all=records();assert(#all==6,'normal official rejection reasons lost')
+for index,row in ipairs(all) do
+  assert(row.channel==-10113 and row.direction=='none' and row.kind=='system' and row.who=='','rejected send became a player echo or wrong category')
+  assert(row.nativeStyle=='system_error','rejected-send native style lost')
+  if index==1 then assert(row.body==hex(rejectPrefix..mutedLabel..unknownMute),'missing mute duration invented an expiry or permanent restriction')
+  else
+    local reason=({'InternalError','Silence','NoPoints','EnemyFaction','Ignored'})[index-1]
+    assert(row.body==hex(rejectPrefix..reason),'normal rejection reason changed')
+  end
+end
+clear();events.EVENT_CHAT_MESSAGE_REJECTED{sysReason='ENUM_ChatFailedType_Mute',expiredTime={d=2,h=3,m=4,s=5},time={h=23,m=59,s=58}}
+all=records()
+local expectedMute=rejectPrefix..mutedLabel.."\163\168\202\163\211\224 "..'2'.."\204\236 "..'3'.."\208\161\202\177 "..'4'.."\183\214 "..'5'.."\195\235\163\169"
+assert(#all==1 and all[1].body==hex(expectedMute),'Mute remaining duration fields absent, summed incorrectly or confused with send clock')
+clear();events.EVENT_CHAT_MESSAGE_REJECTED{sysReason='ENUM_ChatFailedType_Mute',expiredTime={d=0,h=0,m=0,s=0}}
+assert(#records()==1 and records()[1].body:find(hex('0')..'C3EBA3A9',1,true),'zero remaining duration omitted or guessed')
+for _,invalid in ipairs({false,'remaining',{}, {d=1,h=2,m=3}, {d=-1,h=0,m=0,s=0}, {d=0,h=0.5,m=0,s=0}, {d=0,h=0,m='5',s=0}, {d=0,h=0,m=0,s=math.huge}, {d=0,h=0,m=0,s=9007199254740992}}) do
+  clear();events.EVENT_CHAT_MESSAGE_REJECTED{sysReason='ENUM_ChatFailedType_Mute',expiredTime=invalid}
+  assert(#records()==1 and records()[1].body==hex(rejectPrefix..mutedLabel..unknownMute),'malformed mute duration invented expiry/permanence or broke rejection feedback')
+end
+clear();events.EVENT_CHAT_MESSAGE_REJECTED{sysReason='ENUM_ChatFailedType_Ignored',expiredTime=forbidden}
+assert(#records()==1 and records()[1].body==hex(rejectPrefix..'Ignored'),'non-mute rejection inspected unrelated expiredTime')
+clear()
+events.EVENT_CHAT_MESSAGE_REJECTED{sysReason='Mute'}
+events.EVENT_CHAT_MESSAGE_REJECTED{sysReason='ENUM_ChatFailedType_Mute|injected'}
+events.EVENT_CHAT_MESSAGE_REJECTED{sysReason='ENUM_ChatFailedType_'..string.rep('X',129)}
+events.EVENT_CHAT_MESSAGE_REJECTED{sysReason=false}
+assert(#records()==0,'invalid/oversized rejection enum emitted')
+local altPrefix="\203\189\193\196\215\170\183\162\214\193\189\199\201\171\163\186"
+clear();events.EVENT_CHAT_SENT_TO_ALT{altName='ActualReceivingAlt'}
+all=records();assert(#all==1 and all[1].channel==-10100 and all[1].kind=='system' and all[1].direction=='none' and all[1].body==hex(altPrefix..'ActualReceivingAlt'),'alternate recipient notification lost actual receiving name or became player chat')
+assert(all[1].nativeStyle=='system_warning','alternate-recipient native warning style lost')
+events.EVENT_CHAT_SENT_TO_ALT{altName=''}
+events.EVENT_CHAT_SENT_TO_ALT{altName=false}
+events.EVENT_CHAT_SENT_TO_ALT{}
+assert(#records()==1,'invalid alternate recipient emitted a misleading notification')
+-- Native template MONEY values use exactly the same denomination formatting.
+-- Plain integer fields (including large or signed integers) remain integers.
+CLIENT_DATA_PARAM_MONEY=8824;CLIENT_DATA_DRESS_SLOT=8825;DRESS_SLOT_HELM=47;CLIENT_DATA_MONEY=8826
+clear();events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',text='Paid <r name="amount"/>',values={[0]={name='amount',int=321,viewType=CLIENT_DATA_PARAM_MONEY}}}
+events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',text='Slot <r name="slot"/>',values={[0]={name='slot',int=DRESS_SLOT_HELM,viewType=CLIENT_DATA_DRESS_SLOT}}}
+all=records();assert(#all==2 and all[1].body==hex('Paid 3 '..moneyWords.silver..moneyWords.join..'21 '..moneyWords.copper) and not all[2].body:find(hex('#47'),1,true),'native money/slot template value display incorrect')
+do
+  -- Screenshot regression: a system jackpot template must display real gold,
+  -- not the copper integer followed by a base-unit warning.
+  local jackpot='Attention! <r name="amount"/>!'
+  local expected='Attention! 200000 '..moneyWords.gold..moneyWords.separator..'1 '..moneyWords.silver..moneyWords.join..'43 '..moneyWords.copper..'!'
+  for _,kind in ipairs({CLIENT_DATA_PARAM_MONEY,CLIENT_DATA_MONEY}) do
+    clear();events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',sysChatChannel='system_important',text=jackpot,values={[0]={name='amount',int=2000000143,viewType=kind}}}
+    assert(#records()==1 and records()[1].body==hex(expected),'jackpot MONEY template failed denomination conversion')
+  end
+  clear();events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',text='Zero <r name="amount"/>',values={[0]={name='amount',int=0,viewType=CLIENT_DATA_PARAM_MONEY}}}
+  assert(#records()==1 and records()[1].body==hex('Zero 0 '..moneyWords.copper),'valid zero MONEY template missing or invented')
+  clear();events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',text='Max <r name="amount"/>',values={[0]={name='amount',int=9007199254740991,viewType=CLIENT_DATA_PARAM_MONEY}}}
+  assert(#records()==1 and records()[1].body==hex('Max 900719925474 '..moneyWords.gold..moneyWords.separator..'9 '..moneyWords.silver..moneyWords.join..'91 '..moneyWords.copper),'max-safe template amount lost integer precision')
+  clear();events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',text='Count <r name="count"/> / <r name="signed"/>',values={[0]={name='count',int=2000000143},[1]={name='signed',int=-321}}}
+  assert(#records()==1 and records()[1].body==hex('Count 2000000143 / -321'),'ordinary template integer incorrectly converted to coins')
+  for _,amount in ipairs({0.5,'100',false,math.huge,-math.huge,9007199254740992,-9007199254740992,0/0}) do
+    clear();events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',text='Bad <r name="amount"/>',values={[0]={name='amount',int=amount,viewType=CLIENT_DATA_PARAM_MONEY}}}
+    assert(#records()==0,'unsafe MONEY template was guessed or rounded')
+  end
+  clear();events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',text='Debit <r name="amount"/>',values={[0]={name='amount',int=-321,viewType=CLIENT_DATA_PARAM_MONEY}}}
+  assert(#records()==1 and records()[1].body==hex('Debit -3 '..moneyWords.silver..moneyWords.join..'21 '..moneyWords.copper),'signed MONEY template lost its negative direction or denomination')
+  clear();events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',text='Min <r name="amount"/>',values={[0]={name='amount',int=-9007199254740991,viewType=CLIENT_DATA_PARAM_MONEY}}}
+  assert(#records()==1 and records()[1].body==hex('Min -900719925474 '..moneyWords.gold..moneyWords.separator..'9 '..moneyWords.silver..moneyWords.join..'91 '..moneyWords.copper),'minimum safe signed template amount lost precision')
+  -- A nested SDK resource list also marks its inner MONEY parameter explicitly.
+  clear();events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',text='Nested <r name="amount"/>',values={[0]={resourceList={[0]={name='amount',int=10001,viewType=CLIENT_DATA_PARAM_MONEY}}}}}
+  assert(#records()==1 and records()[1].body==hex('Nested 1 '..moneyWords.gold..moneyWords.join..'1 '..moneyWords.copper),'nested MONEY template bypassed shared formatting')
+end
+-- Cross-family dedupe is exact and one-to-one, preserving real repetitions.
+clear();events.EVENT_AVATAR_MONEY_TAKEN{money=765}
+local moneyBody=moneyWords.prefix..'+7 '..moneyWords.silver..moneyWords.join..'65 '..moneyWords.copper
+events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',sysChatChannel='system_money',text=moneyBody}
+events.EVENT_AVATAR_MONEY_TAKEN{money=765}
+assert(#records()==2,'cross-source exact duplicate remained or same-source repeated money was suppressed')
+-- Paused expanded events are anonymous and do not dereference secret fields.
+CBReturnData.capture=false;clear()
+local pausedSources={'EVENT_AVATAR_MONEY_TAKEN','EVENT_AVATAR_MONEY_DROPPED','EVENT_AVATAR_ITEM_DROPPED','EVENT_AVATAR_ITEM_TAKEN_BY_GROUPMATE','EVENT_AVATAR_MONEY_TAKEN_BY_GROUPMATE','EVENT_QUEST_READY_TO_RETURN_CHANGED','EVENT_QUEST_COMPLETED','EVENT_QUEST_FAILED','EVENT_QUEST_DISCARDED','EVENT_QUEST_ABANDONED','EVENT_QUEST_OBJECTIVE_UPDATED','EVENT_QUEST_TIMER_UPDATED','EVENT_AVATAR_MEDAL_FINISHED','EVENT_MEMBER_MEDAL_FINISHED','EVENT_AVATAR_FRIEND_ONLINE_CHANGED','EVENT_AVATAR_FRIEND_ADDED','EVENT_AVATAR_FRIEND_REMOVED','EVENT_GUILD_MEMBER_ONLINE_STATUS_CHANGED','EVENT_GUILD_MEMBER_ADDED','EVENT_GUILD_MEMBER_KICKED','EVENT_GROUP_MEMBER_ADDED','EVENT_GROUP_MEMBER_REMOVED','EVENT_REPUTATION_VALUE_CHANGED','EVENT_REPUTATION_LEVEL_CHANGED','EVENT_AVATAR_PROGRESS_GAINED','EVENT_AVATAR_DESTINY_POINTS_CHANGED','EVENT_CHAT_MESSAGE_REJECTED','EVENT_CHAT_SENT_TO_ALT'}
+for _,name in ipairs(pausedSources) do events[name](forbidden) end
+assert(count('SEEN2')==#pausedSources and count('CHAT6')==0 and count('CAPTURE_ERROR')==0,'paused expanded source dereferenced fields or emitted content')
+CBReturnData.capture=true
+
+-- Game sessions are independent of capture reloads. Never group an addon
+-- batch as a login, and preserve the event's session while waiting for pairing.
+local sessionWorld,sessionPlay=1800001000000,10000
+mission={GetWorldTimeMs=function() return sessionWorld end,GetPlayTimeMs=function() return sessionPlay end}
+loadCapture();clear();plain('game-session-first');flush()
+all=records();local loginA=all[1].gameSession;local batchA=all[1].session
+assert(loginA~='' and loginA==hex(saved.gameSession),'validated game session not emitted/persisted')
+local sessionEpoch=saved.gameEpochMs
+sessionWorld=sessionWorld+1000;sessionPlay=sessionPlay+1000
+loadCapture();clear();plain('game-session-reload');flush();all=records()
+assert(all[1].session~=batchA and all[1].gameSession==loginA,'addon reload split one real game session or reused capture IDs')
+-- Server/play clocks may differ by a small frame/scheduling tolerance. Keep the
+-- original anchor, rather than letting repeated drift creep across sessions.
+sessionWorld=sessionWorld+2999;sessionPlay=sessionPlay+1000
+loadCapture();clear();plain('game-session-tolerance');flush();all=records()
+assert(all[1].gameSession==loginA and saved.gameEpochMs==sessionEpoch,'allowed clock tolerance split a session or moved its anchor')
+sessionWorld=sessionWorld+1002;sessionPlay=sessionPlay+1000
+clear();plain('game-session-new');flush();all=records();local loginB=all[1].gameSession
+assert(loginB~=loginA and loginB~='','changed login epoch reused a game session')
+-- Elapsed play time going backwards must switch, even when the epoch happens
+-- to be identical and the addon itself has not reloaded.
+sessionWorld=sessionWorld-1000;sessionPlay=sessionPlay-1000
+clear();plain('game-session-backwards');flush();all=records();local loginC=all[1].gameSession
+assert(loginC~=loginB and loginC~='','backward elapsed play time reused the prior login')
+clear();plain('event-before-session-switch')
+sessionWorld=sessionWorld+500000;sessionPlay=200
+rich('event-after-session-switch');flush();all=records()
+local beforeSwitch,afterSwitch
+for _,row in ipairs(all) do
+  if row.body==hex('event-before-session-switch') then beforeSwitch=row.gameSession end
+  if row.body==hex('event-after-session-switch') then afterSwitch=row.gameSession end
+end
+assert(beforeSwitch==loginC and afterSwitch and afterSwitch~=loginC,'delayed emission reassigned an earlier event to the next login')
+clear();plain('same-text-next-login')
+sessionWorld=sessionWorld+100000
+rich('same-text-next-login');flush();all=records()
+assert(#all==2 and all[1].gameSession~=all[2].gameSession,'pair dedupe consumed an event from a different game session')
+clear();events.EVENT_AVATAR_MONEY_TAKEN{money=992}
+sessionWorld=sessionWorld+100000
+local nextLoginMoney=moneyWords.prefix..'+9 '..moneyWords.silver..moneyWords.join..'92 '..moneyWords.copper
+events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',sysChatChannel='system_money',text=nextLoginMoney}
+all=records();assert(#all==2 and all[1].gameSession~=all[2].gameSession,'system dedupe consumed an event from a different login')
+clear();events.EVENT_AVATAR_PROGRESS_GAINED{sysType='ENUM_DevelopmentTrack_Experience',total=40,level=1,value=700}
+sessionWorld=sessionWorld+100000
+events.EVENT_AVATAR_PROGRESS_GAINED{sysType='ENUM_DevelopmentTrack_Experience',total=20,level=2,value=1020}
+all=records();assert(#all==2 and all[1].gameSession~=all[2].gameSession,'first reward of new login/level was dropped or assigned previous session')
+clear();plain('game-session-stable');flush()
+local stableMission=mission;local stableLogin=records()[1].gameSession
+local function unknownSession()
+  clear();plain('unknown-game-session');flush();local rows=records()
+  assert(#rows==1 and rows[1].gameSession=='','unavailable/unsafe mission clock fabricated login metadata')
+end
+mission=nil;unknownSession()
+mission={GetWorldTimeMs=function() error('clock unavailable') end,GetPlayTimeMs=function() return 1 end};unknownSession()
+mission={GetWorldTimeMs=function() return 1800000000000 end};unknownSession()
+for _,sample in ipairs({-1,0.5,9007199254740992,math.huge,-math.huge,'1800000000000',false}) do
+  mission={GetWorldTimeMs=function() return sample end,GetPlayTimeMs=function() return 0 end};unknownSession()
+end
+mission={GetWorldTimeMs=function() return 0/0 end,GetPlayTimeMs=function() return 0 end};unknownSession()
+mission={GetWorldTimeMs=function() return 0 end,GetPlayTimeMs=function() return 0 end};unknownSession()
+mission={GetWorldTimeMs=function() return 10 end,GetPlayTimeMs=function() return 11 end};unknownSession()
+mission={GetWorldTimeMs=function() return sessionWorld end,GetPlayTimeMs=function() return -1 end};unknownSession()
+mission=stableMission;clear();plain('game-session-clock-restored');flush();all=records()
+assert(all[1].gameSession==stableLogin,'temporary clock failure split a reliable continuing session')
+local observerSession
+CBReturnCaptureObserver=function(row) observerSession=row.gameSession end
+clear();plain('session-observer');flush()
+assert(hex(observerSession)==records()[1].gameSession,'observer and transport game session disagreed')
+CBReturnCaptureObserver=nil
+-- Legacy/corrupt config data cannot become names, message state or an ID.
+saved={generation=math.huge,gameSession='PRIVATE|BODY',gameEpochMs=1,lastPlayMs=0,who='PRIVATE_WHO'}
+loadCapture();clear();plain('clean-session-config');flush();all=records()
+assert(saved.generation==1 and saved.who==nil and all[1].gameSession~='','corrupt legacy capture state survived')
+
+-- Full native catalog: exact style identity crosses capture independently from
+-- the coarse channel used for filtering, caps and history. Exercise every
+-- nonplayer key without asking for a new subscription or combat event source.
+do
+  local keys={__NATIVE_NONPLAYER_KEYS__}
+  assert(#keys==104,'native nonplayer coverage incomplete')
+  for index,key in ipairs(keys) do
+    CBReturnCaptureTick();clear()
+    local observer
+    CBReturnCaptureObserver=function(row) observer=row end
+    events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',sysChatChannel=key,text='full-catalog-'..index}
+    flush()
+    local rows=records()
+    assert(#rows==1 and rows[1].nativeStyle==key,'native filter metadata dropped: '..key)
+    assert(observer and observer.nativeStyle==key,'observer native filter differs: '..key)
+    local group=key:match('^([a-z]+)_')
+    assert(rows[1].kind==(group=='npc' and 'npc' or (group=='combat' or group=='astral') and 'combat' or 'system'),
+      'native style changed coarse message kind: '..key)
+  end
+  CBReturnCaptureObserver=nil
+  for _,key in ipairs({'','<span color=red>','system_notice|injected','system notice',string.rep('s',81),false,123,{}}) do
+    clear();events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',sysChatChannel=key,text='malformed-style'};flush()
+    local rows=records()
+    assert(#rows==1 and rows[1].nativeStyle==nil and count('CAPTURE_ERROR')==0,'malformed style leaked or destroyed text')
+  end
+  clear();events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',sysChatChannel='SYSTEM_NOTICE',text='uppercase-native'}
+  assert(records()[1].nativeStyle=='system_notice','native key case not normalized')
+  clear();events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',sysChatChannel='system_future_key',text='future-native'}
+  assert(records()[1].nativeStyle=='system_future_key','valid future key lost in capture')
+  clear();events.EVENT_CLIENT_MESSAGE{sysId='ENUM_WARNING_MESSAGE_RED',text='fallback-warning'}
+  assert(records()[1].nativeStyle=='system_warning','warning without explicit key lost confirmed fallback')
+  clear();events.EVENT_CLIENT_MESSAGE{sysId='ENUM_ANNOUNCE_MESSAGE',text='fallback-notice'}
+  assert(records()[1].nativeStyle=='system_notice','notice without explicit key lost confirmed fallback')
+end
+-- Native players_spouse is a relationship-specific whisper color, never an
+-- invented channel number. Missing/failed APIs preserve ordinary whispers.
+do
+  local savedFamily,savedGetId=family,avatar.GetId
+  local queries=0
+  avatar.GetId=function() queries=queries+1;return 101 end
+  local function spouseFamily()
+    return {IsExist=function(id) assert(id==101);return true end,
+      GetSpouseName=function(id) assert(id==101);return 'Spouse' end}
+  end
+  local function check(sender,recipient,echo,expected)
+    clear();events.EVENT_CHAT_MESSAGE{sender=sender,recipient=recipient,isEcho=echo,chatType=CHAT_TYPE_WHISPER,msg='spouse-fixture'}
+    flush();local rows=records()
+    assert(#rows==1 and rows[1].channel==CHAT_TYPE_WHISPER and rows[1].kind=='whisper' and rows[1].nativeStyle==expected,
+      'spouse identification guessed, dropped message or changed whisper channel')
+    assert(count('CAPTURE_ERROR')==0,'optional family query broke capture')
+  end
+  family=spouseFamily();check('Spouse','Mine',false,'players_spouse');check('Mine','Spouse',true,'players_spouse')
+  check('Other','Mine',false,nil);check('Mine','Other',true,nil)
+  family=nil;check('Spouse','Mine',false,nil)
+  family={};check('Spouse','Mine',false,nil)
+  family={IsExist=function() return false end,GetSpouseName=function() error('no spouse must not query name') end};check('Spouse','Mine',false,nil)
+  family={IsExist=function() error('family unavailable') end,GetSpouseName=function() return 'Spouse' end};check('Spouse','Mine',false,nil)
+  family={IsExist=function() return true end,GetSpouseName=function() error('name unavailable') end};check('Spouse','Mine',false,nil)
+  for _,name in ipairs({'',false,123,{}}) do
+    family={IsExist=function() return true end,GetSpouseName=function() return name end};check('Spouse','Mine',false,nil)
+  end
+  family=spouseFamily();avatar.GetId=nil;check('Spouse','Mine',false,nil)
+  avatar.GetId=function() queries=queries+1;error('public/paused message must not inspect relationship') end
+  local publicBefore=queries
+  clear();plain('public-family-privacy',2,'Spouse');flush()
+  assert(#records()==1 and records()[1].nativeStyle==nil and queries==publicBefore and count('CAPTURE_ERROR')==0,'public message inspected spouse')
+  local before=queries
+  CBReturnData.capture=false;clear();plain('PRIVATE_SPOUSE',CHAT_TYPE_WHISPER,'Spouse');flush()
+  assert(#records()==0 and queries==before and count('CAPTURE_ERROR')==0,'paused whisper queried spouse or emitted private payload')
+  CBReturnData.capture=true;family=savedFamily;avatar.GetId=savedGetId
+end
+
+-- Shared official money resources are public state resources, not another
+-- addon's texts. Use deliberately different fixture wording/order to prove
+-- the runtime template is used rather than the locally authored fallback.
+do
+  local previousLookup=common.GetStateRelatedTextGroup
+  local previousCreate=common.CreateValuedText
+  local lookups,problem=0,nil
+  local resources={
+    MoneyComplex='<r name="__money_copper"/><r name="__copper_sep"/><r name="__money_silver"/><r name="__silver_sep"/><r name="__money_gold"/>',
+    MoneyGold='Gold:<r name="__money_component"/>',
+    MoneySilver='Silver:<r name="__money_component"/>',
+    MoneyCopper='Copper:<r name="__money_component"/>',
+    MoneySilverSeparator=' | ',MoneyCopperSeparator=' / ',
+  }
+  common.GetStateRelatedTextGroup=function(name,optional)
+    lookups=lookups+1
+    assert(name=='Common' and optional==true,'queried private ChatLog or guessed resource group')
+    if problem=='group-error' then error('optional shared resource unavailable') end
+    if problem=='group-missing' then return nil end
+    return {
+      HasText=function(_,key) return not (problem=='key-missing' and key=='MoneyCopper') and resources[key]~=nil end,
+      GetText=function(_,key)
+        if problem=='text-error' then error('text unavailable') end
+        if key=='MoneyCopper' then
+          if problem=='text-nil' then return nil end
+          if problem=='empty' then return '' end
+          if problem=='blank' then return '   ' end
+          if problem=='icons' then return '<r name="__money_component"/><texture name="copper"/>' end
+          if problem=='unresolved' then return '<r name="unavailable"/>' end
+          if problem=='wrong-number' then return 'Copper:999' end
+        end
+        if key=='MoneyComplex' then
+          if problem=='missing-component' then return '<r name="__money_gold"/>' end
+          if problem=='duplicate-component' then return resources.MoneyComplex..'<r name="__money_gold"/>' end
+        end
+        return resources[key]
+      end,
+    }
+  end
+  loadCapture();CBReturnData.capture=true
+  local function officialSample(amount,expected)
+    clear();events.EVENT_AVATAR_MONEY_TAKEN{money=amount}
+    local rows=records()
+    assert(#rows==1 and rows[1].body==hex(moneyWords.prefix..'+'..expected),'shared official template wording/order or exact amount lost: '..tostring(amount))
+    assert(rows[1].nativeStyle=='system_money_avatar','shared template lost native color metadata')
+  end
+  officialSample(10101,'Copper:1 / Silver:1 | Gold:1')
+  officialSample(10001,'Copper:1 / Gold:1')
+  officialSample(10100,'Silver:1 | Gold:1')
+  officialSample(101,'Copper:1 / Silver:1')
+  officialSample(1,'Copper:1');officialSample(100,'Silver:1');officialSample(10000,'Gold:1')
+  officialSample(31897680,'Copper:80 / Silver:76 | Gold:3189')
+  officialSample(9007199254740991,'Copper:91 / Silver:9 | Gold:900719925474')
+  clear();events.EVENT_AVATAR_MONEY_DROPPED{money=10001}
+  assert(#records()==1 and records()[1].body==hex(moneyWords.prefix..'-Copper:1 / Gold:1'),'shared template lost spending direction')
+  local function clientAmount(amount,expected)
+    clear();events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',text='Official <r name="amount"/>!',values={{name='amount',int=amount,viewType=CLIENT_DATA_PARAM_MONEY}}}
+    assert(#records()==1 and records()[1].body==hex('Official '..expected..'!'),'official system sentence or shared MONEY value changed')
+  end
+  clientAmount(-321,'-Copper:21 / Silver:3')
+  clientAmount(2000000143,'Copper:43 / Silver:1 | Gold:200000')
+  clientAmount(0,'0 '..moneyWords.copper)
+  local before=lookups
+  clear();events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',text='Integer <r name="amount"/>',values={{name='amount',int=2000000143}}}
+  assert(#records()==1 and records()[1].body==hex('Integer 2000000143') and lookups==before,'ordinary integer was treated as money')
+  local fallback='1 '..moneyWords.gold..moneyWords.separator..'1 '..moneyWords.silver..moneyWords.join..'1 '..moneyWords.copper
+  for _,issue in ipairs({'group-error','group-missing','text-error','key-missing','text-nil','empty','blank','icons','unresolved','wrong-number','missing-component','duplicate-component'}) do
+    problem=issue;officialSample(10101,fallback)
+  end
+  problem=nil
+  common.CreateValuedText=function() error('formatter unavailable') end
+  officialSample(10101,fallback);common.CreateValuedText=previousCreate
+  common.GetStateRelatedTextGroup=nil;officialSample(10101,fallback)
+  common.GetStateRelatedTextGroup=previousLookup
+  -- Resource reads are capture-gated, including after a previous success.
+  lookups=0;common.GetStateRelatedTextGroup=function() lookups=lookups+1;error('paused capture read a resource') end
+  CBReturnData.capture=false;clear()
+  events.EVENT_AVATAR_MONEY_TAKEN{money=10101}
+  events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',text='Private <r name="amount"/>',values={{name='amount',int=10101,viewType=CLIENT_DATA_PARAM_MONEY}}}
+  assert(lookups==0 and #records()==0,'paused capture formatted/read shared money resources')
+  CBReturnData.capture=true;common.GetStateRelatedTextGroup=previousLookup
+end
+print('PASS: official shared-state money templates with nested ValuedText, exact denominations, preserved sentence wording, optional-resource failures/icon-only fallback and paused privacy')
+
+print('PASS: capture '..mode..' CHAT6 identities/observer with official recipient-only outgoing whisper shards, stable inferred login sessions across reloads with safe-clock omission, 37 official event subscriptions, money/item loss, quest lifecycle/progress/timer, typed medals, opt-in social/party/reputation, default live XP/destiny rewards, special template values, normal rejected-send and alternate-recipient feedback with safe Mute duration, expanded pause privacy; 2500 messages, privacy off, dynamic channels, paired source dedupe, legitimate repeats, zero/sparse object fragments, ordered item/medal labels, nine official quality colors, CP936 object spans, CHAT6 immutable Unix timestamps and bounded exact item/session metadata, live NPC say/ask/whisper and source pairing without conversation reads, native system families/valued-text/resource-list rendering, native generic-message ignore filtering, three canonical pickup/currency/quest events with signed deltas, valid repeats, no inventory/balance/questbook reads and paused resource privacy, unresolved-template rejection, paused formatter privacy, bounded client combat with omitted-count summary, CP936 boundaries, visible errors, timer flush, session reload')
+print('PASS: 104 exact native nonplayer style keys, normalized/safe optional metadata, confirmed dedicated-event mappings and verified spouse whisper without paused/public family queries')
 '''
 
 
@@ -688,6 +1333,8 @@ def main():
         for mode in ('milliseconds', 'date', 'throw', 'timer'):
             text = HARNESS.replace('__SOURCE__', fixture.literal(copied.as_posix()))
             text = text.replace('__MODE__', fixture.literal(mode))
+            keys = sorted(key for key in build_package.native_chat_colors() if not key.startswith('players_'))
+            text = text.replace('__NATIVE_NONPLAYER_KEYS__', ','.join(fixture.literal(key) for key in keys))
             test = directory / ('capture_' + mode + '.lua')
             test.write_text(text, encoding='ascii')
             subprocess.run([str(fixture.COMPILER), str(test)], check=True)

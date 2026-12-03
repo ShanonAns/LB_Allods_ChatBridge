@@ -23,7 +23,6 @@ userMods.GetGlobalConfigSection=function(name)
     if deniedRead then error('denied') end
     return deep(store[name])
   end
-  if name=='LB_Allods_ChatBridgeDisplay' then return saved end
   return deep(store[name])
 end
 userMods.SetGlobalConfigSection=function(name,value)
@@ -33,8 +32,7 @@ userMods.SetGlobalConfigSection=function(name,value)
     if configFail then error('denied') end
     if returnFalse then return false end
     if not ignoreWrite then store[name]=deep(value) end
-  elseif name=='LB_Allods_ChatBridgeDisplay' then saved=deep(value)
-  else store[name]=deep(value) end
+  else assert(name~='LB_Allods_ChatBridgeDisplay','compose fixture display saved globally');store[name]=deep(value) end
 end
 local nativeText,nativeModel='',''
 local nativeEdit={IsVisibleEx=function() return true end,GetText=function() return nativeText end}

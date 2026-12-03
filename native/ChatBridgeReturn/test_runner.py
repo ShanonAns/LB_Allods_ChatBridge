@@ -130,11 +130,12 @@ class PipelineTests(unittest.TestCase):
 
     def test_default_has_all_explicit_suites(self):
         self.assertEqual(run_tests.select_suites(), list(run_tests.SUITES))
-        self.assertEqual(len(run_tests.SUITES), 12)
+        self.assertEqual(len(run_tests.SUITES), 14)
         self.assertEqual(run_tests.SUITES['core'], 'test_core.py')
         self.assertEqual(run_tests.SUITES['ui'], 'test_ui.py')
         self.assertEqual(run_tests.SUITES['diagnostics'], 'test_diagnostics.py')
         self.assertEqual(run_tests.SUITES['cache'], 'test_cache.py')
+        self.assertEqual(run_tests.SUITES['icons'], 'test_item_icons.py')
 
     def test_selection_order_dedupe_and_unknown_rejection(self):
         self.assertEqual(run_tests.select_suites(['compose', 'draft', 'compose']), ['compose', 'draft'])

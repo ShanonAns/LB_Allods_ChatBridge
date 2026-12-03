@@ -26,6 +26,12 @@ CHAT_TYPE_EMOTE=3093;CHAT_TYPE_NOTICE=3095
 CHAT_TYPE_CUSTOM_UNKNOWN=3099
 KBF_ALT=2
 local saved,saveFails=nil,false
+local globalConfigs,globalReads,globalWrites,avatarDisplays,avatarSections={},{},{},{},{}
+local avatarKey='fixture-avatar'
+local avatarReadFails,avatarWriteFalse=false,false
+local function switchAvatar(key)
+  avatarDisplays[avatarKey]=saved;avatarKey=key;saved=avatarDisplays[avatarKey]
+end
 local reloads=0
 local converter={fullVirtualSizeX=1920,fullVirtualSizeY=1080,realSizeX=3840,realSizeY=2160}
 ''' + fixture.WIDGET_HARNESS + r'''
@@ -43,13 +49,28 @@ userMods={
   ToWString=function(value) return value end,
   FromWString=function(value) return value end,
   GetGlobalConfigSection=function(name)
-    assert(name=='LB_Allods_ChatBridgeDisplay' or name=='ChatBridgeReturnDisplay' or name=='LB_Allods_ChatBridgeDraft')
-    return name=='LB_Allods_ChatBridgeDisplay' and saved or nil
+    globalReads[name]=(globalReads[name] or 0)+1
+    return globalConfigs[name] and copy(globalConfigs[name]) or nil
   end,
   SetGlobalConfigSection=function(name,value)
-    assert(name=='LB_Allods_ChatBridgeDisplay' or name=='LB_Allods_ChatBridgeDraft')
-    if saveFails then error('fixture save failure') end
-    saved=copy(value)
+    globalWrites[name]=(globalWrites[name] or 0)+1
+    assert(name~='LB_Allods_ChatBridgeDisplay' and name~='ChatBridgeReturnDisplay','display save downgraded to global configuration')
+    globalConfigs[name]=copy(value)
+  end,
+  GetAvatarConfigSection=function(name)
+    if avatarReadFails then error('fixture avatar read failure') end
+    if name=='LB_Allods_ChatBridgeDisplay' then return saved and copy(saved) or nil end
+    local value=(avatarSections[avatarKey] or {})[name];return value and copy(value) or nil
+  end,
+  SetAvatarConfigSection=function(name,value)
+    if name=='LB_Allods_ChatBridgeDisplay' then
+      if saveFails then error('fixture save failure') end
+      if avatarWriteFalse then return false end
+      saved=copy(value)
+    else
+      avatarSections[avatarKey]=avatarSections[avatarKey] or {}
+      avatarSections[avatarKey][name]=copy(value)
+    end
   end,
 }
 mainForm=__FORM__
@@ -135,7 +156,7 @@ for _,name in ipairs(cardNames) do
 end
 assert(card.posY>w.DragHandle.placement.posY+w.DragHandle.placement.sizeY,'settings backdrop covers drag handle')
 assert(w.Line1.placement.posY>=card.posY+card.sizeY,'reading overlaps settings backdrop')
-assert(card.sizeY==260 and w.Original.placement.posY==card.posY+72 and w.Nickname.placement.posY==card.posY+72 and w.Timestamp.placement.posY==card.posY+109 and w.Channel.placement.posY==card.posY+109 and w.ThemeSelect.placement.posY==card.posY+146,'settings card is not grouped into font, display and theme rows')
+assert(w.Original.placement.posY>=w.FontUp.placement.posY+w.FontUp.placement.sizeY and w.Nickname.placement.posY==w.Original.placement.posY and w.Timestamp.placement.posY>=w.Original.placement.posY+w.Original.placement.sizeY and w.Channel.placement.posY==w.Timestamp.placement.posY and w.ThemeSelect.placement.posY>=w.Timestamp.placement.posY+w.Timestamp.placement.sizeY,'settings card is not grouped into font, display and theme rows')
 for _,name in ipairs({'DensityLabel','DensitySpacious','DensityCompact','ChannelLabel','ChannelPage','Channel1','Channel2','Channel3','Channel4','Channel5','Channel6','ChannelPrev','ChannelNext','Width','ChannelAll','ChannelPlayers','ChannelNpc'}) do
   assert(not w[name],'removed setting is still generated: '..name)
 end
@@ -164,11 +185,27 @@ if w.SettingsPanel.visible then click('Settings') end
 assert(not w.SettingsPanel.visible and w.Line1.placement.posY==collapsedLine.posY,'closing settings failed to restore reading layout')
 assert(w.Settings.values.button_label:sub(1,4)~=__EXPANDED__,'closed settings retained expanded marker')
 click('Settings')
+local fixtureOs=rawget(_G,'os')
+local fixtureGlobalMeta=getmetatable(_G)
+saved=saved or {}
+saved.showTimestamp=true
+setmetatable(_G,{__index=function(t,key)
+  if key=='os' then error('strict global: os') end
+  local index=fixtureGlobalMeta and fixtureGlobalMeta.__index
+  if type(index)=='function' then return index(t,key) elseif type(index)=='table' then return index[key] end
+end})
+rawset(_G,'os',nil)
+loadfile(__BRIDGE__)()
+assert(not w.Line1.values.value:match('^%[%d%d:%d%d%] '),'timestamp should gracefully omit when os is unavailable')
+setmetatable(_G,fixtureGlobalMeta)
+rawset(_G,'os',fixtureOs)
+saved.showTimestamp=false
+loadfile(__BRIDGE__)()
 CBReturnData.rows[1].capturedAtMs=1760000000000
 click('Timestamp');click('Settings');click('ScrollTop');assert(saved.showTimestamp==true and w.Line1.values.value:match('^%[%d%d:%d%d%] %[#77%] '),'timestamp toggle or formatted prefix failed');click('Settings')
 click('Channel');assert(saved.showChannel==false and not w.Line1.values.value:find('[#77]',1,true),'channel prefix did not hide independently')
 click('Channel');click('Timestamp');assert(saved.showChannel==true and saved.showTimestamp==false,'display toggles did not restore their defaults')
-click('FontUp');assert(saved.fontSize==24,'font increase failed');assert(w.FontValue.values.value=='24','font value did not update')
+click('Settings');click('FontUp');assert(saved.fontSize==24,'font increase failed');assert(w.FontValue.values.value=='24','font value did not update')
 for _=1,20 do click('FontUp') end
 assert(saved.fontSize==30 and w.FontValue.values.value=='30','font upper bound failed');click('FontUp');assert(saved.fontSize==30,'font exceeded upper bound')
 assert(w.Line1.format:find("fontsize='30'",1,true))
@@ -225,12 +262,14 @@ selectTheme('ThemeIce');assert(saved.theme=='ice' and w.Line1.format:find("heade
 selectTheme('ThemeNative');assert(saved.theme=='native' and w.Line1.classValues.channel_style=='LogColorBlue' and w.Title.format:find("color='0xFFE6D3A0'",1,true) and w.Line1.format:find("color='0xFFAAA79F'",1,true),'native channel colors were not restored')
 assert(loadfile(__BRIDGE__))();assert(saved.theme=='native' and saved.showNickname,'player appearance choices did not persist on reload');click('Settings')
 for key in pairs(saved) do
-  assert(key=='fontSize' or key=='showOriginal' or key=='showNickname' or key=='showTimestamp' or key=='showChannel' or key=='theme' or key=='displayVersion' or key=='partX' or key=='partY' or key=='remoteRevision' or key=='inlineVersion' or key=='clearedIds' or key=='windowWidth' or key=='windowHeight' or key=='view' or key=='viewVersion' or key=='showRoutine' or key=='showCombat','unexpected private setting')
+  assert(key=='fontSize' or key=='showOriginal' or key=='showNickname' or key=='showTimestamp' or key=='showChannel' or key=='theme' or key=='displayVersion' or key=='partX' or key=='partY' or key=='remoteRevision' or key=='inlineVersion' or key=='clearedIds' or key=='windowWidth' or key=='windowHeight' or key=='view' or key=='viewVersion' or key=='showRoutine','unexpected private setting')
 end
 -- Mixed reading uses one immutable chronological source list. The default
 -- comprehensive view retains conversations/important notices without loot/XP
 -- or combat spam; dedicated views still expose all matching rows.
-saved.showOriginal=true;saved.view='all';saved.showRoutine=false;saved.showCombat=false;saved.viewVersion=1
+-- Upgrading a saved combat opt-in must remove it, not silently retain a
+-- preference that could later leak combat back into the comprehensive view.
+saved.showOriginal=true;saved.view='all';saved.showRoutine=false;saved.showCombat=true;saved.viewVersion=1
 CBReturnData.rowOrder='oldest-first';CBReturnData.rows={
  {id='mix-player',channel=999,who='',orig='414141',zh='414141'},
  {id='mix-npc',channel=-10003,who='',orig='424242',zh='424242'},
@@ -248,6 +287,12 @@ CBReturnData.rowOrder='oldest-first';CBReturnData.rows={
 assert(loadfile(__BRIDGE__))()
 local defaultMixed='AAABBBWARNCCCFRIENDUNKNOWNSHOUTERROR'
 assert(collect()==defaultMixed,'default mixed view dropped important messages or included routine/combat spam')
+assert(saved.showCombat==nil,'removed combat preference survived an upgrade from an enabled old save')
+assert(not w.Combat and not w.ReaderAll,'removed duplicate comprehensive/channel controls are still generated')
+assert(w.ReaderRow1.visible,'message action target is unavailable')
+click('ReaderRow1')
+assert(not w.ReaderPeer.visible,'anonymous message offered a person-message action')
+click('ReaderClose')
 local viewButtons={'ViewAll','ViewPlayers','ViewSystem','ViewNpc','ViewCombat'}
 assertSelected(viewButtons,'ViewAll')
 for i,name in ipairs(viewButtons) do
@@ -267,14 +312,16 @@ assert(w.Line1.values.value:find('[#999] ',1,true),'unknown player channel label
 assert(#CBReturnData.rows==12 and CBReturnData.rows[4].zh=='4441494C59' and CBReturnData.rows[9].zh=='53544152','view switching altered source history')
 click('ViewAll');click('Settings')
 for _,name in ipairs(viewButtons) do assert(not w[name].visible,'reading filter leaked over the settings card') end
-assert(w.Routine.visible and w.Combat.visible,'comprehensive display switches missing')
-click('Routine');assert(saved.showRoutine and not saved.showCombat,'routine switch changed combat preference')
+assert(w.Routine.visible,'comprehensive routine switch missing')
+assert(w.Routine.values.button_label==__ROUTINE_LABEL__,'routine switch does not explain which view it changes')
+click('Routine');assert(saved.showRoutine and saved.showCombat==nil,'routine switch recreated the removed combat preference')
+assert(w.Routine.values.button_label==__SELECTED__..__ROUTINE_LABEL__,'selected routine switch changed its explanatory caption')
 click('Settings');assert(collect()=='AAABBBWARNDAILYLOOTCCCFRIENDUNKNOWNSHOUTERROR','routine opt-in did not extend the comprehensive view')
-click('Settings');click('Combat');click('Settings')
-assert(collect()=='AAABBBWARNDAILYLOOTCCCFRIENDHITSTARUNKNOWNSHOUTERROR','combat opt-in did not extend the comprehensive view')
-assert(loadfile(__BRIDGE__))();assert(saved.view=='all' and saved.showRoutine and saved.showCombat,'reading choices were not persisted')
+assert(loadfile(__BRIDGE__))();assert(saved.view=='all' and saved.showRoutine and saved.showCombat==nil,'routine choice was not persisted without the removed combat preference')
+assert(collect()=='AAABBBWARNDAILYLOOTCCCFRIENDUNKNOWNSHOUTERROR','reloading routine opt-in leaked combat into the comprehensive view')
 -- Clear only affects the selected view; category changes recover other rows.
-click('ViewCombat');click('Clear');click('ViewPlayers');assert(collect()=='AAAUNKNOWN','clearing a category cleared another category')
+click('ViewCombat');click('Clear');assert(collect()==__WAITING__,'dedicated combat clear did not remove its matching rows')
+click('ViewPlayers');assert(collect()=='AAAUNKNOWN','clearing a category cleared another category')
 assert(#CBReturnData.rows==12,'category clear rewrote incoming history')
 saved.clearedIds={}
 -- Old NPC story rows retain their identity after the separate shout channel
@@ -293,14 +340,24 @@ assert(w.Line2.values.value:find('['..string.char(78,80,67,186,244,186,176)..'] 
 CBReturnData.rows={{id='native-notice',channel=CHAT_TYPE_NOTICE,who='',orig='4E4F54494345',zh='4E4F54494345'}}
 assert(loadfile(__BRIDGE__))();click('ViewPlayers');assert(collect()==__WAITING__,'official notice leaked into player-only view')
 click('ViewSystem');assert(collect()=='NOTICE','official notice is absent from system view')
+-- Captured client notices retain the same native style as CHAT_TYPE_NOTICE,
+-- while ordinary system text remains white and neither enters player chat.
+CBReturnData.rows={
+ {id='captured-system-notice',channel=-10002,who='',orig='4E4F54494345',zh='4E4F54494345'},
+ {id='ordinary-system-message',channel=-10100,who='',orig='504C41494E',zh='504C41494E'},
+}
+assert(loadfile(__BRIDGE__))();click('ViewSystem')
+assert(collect()=='NOTICEPLAIN' and w.Line1.classValues.channel_style=='LogColorYellow' and w.Line2.classValues.channel_style=='LogColorWhite','native notice color recolored ordinary system text')
+click('ViewPlayers');assert(collect()==__WAITING__,'captured system notice leaked into player chat')
+click('ViewAll');assert(collect()=='NOTICEPLAIN','captured notice is absent from comprehensive view')
 CBReturnData.rows=mixedRows;click('ViewAll')
-assert(collect()=='AAABBBWARNDAILYLOOTCCCFRIENDHITSTARUNKNOWNSHOUTERROR','temporary category checks altered mixed history or comprehensive preferences')
+assert(collect()=='AAABBBWARNDAILYLOOTCCCFRIENDUNKNOWNSHOUTERROR','temporary category checks altered mixed history or leaked combat into comprehensive preferences')
 -- Old NPC-only preferences are appearance migration data, not new filters.
 saved.channel='npc';saved.fontSize=22;saved.density='compact';saved.densityVersion=2;saved.wide=true;saved.hiddenChannels={[999]=true};saved.pendingChannels={[999]=true};saved.partX=0.08;saved.partY=0.16
 saved.view=nil;saved.viewVersion=nil;saved.showRoutine=nil;saved.showCombat=nil
 assert(loadfile(__BRIDGE__))()
 assert(saved.channel==nil and saved.hiddenChannels==nil and saved.pendingChannels==nil and saved.fontSize==22 and saved.wide==nil and saved.partX==0.08 and saved.partY==0.16 and saved.theme=='native' and saved.showNickname and saved.density==nil and saved.displayVersion==3 and mainForm.placement.sizeX==700,'removed density/width/filter preferences were not migrated')
-assert(saved.view=='all' and saved.viewVersion==1 and saved.showRoutine==false and saved.showCombat==false and collect()==defaultMixed,'new mixed reading defaults were not migrated independently of old NPC preferences')
+assert(saved.view=='all' and saved.viewVersion==1 and saved.showRoutine==false and saved.showCombat==nil and collect()==defaultMixed,'new mixed reading defaults were not migrated independently of old NPC preferences')
 assert(w.Line1.format:find("fontsize='22'",1,true),'migrated font not applied')
 saved.view='invalid-view';assert(loadfile(__BRIDGE__))()
 assert(saved.view=='all' and collect()==defaultMixed,'invalid saved view was not repaired to the comprehensive default')
@@ -492,6 +549,17 @@ end,SetAvatarRemoteConfigSection=function() error('color configuration must neve
 assert(loadfile(__BRIDGE__))()
 assert(reads==1 and w.Line1.classValues.channel_style=='LogColorPink','valid custom channel color was ignored')
 assert(w.Line1.format:find("color='0xFFFB5EAD'",1,true),'custom native color fallback differs')
+local customNoticeRows=CBReturnData.rows
+CBReturnData.rows={{id='custom-system-notice',channel=-10002,who='',orig='4E4F54494345',zh='4E4F54494345'}}
+mission.GetAvatarRemoteConfigSection=function(section)
+  assert(section=='ChatFilterCSS');return {system_notice='LogColorPink'}
+end
+assert(loadfile(__BRIDGE__))()
+assert(bodyValue(w.Line1)=='NOTICE' and w.Line1.classValues.channel_style=='LogColorPink' and w.Line1.format:find("color='0xFFFB5EAD'",1,true),'captured notice ignored native custom color')
+CBReturnData.rows=customNoticeRows
+mission.GetAvatarRemoteConfigSection=function(section)
+  assert(section=='ChatFilterCSS');return {players_party='LogColorPink',players_zone="<rs class='INJECTED'>",unrelated='LogColorRed'}
+end
 CBReturnData.rows[1].channel=CHAT_TYPE_ZONE
 assert(loadfile(__BRIDGE__))()
 assert(w.Line1.classValues.channel_style=='LogColorBrown' and not w.Line1.format:find('INJECTED',1,true),'untrusted custom style reached markup')
@@ -644,13 +712,23 @@ assert(loadfile(__BRIDGE__))()
 for i=1,6 do events.EVENT_SECOND_TIMER() end
 assert(reloads==2,'configured seven-second refresh happened too early')
 events.EVENT_SECOND_TIMER();assert(reloads==3,'configured seven-second refresh missing')
-CBReturnData.rows={{channel=77,who='',zh=__CHINESE_HEX__,orig=''}}
-assert(loadfile(__BRIDGE__))();click('Previous')
-for i=1,10 do events.EVENT_SECOND_TIMER() end
-assert(reloads==3,'automatic reload interrupted history reading')
-click('Next')
-for i=1,7 do events.EVENT_SECOND_TIMER() end
-assert(reloads==4,'automatic refresh did not resume on latest page')
+-- A durable reader anchor permits safe reloads on older pages. If its
+-- avatar save fails, keep the conservative reading suspension until latest.
+do
+  local nativeAvatarWrite=userMods.SetAvatarConfigSection
+  userMods.SetAvatarConfigSection=function(name,value)
+    if name=='LB_Allods_ChatBridgeReader' then error('fixture anchor save unavailable') end
+    return nativeAvatarWrite(name,value)
+  end
+  CBReturnData.rows={{channel=77,who='',zh=__CHINESE_HEX__,orig=''}}
+  assert(loadfile(__BRIDGE__))();click('Previous')
+  for i=1,10 do events.EVENT_SECOND_TIMER() end
+  assert(reloads==3,'automatic reload interrupted history with an unsaved anchor')
+  userMods.SetAvatarConfigSection=nativeAvatarWrite
+  click('Next')
+  for i=1,7 do events.EVENT_SECOND_TIMER() end
+  assert(reloads==4,'automatic refresh did not resume on latest page')
+end
 CBReturnData.refreshSeconds=-99;assert(loadfile(__BRIDGE__))()
 events.EVENT_SECOND_TIMER();assert(reloads==4,'minimum interval was not clamped')
 events.EVENT_SECOND_TIMER();assert(reloads==5,'minimum two-second interval missing')
@@ -671,7 +749,7 @@ click('Settings')
 assert(not w.SettingsPanel.visible and w.Line1.visible and w.Line1.placement.posY>=w.Status.placement.posY+w.Status.placement.sizeY and mainForm.placement.sizeY<=320,'low-screen reading did not resume below the wrapped status')
 assert(w.Title.values.value==__TITLE__ and w.Title.placement.sizeX>0,'narrow-screen title lost its version')
 assert(w.Title.placement.posX+w.Title.placement.sizeX<=w.Compose.placement.posX,'narrow-screen versioned title overlaps compose button')
-print('PASS: chronological chat and legacy order, persistent clear with new same-text records, safe bracketed inline originals, native ChatLog CSS/default/custom colors with lazy constants and denied-access fallbacks, player-configurable font/nickname/seven transparent themes with a collapsible dropdown, fixed comfortable spacing, persistent settings and migration, mixed chronological player/system/NPC/combat views with routine/combat opt-ins and display-only passthrough, compact transparent reading, low-screen layout, transparent compact UI, Alt-only official scaled drag/drop/cancel/persistence, remote font revision, category-scoped clear without source-history mutation, lossless CP936 pagination, configurable 2..60s safe auto-refresh')
+print('PASS: chronological chat and legacy order, persistent clear with new same-text records, safe bracketed inline originals, native ChatLog CSS/default/custom colors with lazy constants and denied-access fallbacks, player-configurable font/nickname/seven transparent themes with a collapsible dropdown, fixed comfortable spacing, persistent settings and migration, mixed chronological player/system/NPC views with optional routine and separate combat, removed combat opt-in migration, explicit person-message action, display-only passthrough, compact transparent reading, low-screen layout, transparent compact UI, Alt-only official scaled drag/drop/cancel/persistence, remote font revision, category-scoped clear without source-history mutation, lossless CP936 pagination, configurable 2..60s safe auto-refresh')
 '''
 
 
@@ -679,6 +757,7 @@ SCROLL_HARNESS = r'''
 local function hex(value) return (value:gsub('.',function(c) return string.format('%02X',c:byte()) end)) end
 local function click(name) reactions.button_click{widget=mainForm.children[name]} end
 local function fresh(width,height,total,realScale,font)
+  avatarSections={}
   saved={fontSize=font or 22,showOriginal=false,showNickname=false,showChannel=false,theme='native',
     inlineVersion=1,displayVersion=3,windowWidth=width,windowHeight=height,partX=0.02,partY=0.12}
   CBReturnComposeMemory=nil
@@ -860,7 +939,7 @@ local function active()
 end
 local function inactive(value) expect(value);absent(__STATUS_ACTIVE__);red() end
 local function fresh(options)
-  options=options or {};sequence=sequence+1;clockMs=1796083200000
+  options=options or {};sequence=sequence+1;clockMs=1796083200000;avatarSections={}
   saved={fontSize=22,showOriginal=false,showNickname=false,showChannel=false,theme='native',inlineVersion=1,displayVersion=3,
     windowWidth=options.width or 700,windowHeight=options.height or 390,partX=0.02,partY=0.12}
   CBReturnComposeMemory=nil;mainForm=__FORM__
@@ -1120,7 +1199,7 @@ local function reload()
   for index=before+1,#logs do assert(logs[index]~='CBRETURN|RENDER_FAILED','equipment fixture caused a caught display render failure') end
 end
 local function fresh(rows,options)
-  options=options or {};sequence=sequence+1
+  options=options or {};sequence=sequence+1;avatarSections={}
   saved={fontSize=22,showOriginal=options.original==true,showNickname=false,theme='native',displayVersion=3,
     inlineVersion=1,clearedIds={},partX=0.02,partY=0.12}
   converter={fullVirtualSizeX=1920,fullVirtualSizeY=1080,realSizeX=3840,realSizeY=2160}
@@ -1173,6 +1252,34 @@ do
   links=visibleLinks();assert(#links==2,'adjacent same-name/same-quality equipment instances were merged')
   clicked(links[1]);assertTooltip(links[1],4101);clicked(links[2]);assertTooltip(links[2],4102)
 end
+-- Confirmed headings preserve both visible item runs and native interaction IDs.
+do
+  local function unhex(value) return (value:gsub('%x%x',function(pair) return string.char(tonumber(pair,16)) end)) end
+  for _,sample in ipairs({
+    {-10101,'system_progress_destiny','C3FCD4CBD3A1BCC7'},
+    {-10101,'system_progress_experience','BEADD1E9'},
+    {-10101,'system_money_avatar','B8F6C8CB'},
+    {-10101,'system_progress_spells','BCBCC4DC'},
+    {-10102,'system_items_avatar','B8F6C8CB'},
+    {-10105,'system_quests_notice','CDA8D6AA'},
+    {-10100,'system_message','CFFBCFA2'},
+  }) do
+    local row,object=itemRow(4101,'Sword')
+    row.channel=sample[1];row.nativeStyle=sample[2]
+    row.orig=encoded('buy '..object..' x5');row.zh=encoded('sell '..object..' x5')
+    local id,original,translated,objects,translatedObjects=row.id,row.orig,row.zh,row.objects,row.translatedObjects
+    fresh({row},{original=true});saved.view='system';saved.showRoutine=true;saved.showChannel=true;reload()
+    assert(w.Line1.values.value=='['..unhex(sample[3])..'] sell [Sword] x5','heading changed item text or quantity: '..sample[2])
+    assert(row.id==id and row.orig==original and row.zh==translated and row.objects==objects and row.translatedObjects==translatedObjects
+      and row.channel==sample[1] and row.nativeStyle==sample[2],'heading changed native item row metadata: '..sample[2])
+    local links=visibleLinks();assert(#links==2,'heading removed native original/translation item links: '..sample[2])
+    for _,link in ipairs(links) do
+      hover(link,true);assertTooltip(link,4101);hover(link,false)
+      clicked(link);assertTooltip(link,4101);hover(link,false)
+    end
+  end
+end
+
 do
   fresh({(itemRow(4101,'Sword'))});local link=visibleLinks()[1]
   local fake={GetId=function() return link.object:GetId() end}
@@ -1378,6 +1485,327 @@ print('PASS: native equipment hover/click IDs, distinct same-name instances, tra
 '''
 
 
+AVATAR_HARNESS = r'''
+local DISPLAY='LB_Allods_ChatBridgeDisplay'
+local function reload() assert(loadfile(__BRIDGE__))() end
+local function click(name) reactions.button_click{widget=mainForm.children[name]} end
+local function hasBody(text)
+  for i=1,12 do local line=mainForm.children['Line'..i];if line.visible and (line.values.value or ''):find(text,1,true) then return true end end
+  return false
+end
+local function saveFailureCount()
+  local count=0;for _,entry in ipairs(logs) do if entry=='CBRETURN|DISPLAY_SAVE_FAILED' then count=count+1 end end;return count
+end
+CBReturnData={revision='avatar-fixture',auto=false,capture=false,rowOrder='oldest-first',rows={{id='global-cleared',who='',orig='',zh='76697369626C65'}}}
+globalConfigs[DISPLAY]={fontSize=30,showOriginal=false,showNickname=false,showTimestamp=false,showChannel=false,
+  theme='ice',displayVersion=3,inlineVersion=1,partX=0.08,partY=0.16,
+  view='all',viewVersion=1,showRoutine=false,showCombat=true,
+  clearedIds={'global-cleared'},privateText='PRIVATE_LEGACY_TEXT',highlightKeywordsGbk='534543524554'}
+reload()
+assert(saved and saved.fontSize==30 and saved.theme=='ice' and saved.partX==0.08,'first avatar did not migrate legacy appearance')
+assert(saved.showCombat==nil,'legacy global combat opt-in was copied into the new avatar preferences')
+assert(#saved.clearedIds==0 and hasBody('visible'),'global clear markers leaked into new avatar')
+assert(saved.privateText==nil and saved.highlightKeywordsGbk==nil,'nonappearance global state migrated to avatar')
+assert(globalConfigs[DISPLAY].clearedIds[1]=='global-cleared' and globalConfigs[DISPLAY].privateText=='PRIVATE_LEGACY_TEXT','migration rewrote legacy global configuration')
+local reads=globalReads[DISPLAY]
+reload();assert(globalReads[DISPLAY]==reads,'existing avatar reread legacy display preferences')
+globalConfigs[DISPLAY].fontSize=14;reload();assert(saved.fontSize==30 and globalReads[DISPLAY]==reads,'later global edits overwrote avatar choices')
+-- Each role has separate display state; clearing in one cannot clear another.
+globalConfigs[DISPLAY]=nil;switchAvatar('second-avatar');reload()
+assert(mainForm.children.Line1.format:find("fontsize='22'",1,true) and hasBody('visible'),'new role inherited first role appearance or clear state')
+click('Settings');click('FontUp');click('Settings');click('Clear')
+assert(saved.fontSize==24 and #saved.clearedIds==1 and saved.clearedIds[1]=='global-cleared','second role did not save its own display/clear choices')
+local secondSaved=saved
+switchAvatar('fixture-avatar');reload()
+assert(saved.fontSize==30 and saved.theme=='ice' and #saved.clearedIds==0 and hasBody('visible'),'second role changed first role display or clear markers')
+switchAvatar('second-avatar');reload();assert(saved.fontSize==24 and saved.clearedIds[1]=='global-cleared' and saved~=avatarDisplays['fixture-avatar'],'second role choices lost when switching back')
+switchAvatar('fixture-avatar');reload()
+-- Failed writes stay in the role scope and retain its last durable preference.
+local failures=saveFailureCount();saveFails=true;click('Settings');click('FontDown')
+assert(saved.fontSize==30 and saveFailureCount()==failures+1,'throwing avatar save replaced durable appearance or was not reported')
+assert(mainForm.children.Status.format:find('0xFFFFB45C',1,true),'avatar save failure not visible')
+saveFails=false;reload();failures=saveFailureCount();avatarWriteFalse=true;click('Settings');click('FontDown')
+assert(saved.fontSize==30 and saveFailureCount()==failures+1,'explicit false avatar save reported success or changed durable settings')
+avatarWriteFalse=false;reload()
+-- A denied/missing avatar API must never read or write a global fallback.
+globalConfigs[DISPLAY]={fontSize=14,displayVersion=3,inlineVersion=1};reads=globalReads[DISPLAY]
+avatarReadFails=true;reload();assert(mainForm.children.Line1.format:find("fontsize='22'",1,true) and globalReads[DISPLAY]==reads,'failed avatar read downgraded to global state')
+avatarReadFails=false;reload();assert(saved.fontSize==30,'failed avatar read overwrote last durable settings')
+local nativeGet,nativeSet=userMods.GetAvatarConfigSection,userMods.SetAvatarConfigSection
+userMods.GetAvatarConfigSection=nil;userMods.SetAvatarConfigSection=nil;reload()
+assert(mainForm.children.Line1.format:find("fontsize='22'",1,true) and globalReads[DISPLAY]==reads,'unavailable avatar API read global state')
+failures=saveFailureCount();click('Settings');click('FontUp');assert(saveFailureCount()==failures+1 and saved.fontSize==30,'unavailable avatar save did not fail locally')
+assert(not globalWrites[DISPLAY],'avatar save failure attempted global display persistence')
+userMods.GetAvatarConfigSection=nativeGet;userMods.SetAvatarConfigSection=nativeSet;reload()
+assert(saved.fontSize==30 and #saved.clearedIds==0 and secondSaved.fontSize==24,'avatar failure tests corrupted either role')
+print('PASS: independent avatar DISPLAY state, first-read-only legacy appearance migration without clear/private/highlight state, role-isolated clear IDs, throwing/false/unavailable save reporting and no global fallback after read/write failures')
+'''
+
+
+COLOR_HARNESS = r'''
+saved={}
+CBReturnData={revision='native-colors',rowOrder='oldest-first',rows={}}
+local w=mainForm.children
+local function hex(value) return (value:gsub('.',function(c) return string.format('%02X',c:byte()) end)) end
+local function reload() assert(loadfile(__BRIDGE__))() end
+local function row(channel,key,text)
+  CBReturnData.rows={{id='native-color-'..tostring(key),channel=channel,nativeStyle=key,
+    who='',orig='6F726967696E616C',zh=hex(text or 'text')}}
+  reload()
+end
+local function viewFor(channel)
+  if channel>=-10299 and channel<=-10200 then return 'combat' end
+  if channel>=-10199 and channel<=-10100 or channel==-10002 then return 'system' end
+  if channel>=-10006 and channel<=-10003 then return 'npc' end
+  return 'players'
+end
+local function checkLine(line,key,style,color,bound)
+  assert(line.visible,'native color record was filtered out: '..tostring(key))
+  assert(line.format:find("<header color='"..color.."'",1,true),'native fallback ARGB differs: '..tostring(key))
+  if bound==false or not style then
+    assert(not line.classValues.channel_style and line.format:find("<span color='"..color.."'>",1,true),'native fallback missing or stale CSS: '..tostring(key))
+  else
+    assert(line.classValues.channel_style==style and line.format:find("<rs class='channel_style'>",1,true),'native exact CSS differs: '..tostring(key))
+  end
+end
+reload()
+saved.showOriginal=true;saved.showChannel=false;saved.showNickname=false
+saved.showRoutine=true;saved.viewVersion=1;saved.theme='native';saved.clearedIds={}
+local cases=__NATIVE_COLOR_CASES__
+local nonplayer,player=0,0
+for _,sample in ipairs(cases) do
+  local key,style,color,channel=sample[1],sample[2],sample[3],sample[4]
+  if key:match('^players_') then player=player+1 else nonplayer=nonplayer+1 end
+  saved.view=viewFor(channel);row(channel,key)
+  checkLine(w.Line1,key,style,color)
+  assert(w.Line1.values.value=='text' and w.Line1.values.original==' (original)','native style changed text or original: '..key)
+  assert(w.Line1.format:find("<span color='0xFFAAA79F'>",1,true),'native child style recolored muted original: '..key)
+  -- CSS access is optional. Every native child must retain its precise ARGB.
+  local setter=w.Line1.SetClassVal
+  w.Line1.SetClassVal=function() error('fixture CSS unavailable') end
+  reload();checkLine(w.Line1,key,style,color,false)
+  w.Line1.SetClassVal=setter
+end
+assert(nonplayer==104 and player==12,'native catalog coverage changed without updating exact-key tests')
+-- A custom native child override is read only, allowlisted, and independent
+-- from the coarse category. Unknown native keys cannot become CSS selectors.
+mission={GetAvatarRemoteConfigSection=function(section)
+  assert(section=='ChatFilterCSS')
+  local result={}
+  for _,sample in ipairs(cases) do result[sample[1]]='LogColorPink' end
+  result.system_future='LogColorRed';return result
+end,SetAvatarRemoteConfigSection=function() error('native color config must not be written') end}
+for _,sample in ipairs(cases) do
+  local key,channel=sample[1],sample[4]
+  saved.view=viewFor(channel);row(channel,key)
+  checkLine(w.Line1,key,'LogColorPink','0xFFFB5EAD')
+end
+for _,bad in ipairs({"<rs class='INJECTED'>",'LogColorUnknown',99,false,{}}) do
+  mission.GetAvatarRemoteConfigSection=function() return {system_progress_destiny=bad} end
+  saved.view='system';row(-10100,'system_progress_destiny')
+  checkLine(w.Line1,'invalid override','LogColorSlateBlue','0xFF6A5ACD')
+  assert(not w.Line1.format:find('INJECTED',1,true),'custom native style markup was executed')
+end
+mission=nil
+-- Independently confirmed native row headings, including non-routine events.
+do
+  local function unhex(value) return (value:gsub('%x%x',function(pair) return string.char(tonumber(pair,16)) end)) end
+  local captions={
+    {-10102,'system_items_avatar','B8F6C8CB','LogColorLightGreen','0xFF55E155'},
+    {-10105,'system_quests_notice','CDA8D6AA','LogColorYellow','0xFFFFFF00'},
+    {-10101,'system_progress_spells','BCBCC4DC','LogColorYellow','0xFFFFFF00'},
+    {-10100,'system_message','CFFBCFA2','LogColorWhite','0xFFFFFFFF'},
+  }
+  saved.showOriginal=false;saved.showChannel=true
+  for _,sample in ipairs(captions) do
+    saved.view=viewFor(sample[1]);row(sample[1],sample[2],'UNCHANGED_HEADING_BODY')
+    checkLine(w.Line1,sample[2],sample[4],sample[5])
+    assert(w.Line1.values.value=='['..unhex(sample[3])..'] UNCHANGED_HEADING_BODY','confirmed native heading differs: '..sample[2])
+    assert(CBReturnData.rows[1].channel==sample[1] and CBReturnData.rows[1].nativeStyle==sample[2]
+      and CBReturnData.rows[1].zh==hex('UNCHANGED_HEADING_BODY'),'heading changed source identity: '..sample[2])
+    saved.showChannel=false;reload()
+    assert(w.Line1.values.value=='UNCHANGED_HEADING_BODY','hidden native heading retained a prefix: '..sample[2])
+    saved.showChannel=true
+    mission={GetAvatarRemoteConfigSection=function(section)
+      assert(section=='ChatFilterCSS');return {[sample[2]]='LogColorPink'}
+    end,SetAvatarRemoteConfigSection=function() error('caption fixture must not write native colors') end}
+    reload();checkLine(w.Line1,sample[2],'LogColorPink','0xFFFB5EAD')
+    assert(w.Line1.values.value=='['..unhex(sample[3])..'] UNCHANGED_HEADING_BODY','native color override changed heading: '..sample[2])
+    mission=nil
+    local setter=w.Line1.SetClassVal
+    w.Line1.SetClassVal=function() error('fixture CSS unavailable') end
+    reload();checkLine(w.Line1,sample[2],sample[4],sample[5],false)
+    assert(w.Line1.values.value=='['..unhex(sample[3])..'] UNCHANGED_HEADING_BODY','unavailable CSS changed heading: '..sample[2])
+    w.Line1.SetClassVal=setter
+    local other=sample[1]==-10100 and -10105 or -10100
+    saved.view='system';row(other,sample[2],'WRONG_CHANNEL_BODY')
+    local expected=other==-10105 and unhex('C8CECEF1') or unhex('CFB5CDB3')
+    assert(w.Line1.values.value=='['..expected..'] WRONG_CHANNEL_BODY','native caption accepted same-group wrong channel: '..sample[2])
+    saved.view='players';row(CHAT_TYPE_PARTY,sample[2],'WRONG_CHANNEL_BODY')
+    assert(w.Line1.values.value=='['..unhex('B6D3CEE9')..'] WRONG_CHANNEL_BODY','native caption overrode player channel: '..sample[2])
+  end
+  saved.showChannel=false;saved.showOriginal=true;saved.view='system'
+end
+-- Confirmed child labels affect display only. Unconfirmed routine rows use a
+-- neutral message heading, never a guessed experience/personal/daily label.
+do
+  local function unhex(value) return (value:gsub('%x%x',function(pair) return string.char(tonumber(pair,16)) end)) end
+  local fallback,system,party=unhex('CFFBCFA2'),unhex('CFB5CDB3'),unhex('B6D3CEE9')
+  local captions={
+    {'system_progress_destiny','C3FCD4CBD3A1BCC7','LogColorSlateBlue','0xFF6A5ACD'},
+    {'system_progress_experience','BEADD1E9','LogColorViolet','0xFF7D55AA'},
+    {'system_money_avatar','B8F6C8CB','LogColorGold','0xFFE1E17D'},
+  }
+  saved.showOriginal=false;saved.showChannel=true;saved.view='system'
+  for _,sample in ipairs(captions) do
+    row(-10101,sample[1],'UNCHANGED_BODY')
+    checkLine(w.Line1,sample[1],sample[3],sample[4])
+    assert(w.Line1.values.value=='['..unhex(sample[2])..'] UNCHANGED_BODY','routine child caption differs: '..sample[1])
+    assert(CBReturnData.rows[1].channel==-10101 and CBReturnData.rows[1].nativeStyle==sample[1]
+      and CBReturnData.rows[1].orig=='6F726967696E616C' and CBReturnData.rows[1].zh==hex('UNCHANGED_BODY'),
+      'routine caption rewrote source row: '..sample[1])
+    saved.showChannel=false;reload()
+    assert(w.Line1.values.value=='UNCHANGED_BODY','hidden routine channel retained a prefix: '..sample[1])
+    saved.showChannel=true
+  end
+  local function unchangedCaption(channel,key,caption)
+    saved.view=viewFor(channel);row(channel,key,'FALLBACK_BODY')
+    assert(w.Line1.values.value=='['..caption..'] FALLBACK_BODY','routine caption overrode an unrelated category: '..tostring(key))
+  end
+  unchangedCaption(-10101,nil,fallback)
+  for _,key in ipairs({'','system_money','system_money_groupmate','system_progress_soulexperience',
+    'system_progress_abilities','system_progress_reputation','system_progress_skills','system_progress_unlocks',
+    'system_notice','system_items_avatar','system_quests_notice','system_message',
+    'system_progress_destiny_future','SYSTEM_PROGRESS_DESTINY',17,false,{}}) do
+    unchangedCaption(-10101,key,fallback)
+  end
+  for _,sample in ipairs(captions) do
+    unchangedCaption(-10100,sample[1],system)
+    unchangedCaption(CHAT_TYPE_PARTY,sample[1],party)
+  end
+  -- Prefixes retain trusted item spans, quantity text and the row's native hue.
+  local object=string.char(0xA1,0xBE,0xCE,0xEF,0xC6,0xB7,0xA3,0xBA)..'[Sword]'..string.char(0xA1,0xBF)
+  local text='got '..object..' x5'
+  for _,sample in ipairs(captions) do
+    saved.view='system'
+    CBReturnData.rows={{id='caption-object',channel=-10101,nativeStyle=sample[1],who='',
+      orig=hex(text),zh=hex(text),objects='5,'..#object..',FF2080FF',translatedObjects='5,'..#object..',FF2080FF'}}
+    reload();checkLine(w.Line1,sample[1],sample[3],sample[4])
+    assert(w.Line1.values.value=='['..unhex(sample[2])..'] got [Sword] x5' and w.Line1.values.part2=='[Sword]',
+      'routine caption changed item or quantity: '..sample[1])
+    assert(w.Line1.format:find("color='0xFF2080FF'",1,true),'routine caption overrode item quality: '..sample[1])
+  end
+  local rows={}
+  for index,sample in ipairs(captions) do
+    rows[index]={id='caption-filter-'..index,channel=-10101,nativeStyle=sample[1],who='',orig=hex('BODY'..index),zh=hex('BODY'..index)}
+  end
+  CBReturnData.rows=rows
+  local function bodiesVisible(expected)
+    local shown=''
+    for index=1,12 do local line=w['Line'..index];if line.visible then shown=shown..(line.values.value or '') end end
+    for index=1,3 do assert((shown:find('BODY'..index,1,true)~=nil)==expected,'routine child caption changed filter membership: '..index) end
+    for _,item in ipairs(rows) do assert(item.channel==-10101,'routine child caption changed channel identity') end
+  end
+  saved.view='all';saved.showRoutine=false;reload();bodiesVisible(false)
+  saved.showRoutine=true;reload();bodiesVisible(true)
+  saved.view='system';saved.showRoutine=false;reload();bodiesVisible(true)
+  saved.view='players';saved.showRoutine=true;reload();bodiesVisible(false)
+  saved.showChannel=false;saved.showOriginal=true;saved.view='system'
+end
+for _,sample in ipairs({
+  {-10100,'system_future','LogColorWhite','0xFFFFFFFF'},
+  {-10100,'System_notice','LogColorWhite','0xFFFFFFFF'},
+  {-10100,"system_notice'><rs>",'LogColorWhite','0xFFFFFFFF'},
+  {-10100,'npc_tell','LogColorWhite','0xFFFFFFFF'},
+  {-10003,'system_error','LogColorWhite','0xFFFFFFFF'},
+  {-10200,'system_notice','LogColorCian','0xFF55E1E1'},
+  {CHAT_TYPE_PARTY,'system_error','LogColorBlue','0xFF327DE1'},
+  {CHAT_TYPE_PARTY,'players_spouse','LogColorBlue','0xFF327DE1'},
+  {CHAT_TYPE_PARTY,'players_say','LogColorBlue','0xFF327DE1'},
+  {CHAT_TYPE_WHISPER,'players_party','LogColorMagenta','0xFFE155E1'},
+  {-10100,17,'LogColorWhite','0xFFFFFFFF'},
+  {-10100,false,'LogColorWhite','0xFFFFFFFF'},
+  {-10100,{},'LogColorWhite','0xFFFFFFFF'},
+}) do
+  saved.view=viewFor(sample[1]);row(sample[1],sample[2])
+  checkLine(w.Line1,'unknown/cross-group',sample[3],sample[4])
+end
+-- Spouse is a verified whisper relationship, never a guessed chat channel.
+saved.view='players';row(CHAT_TYPE_WHISPER,'players_spouse')
+checkLine(w.Line1,'spouse whisper','LogColorPink','0xFFFB5EAD')
+local globals=_G;_G=nil;reload();_G=globals
+checkLine(w.Line1,'spouse missing globals',nil,'0xFFF5F1E7')
+local whisper=CHAT_TYPE_WHISPER;CHAT_TYPE_WHISPER=nil;reload();CHAT_TYPE_WHISPER=whisper
+checkLine(w.Line1,'spouse missing whisper constant',nil,'0xFFF5F1E7')
+-- Full-color body identity must survive wraps, older/newer paging and themes.
+saved.view='system';saved.showOriginal=false
+for _,theme in ipairs({'native','warm','ice','forest','violet','wine','graphite'}) do
+  saved.theme=theme;row(-10100,'system_progress_destiny',string.rep('word ',500))
+  reactions.button_click{widget=w.ScrollLatest}
+  local pages=0
+  for iteration=1,100 do
+    pages=pages+1
+    for index=1,12 do
+      local line=w['Line'..index]
+      if line.visible then checkLine(line,'wrapped destiny','LogColorSlateBlue','0xFF6A5ACD') end
+    end
+    local before=w.Page.values.value
+    reactions.button_click{widget=w.Previous}
+    if before==w.Page.values.value then break end
+  end
+  assert(pages>1 and pages<100,'native child wrap/pagination fixture failed to span/terminate: '..theme..' pages='..pages..' label='..tostring(w.Page.values.value))
+end
+-- Item quality is a higher-priority literal span than the surrounding native
+-- prose, including gray groupmate and loot messages.
+saved.theme='native';saved.showOriginal=true
+local opening=string.char(0xA1,0xBE,0xCE,0xEF,0xC6,0xB7,0xA3,0xBA)
+local object=opening..'[Sword]'..string.char(0xA1,0xBF)
+for _,sample in ipairs({{'system_items_avatar','LogColorLightGreen','0xFF55E155'},
+  {'system_items_groupmate','LogColorBlack','0xFF999999'},
+  {'system_items_loot','LogColorBlack','0xFF999999'}}) do
+  for _,quality in ipairs({'FF999999','FFDCDCDC','FF00E526','FF2080FF','FFC040FF','FFFF8000','FF00FFD2','FFE0FF40','FFFB5EAD'}) do
+    local text='got '..object
+    CBReturnData.rows={{id='native-quality',channel=-10102,nativeStyle=sample[1],who='',
+      orig=hex('saw '..object),zh=hex(text),objects='5,'..#object..','..quality,translatedObjects='5,'..#object..','..quality}}
+    reload();checkLine(w.Line1,sample[1],sample[2],sample[3])
+    assert(w.Line1.values.value=='got [Sword]' and w.Line1.values.part2=='[Sword]','native exact style damaged literal item')
+    assert(w.Line1.values.originalPart2=='[Sword]' and w.Line1.format:find("color='0x"..quality.."'",1,true),'native exact style overwrote item quality')
+  end
+end
+print('PASS: all 116 audited native keys (104 nonplayer, 12 player), exact CSS and ARGB fallback, read-only custom child colors, unknown/cross-group safety, exact routine captions with unchanged filters/items, spouse whisper guard, wrapped paging/theme retention and preserved item quality spans')
+'''
+
+
+def native_color_cases():
+    colors = {
+        'LogColorBlack': '0xFF999999', 'LogColorBlue': '0xFF327DE1',
+        'LogColorBrown': '0xFFAA7D55', 'LogColorCian': '0xFF55E1E1',
+        'LogColorCyan': '0xFF00FFD2', 'LogColorGold': '0xFFE1E17D',
+        'LogColorGreen': '0xFF32AA32', 'LogColorLightGreen': '0xFF55E155',
+        'LogColorLightRed': '0xFFE17D7D', 'LogColorMagenta': '0xFFE155E1',
+        'LogColorOrange': '0xFFE17D32', 'LogColorPink': '0xFFFB5EAD',
+        'LogColorRed': '0xFFE13232', 'LogColorSlateBlue': '0xFF6A5ACD',
+        'LogColorViolet': '0xFF7D55AA', 'LogColorWhite': '0xFFFFFFFF',
+        'LogColorYellow': '0xFFFFFF00',
+    }
+    players = {
+        'players_say': 'CHAT_TYPE_SAY', 'players_psionic': 'CHAT_TYPE_PSIONIC',
+        'players_zone': 'CHAT_TYPE_ZONE', 'players_yellzone': 'CHAT_TYPE_YELL_ZONE',
+        'players_world': 'CHAT_TYPE_WORLD', 'players_crossworld': 'CHAT_TYPE_CROSS_WORLD',
+        'players_guild': 'CHAT_TYPE_GUILD', 'players_officer': 'CHAT_TYPE_GUILD_OFFICER',
+        'players_party': 'CHAT_TYPE_PARTY', 'players_raid': 'CHAT_TYPE_RAID',
+        'players_tell': 'CHAT_TYPE_WHISPER', 'players_spouse': 'CHAT_TYPE_WHISPER',
+    }
+    cases = []
+    for key, style in sorted(build_package.native_chat_colors().items()):
+        channel = players.get(key)
+        if channel is None:
+            channel = '-10003' if key.startswith('npc_') else '-10100' if key.startswith('system_') else '-10200'
+        cases.append('{' + ','.join((fixture.literal(key), fixture.literal(style),
+                                     fixture.literal(colors[style]), channel)) + '}')
+    return '{' + ','.join(cases) + '}'
+
+
 def main():
     source = HERE / 'Bridge.lua'
     source.read_text(encoding='ascii')
@@ -1405,12 +1833,29 @@ def main():
                   '__WAITING__': fixture.lua_bytes('暂无此类消息'.encode('gbk')),
                   '__SELECTED__': fixture.literal('[x] '),
                   '__EXPANDED__': fixture.literal('[-] '),
-                  '__SAVED_LABEL__': fixture.lua_bytes('修改自动保存'.encode('gbk'))}
+                  '__ROUTINE_LABEL__': fixture.lua_bytes('综合显示日常'.encode('gbk')),
+                  '__PEER_LABEL__': fixture.lua_bytes('查看此人消息'.encode('gbk')),
+                  '__SAVED_LABEL__': fixture.lua_bytes('修改自动保存'.encode('gbk')),
+                  '__NATIVE_COLOR_CASES__': native_color_cases()}
         for key, value in values.items():
             text = text.replace(key, value)
         test = directory / 'display.lua'
         test.write_text(text, encoding='ascii')
         subprocess.run([str(fixture.COMPILER), str(test)], check=True)
+        color_text = HARNESS.split("CBReturnData={revision='fixture'", 1)[0] + COLOR_HARNESS
+        color_text = color_text.replace('__FORM__', widget_expression(addon / 'MainForm.(WidgetForm).xdb'))
+        for key, value in values.items():
+            color_text = color_text.replace(key, value)
+        color_test = directory / 'display_native_colors.lua'
+        color_test.write_text(color_text, encoding='ascii')
+        subprocess.run([str(fixture.COMPILER), str(color_test)], check=True)
+        avatar_text = HARNESS.split("CBReturnData={revision='fixture'", 1)[0] + AVATAR_HARNESS
+        avatar_text = avatar_text.replace('__FORM__', widget_expression(addon / 'MainForm.(WidgetForm).xdb'))
+        for key, value in values.items():
+            avatar_text = avatar_text.replace(key, value)
+        avatar_test = directory / 'display_avatar.lua'
+        avatar_test.write_text(avatar_text, encoding='ascii')
+        subprocess.run([str(fixture.COMPILER), str(avatar_test)], check=True)
         item_text = HARNESS.split("CBReturnData={revision='fixture'", 1)[0] + ITEM_HARNESS
         item_text = item_text.replace('__FORM__', widget_expression(addon / 'MainForm.(WidgetForm).xdb'))
         for key, value in values.items():
@@ -1418,6 +1863,8 @@ def main():
         item_test = directory / 'display_items.lua'
         item_test.write_text(item_text, encoding='ascii')
         subprocess.run([str(fixture.COMPILER), str(item_test)], check=True)
+        import test_item_icons
+        test_item_icons.run(addon, directory, HARNESS, ITEM_HARNESS)
         scroll_text = HARNESS.split("CBReturnData={revision='fixture'", 1)[0] + SCROLL_HARNESS
         scroll_text = scroll_text.replace('__FORM__', widget_expression(addon / 'MainForm.(WidgetForm).xdb'))
         for key, value in values.items():
