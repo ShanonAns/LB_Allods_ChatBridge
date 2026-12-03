@@ -1,8 +1,8 @@
 # LB_Allods_ChatBridge
 
-**巫师之怒玩家聊天翻译助手 · 1.2.9 图标帧回调修复（未发布）**
+**巫师之怒玩家聊天翻译助手 · 1.2.9 实机预览（预发布测试版）**
 
-> 当前源码为 1.2.9 图标帧回调修复构建，尚未发布 GitHub。物品图标逐帧回调现通过游戏 advEvent frame 分发器注册，并按自身身份注销。旧版本误用 common 底层签名，保护调用吞掉注册错误，故图标安全回退为纯文字。离线夹具现按真实分发签名调用并拒绝直接调用底层接口。真实游戏仍待安装后验证图标显示、对齐和悬停区域；完整离线回归见 build/item-icons-v1.2.9-verification.json。此前版本与验证记录作为历史保留。已发布版本及可用附件请查看版本列表。
+> v1.2.9 已作为 GitHub 预发布测试版发布。全套离线回归通过 14/14，但实机仍确认阅读面板不显示物品图标：纹理和控件创建成功，后续图标入队设置失败。截图中的黄色系统通知也仍显示为白色。两个问题都未修复，本版不应视为修复版；继续定位实机渲染和消息分类。
 
 > 首次安装或升级请先退出旧助手和游戏，再打开新版 EXE 点击“开始翻译”，安装完成后进入游戏。只替换或打开 EXE 不会更新游戏插件。
 
@@ -16,7 +16,7 @@
 
 ## 下载与安装
 
-当前源码是未发布的 1.2.9 图标帧回调修复构建；玩家下载请查看[已发布版本列表](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases)。已发布的 [1.1.1 版本下载页](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/tag/v1.1.1)及其 `SHA256SUMS.txt` 保留，本页不提供尚未发布的 1.2.9 附件。
+当前测试版为 [v1.2.9 预发布](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/tag/v1.2.9)，也可查看[所有版本](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases)。此版已知物品图标仍不显示、黄色系统通知颜色不匹配；请仅用于测试。此前 [v1.1.1 版本页](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/tag/v1.1.1)及其历史附件继续保留。
 
 1.1.1 已发布分发文件为：
 
@@ -169,15 +169,16 @@ MyMemory 长消息每段按自身内容选择俄语／英语源语言，已成�
 
 希望中文玩家在巫师之怒中更方便地阅读外文聊天、参与队伍交流。让阅读和发言留在游戏内，EXE 只负责后台翻译，减少来回切换。
 
-项目 GitHub 地址：[https://github.com/ShanonAns/LB_Allods_ChatBridge](https://github.com/ShanonAns/LB_Allods_ChatBridge)。EXE 的“关于项目”提供项目主页、[已发布版本列表](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases)和问题反馈入口，并展示当前本地版本与更新内容。1.2.9 尚未发布，下载入口不会指向虚构的 1.2.9 发布页。程序不会自动联网检查更新，点击链接时才通过浏览器打开对应页面。
+项目 GitHub 地址：[https://github.com/ShanonAns/LB_Allods_ChatBridge](https://github.com/ShanonAns/LB_Allods_ChatBridge)。EXE 的“关于项目”提供项目主页、[已发布版本列表](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases)和问题反馈入口，并展示当前本地版本与更新内容。程序不会自动联网检查更新，点击链接时才通过浏览器打开对应页面。
 
-## 1.2.9 图标帧回调修复（未发布，离线验证通过）
+## 1.2.9 实机预览（预发布；图标和颜色问题待修复）
 
 - 修正物品图标逐帧回调注册：通过游戏 `advEvent` 的 frame 分发器注册，并按相同 context、回调和事件参数注销；不再直接调用底层 `common.RegisterFrameHandler`。
 - 根因是此前传给底层 handler 的参数签名不匹配，保护调用吞掉注册错误，图标因此安全回退为纯文字。离线夹具现在使用 dispatcher 真实签名，并拒绝直接调用底层接口，避免错误接口被测试误放行。
-- 完整离线回归 13/13 套件通过（34.371 秒），构建及 EXE／ZIP SHA256 新鲜度检查通过；EXE 文件与产品版本均为 `1.2.9.0`，ZIP 仅含与独立 EXE 字节一致的单个 EXE。
-- EXE SHA256：`64dc09873a2092ab93944753c8d9c6fcea73c823726b5ce00341435f79bead22`；ZIP SHA256：`be8cd607c778fbeb6cc4f04d8272a2338701d7dad7190001fa8b9c2ba52046b1`。
-- 验证报告：`build/item-icons-v1.2.9-verification.json`。真实游戏尚未验收，图标显示、文字基线、缩放及悬停／点击命中区仍待实机确认；离线通过不等于实机通过。
+- 完整离线回归 14/14 套件通过（29.635 秒），构建产物新鲜度检查通过；EXE 文件与产品版本均为 `1.2.9.0`，ZIP 仅含与独立 EXE 字节一致的单个 EXE。
+- 实机诊断显示图标识别、纹理读取和控件创建成功，但入队设置失败，故图标仍不可见；黄色系统通知显示为白色的问题也未解决。
+- EXE SHA256：`ae8ae02bc6036207e1a60594f36cbc6f8ffd45b51012fa2389984d4847a7e305`；ZIP SHA256：`689a6c70e4d648365dfb2a328ea323fdb78adc3612aa9b50a501de9f94d3e641`。
+- 预发布附件：[GitHub v1.2.9 测试版](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/tag/v1.2.9)。离线验证不能替代实机验收。
 
 ## 1.2.8 本地物品图标构建（未发布历史，已离线验证）
 
@@ -410,12 +411,12 @@ MyMemory 长消息每段按自身内容选择俄语／英语源语言，已成�
 python native/ChatBridgeReturn/build_package.py
 ```
 
-已生成的 1.2.9 本地构建文件（未发布 GitHub），EXE 文件版本与产品版本均为 `1.2.9.0`：
+1.2.9 本地构建文件（与 GitHub 预发布附件一致），EXE 文件版本与产品版本均为 `1.2.9.0`：
 - `build/LB_Allods_ChatBridge-v1.2.9/LB_Allods_ChatBridge-v1.2.9.exe`
 - `build/LB_Allods_ChatBridge-v1.2.9.zip`
 - `build/LB_Allods_ChatBridge-v1.2.8.zip`
 
-玩家下载请查看[已发布版本列表](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases)；1.2.9 本地产物与 GitHub 已发布附件分别管理。
+玩家测试可从 [v1.2.9 预发布页](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/tag/v1.2.9)下载；此测试版已知图标和颜色问题未修复。
 
 构建产物不提交到源码分支，玩家安装包从版本发布页下载。
 

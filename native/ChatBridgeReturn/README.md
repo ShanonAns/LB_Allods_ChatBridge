@@ -1,18 +1,19 @@
-# LB_Allods_ChatBridge 1.2.9 图标帧回调修复（未发布）
+# LB_Allods_ChatBridge 1.2.9 实机预览（GitHub 预发布测试版）
 
-当前源码为 1.2.9 图标帧回调修复构建，尚未发布 GitHub。物品图标逐帧回调现通过游戏 advEvent frame 分发器注册，并按自身身份注销。旧版本误用 common 底层签名，保护调用吞掉注册错误，故图标安全回退为纯文字。离线夹具现按真实分发签名调用并拒绝直接调用底层接口。真实游戏仍待安装后验证图标显示、对齐和悬停区域；完整离线回归见 build/item-icons-v1.2.9-verification.json。此前版本与验证记录作为历史保留。已发布版本及可用附件请查看版本列表。
+v1.2.9 已发布为 GitHub 预发布测试版。全套离线回归通过 14/14；实机仍显示图标入队设置失败、图标不可见，截图中的黄色系统通知也错误显示为白色。两个问题尚未解决，请勿视为修复版。测试附件见 [GitHub v1.2.9 预发布页](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/tag/v1.2.9)。
 
 面向巫师之怒的单文件玩家聊天翻译助手。EXE、游戏插件目录、游戏面板与插件管理名称统一为 **LB_Allods_ChatBridge**。游戏资源已内置程序，分发时只需 EXE（ZIP 也只包含 EXE）；图形化快速使用说明保留在 EXE 内。
 
 程序使用工作区提供的 wizard_ru2.png 作为统一标识：EXE 的多尺寸图标（16–256像素）、窗口和任务栏图标、首页顶部图片均内置在程序中，保留透明背景，玩家无需另带图片或 ICO 文件。构建时通过 Windows System.Drawing 生成资源，不依赖第三方图像包。
 
-## 1.2.9 图标帧回调修复（未发布，离线验证通过）
+## 1.2.9 实机预览（预发布；图标和颜色问题待修复）
 
 - 修正物品图标逐帧回调注册：通过游戏 advEvent 的 frame 标志注册，并使用同一 context、回调和事件签名注销；不再直接调用底层 common.RegisterFrameHandler。
 - 根因是旧参数不符合游戏底层 handler/sysEvent/needHit 签名，保护调用隐藏了注册失败，导致界面回退为纯文字。
 - 离线夹具按官方 dispatcher 签名传递 context，并拒绝绕过 dispatcher 的底层注册/注销，覆盖成功、拒绝和清理生命周期。
-- 安装后仍需在游戏内确认拾取消息中的图标、括号基线、缩放和悬停区域。离线回归不等于实机验收。
-- 当前构建为 1.2.9，尚未发布 GitHub；回归报告与产物哈希以生成后的 build/item-icons-v1.2.9-verification.json 为准。
+- 当前预发布构建经实机诊断：图标纹理与控件创建成功，但排版入队失败，尚未绘出图标；黄色系统通知在阅读面板仍为白色。离线回归不等于实机验收。
+- 全套离线回归 14/14 套件通过（29.635 秒）；EXE SHA256：`ae8ae02bc6036207e1a60594f36cbc6f8ffd45b51012fa2389984d4847a7e305`，ZIP SHA256：`689a6c70e4d648365dfb2a328ea323fdb78adc3612aa9b50a501de9f94d3e641`。
+- 测试附件见 [GitHub v1.2.9 预发布页](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/tag/v1.2.9)。
 
 ## 1.2.8 本地物品图标构建（历史版本，未发布）
 
