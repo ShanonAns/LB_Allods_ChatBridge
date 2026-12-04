@@ -193,11 +193,12 @@ public sealed partial class App : Form {
         var links=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true,Margin=Padding.Empty};
         links.Controls.Add(ProjectLink("版本下载与完整记录 ↗",Distribution.ProjectUrl+"/releases","打开已发布版本下载与更新记录"));links.Controls.Add(ProjectLink("反馈问题与建议 ↗",Distribution.ProjectUrl+"/issues","打开项目问题反馈"));project.Controls.Add(links);
         var changes=Card(body,"本次更新 · "+Distribution.Version);
-        changes.Controls.Add(Muted("相邻已捕获物品即使缺少图标也保留间距；同一游戏会话的刷新复用图标纹理。"));
-        changes.Controls.Add(Muted("1.3.5 本地安装包已构建。本轮未运行离线测试，排版与刷新效果待实机确认。"));
+        changes.Controls.Add(Muted("恢复聊天正文显示；图标排版失败时仍保留文字，并修复聊天捕获回调错误。"));
+        changes.Controls.Add(Muted("1.3.6 本地安装包已构建；未运行离线测试，实际游戏表现待实机确认。"));
         changes.Controls.Add(Muted("升级：退出旧助手和游戏，用新版 EXE 点击“开始翻译”安装，再启动游戏。Enter 打开原生聊天栏，消息由玩家手动发送。"));
         aboutHistory=Expandable(body,"历史更新记录");
         string[] versions={
+            "1.3.6 · 聊天正文显示修复",
             "1.3.5 · 缺图标物品间距与刷新复用",
             "1.3.4 · 内部构建",
             "1.3.3 · 图标宽度与定位",
@@ -239,6 +240,7 @@ public sealed partial class App : Form {
             "0.9.5 · 字号调整",
         };
         string[] notes={
+            "恢复聊天正文文字控件的已验证样式设置；隔离图标渲染异常并修复未声明观察器回调错误。",
             "相邻已捕获物品即使缺少图标也保留间距；同会话刷新复用图标纹理。",
             "加入无图标对象间距和刷新复用，随 1.3.5 发布。",
             "修正图标文字测量和水平定位。",

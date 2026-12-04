@@ -1,8 +1,8 @@
 # LB_Allods_ChatBridge
 
-**巫师之怒玩家聊天翻译助手 · 1.3.5 物品图标间距与刷新稳定性修复**
+**巫师之怒玩家聊天翻译助手 · 1.3.6 聊天正文显示修复**
 
-> v1.3.5 为相邻无图标物品增加间距，并在同一游戏会话内复用图标纹理，减少固定刷新时的闪烁。本地包已构建；本轮未运行离线测试，实际排版与刷新效果待游戏内确认。
+> v1.3.6 恢复聊天正文文字控件的已验证样式设置，隔离图标渲染异常，并修复未声明观察器导致的聊天回调错误。本地包已构建；未运行离线测试，实际显示待游戏内确认。
 
 > 首次安装或升级请先退出旧助手和游戏，再打开新版 EXE 点击“开始翻译”，安装完成后进入游戏。只替换或打开 EXE 不会更新游戏插件。
 
@@ -16,7 +16,7 @@
 
 ## 下载与安装
 
-v1.3.5 安装包：[EXE](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/latest/download/LB_Allods_ChatBridge-v1.3.5.exe) · [ZIP](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/latest/download/LB_Allods_ChatBridge-v1.3.5.zip) · [所有版本](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases)。历史版本与简要记录见下方。
+v1.3.6 安装包：[EXE](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/latest/download/LB_Allods_ChatBridge-v1.3.6.exe) · [ZIP](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/latest/download/LB_Allods_ChatBridge-v1.3.6.zip) · [所有版本](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases)。历史版本与简要记录见下方。
 
 运行环境：Windows，需安装 .NET Framework 4.5 或更高版本。详细的图形化使用帮助已放在 EXE 内，无需另外下载使用说明 TXT。
 
@@ -168,8 +168,9 @@ MyMemory 长消息每段按自身内容选择俄语／英语源语言，已成�
 
 ## 更新记录
 
-1.3.5 本地安装包已构建；本轮未运行离线测试，间距与刷新效果待实机确认。
+1.3.6 本地安装包已构建；未运行离线测试，实际游戏表现待实机确认。
 
+- **v1.3.6 · 聊天正文显示修复：**恢复正文控件的已验证文字样式调用；图标排版失败不再中断正文；修复聊天捕获观察器未声明引起的事件回调错误。
 - **v1.3.5 · 缺图标物品间距与刷新复用：**相邻已捕获物品即使缺图标也保留间距；同会话刷新复用图标纹理。
 - **v1.3.4 · 内部构建：**加入无图标对象间距和刷新复用，随 1.3.5 发布。
 - **v1.3.3 · 图标宽度与定位：**修正图标文字测量和水平定位。
@@ -220,11 +221,11 @@ MyMemory 长消息每段按自身内容选择俄语／英语源语言，已成�
 python native/ChatBridgeReturn/build_package.py
 ```
 
-当前版本 1.3.5 的构建产物为：
-- `build/LB_Allods_ChatBridge-v1.3.5/LB_Allods_ChatBridge-v1.3.5.exe`
-- `build/LB_Allods_ChatBridge-v1.3.5.zip`
+当前版本 1.3.6 的构建产物为：
+- `build/LB_Allods_ChatBridge-v1.3.6/LB_Allods_ChatBridge-v1.3.6.exe`
+- `build/LB_Allods_ChatBridge-v1.3.6.zip`
 
-构建清单记录公开输入和产物的 SHA256；历史构建与验证报告按版本保存在 `build/`，只代表各自代码快照。构建产物不提交到源码分支，玩家安装包从版本发布页下载。每次交付不同代码均递增补丁版本，保持 EXE、程序集和游戏插件版本一致。本版已完成构建，未运行离线测试；实际游戏表现待确认。
+构建清单记录公开输入和产物的 SHA256；历史构建与验证报告按版本保存在 `build/`，只代表各自代码快照。构建产物不提交到源码分支，玩家安装包从版本发布页下载。每次交付不同代码均递增补丁版本，保持 EXE、程序集和游戏插件版本一致。1.3.6 本地包已构建；未运行离线测试，实际游戏表现待确认。
 
 ## 离线验证
 

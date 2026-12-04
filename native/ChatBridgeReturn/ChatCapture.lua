@@ -208,8 +208,9 @@ local function emit(item)
   log("CHAT6|"..prefix.."|"..string.format("%.0f",capturedAtMs).."|"..hex(who).."|"..hex(item.body).."|"..table.concat(encoded,";")
     .."|"..direction.."|"..hex(recipient).."|"..hex(shard).."|"..hex(item.senderUnique or "").."|"..hex(item.recipientUnique or "").."|"..kind.."|"..hex(loginSession)
     ..(nativeStyleKey and ("|"..nativeStyleKey) or ""))
-  if type(CBReturnCaptureObserver)=="function" then
-    pcall(CBReturnCaptureObserver,{id=session..":"..sequence,channel=item.channel,who=who,body=item.body,
+  local observer=type(_G)=="table" and rawget(_G,"CBReturnCaptureObserver")
+  if type(observer)=="function" then
+    pcall(observer,{id=session..":"..sequence,channel=item.channel,who=who,body=item.body,
       direction=direction,recipient=recipient,shard=shard,kind=kind,capturedAtMs=capturedAtMs,gameSession=loginSession,nativeStyle=nativeStyleKey})
   end
 end

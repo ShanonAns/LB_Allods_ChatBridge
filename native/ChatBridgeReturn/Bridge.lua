@@ -533,8 +533,8 @@ local function label(name,text,size,color)
   if not w then return false end
   local minimum=(name=="ReaderTitle" or name=="SettingsTitle" or name=="ComposeTitle") and 18 or name=="Title" and 16 or 14
   local font=name:match("^Line%d+$") and scaledFont(size or 14) or uiFont(size or 14,minimum)
-  pcall(function() w:SetTextStyle{multiline=true,wrapText=true,ellipsis=false} end)
   w:SetFormat(ws("<header color='"..(color or "0xFFE9E3D5").."' alignx='left' fontsize='"..font.."' shadow='1'><r name='value' parsing='no'/></header>"))
+  pcall(function() w:SetMultiline(true);w:SetWrapText(true);w:SetEllipsis(false) end)
   w:SetVal("value",ws(text));w:Show(true)
   return true
 end
@@ -574,6 +574,15 @@ end
 -- are internal stage constants only; never include item IDs, names or text.
 local function iconStage(stage)
   if not itemDiag.stageSeen[stage] then itemDiag.stageSeen[stage]=true;log("ICON_PIPE|"..stage) end
+end
+local function safeIconCall(stage,callback,...)
+  local ok,result=pcall(callback,...)
+  if not ok then
+    local field="guard_"..stage
+    itemDiag[field]=(itemDiag[field] or 0)+1
+    if itemDiag[field]<=3 then log("ICON_PIPE|"..stage.."_failed") end
+  end
+  return ok,result
 end
 local function unregisterItemIconFrame()
   if not itemIcons.registered then return end
@@ -631,11 +640,10 @@ local function nativeItem(link,clocks)
     and type(name)=="string" and unbracket(name)==link.name then return object end
   return false
 end
--- TextViewSafe exposes SetTextStyle with a partial style table, not separate
--- SetMultiline/SetWrapText/SetEllipsis/SetLinespacing/SetAlignY setters. Apply
--- the style before binding valued text: changing it recreates RenderValuedText.
--- Native resources default to top alignment; do not guess numeric enums.
--- Avoid rebuilding native text on unchanged renders or from a frame callback.
+-- Icon measurement widgets use TextViewSafe's partial style table. Reader
+-- lines retain the legacy setters used by the last working package. Apply the
+-- probe style before binding values because changing it recreates valued text.
+-- Native resources default to top alignment; avoid rebuilding probes per frame.
 function itemIcons.setTextStyle(widget,multiline,size)
   local previous=itemIcons.styles[widget]
   if previous and previous.multiline==multiline and previous.size==size then return end
@@ -1485,33 +1493,37 @@ local function chatLine(name,piece,size)
     end
     return "<header color='"..piece.color.."' alignx='left' fontsize='"..size.."' shadow='1'>"..translated..original.."</header>"
   end
-  local fixedLines=pcall(itemIcons.setTextStyle,w,true,size)
   w:SetFormat(ws(format(piece.style)))
   if piece.style and not pcall(function() w:SetClassVal("channel_style",piece.style) end) then
     w:SetFormat(ws(format(nil)))
   end
+  pcall(function() w:SetMultiline(true);w:SetWrapText(true);w:SetEllipsis(false) end)
   w:SetVal("value",ws(piece.text));w:SetVal("original",ws(piece.originalText))
+  local fixedLines=pcall(function() w:SetLinespacing(size);w:SetAlignY(0) end)
   local prefix,physicalLine="",1
   local function values(runs,tag,active,side)
     local ordinal=0
     for index,run in ipairs(runs) do
       if run.icon then
         ordinal=ordinal+1
-        iconStage("metadata=1")
-        if not fixedLines then iconStage("layout=0|step=text_style")
-        elseif not itemIcons.candidate(run.link) then iconStage("candidate=0") end
-        run.icon=fixedLines and itemIcons.image(run.link) or nil
-        local key=itemIcons.identity(piece,side,ordinal,run.link)
-        local signature
-        if run.icon and key then
-          local signatureOk,value=pcall(itemIcons.signature,w,prefix,physicalLine,size)
-          if signatureOk then signature=value end
-        end
-        if not run.icon or not key or not signature
-          or not itemIcons.queue(w,run,prefix,physicalLine,size,key,signature) then
-          -- Keep the fullwidth icon gap to preserve readable spacing, but
-          -- discard the stale item binding when its native texture is absent.
+        local iconOk,queued=pcall(function()
+          iconStage("metadata=1")
+          if not fixedLines then iconStage("layout=0|step=legacy_style")
+          elseif not itemIcons.candidate(run.link) then iconStage("candidate=0") end
+          run.icon=fixedLines and itemIcons.image(run.link) or nil
+          local key=itemIcons.identity(piece,side,ordinal,run.link)
+          local signature
+          if run.icon and key then
+            local signatureOk,value=pcall(itemIcons.signature,w,prefix,physicalLine,size)
+            if signatureOk then signature=value end
+          end
+          if not run.icon or not key or not signature then return false end
+          return itemIcons.queue(w,run,prefix,physicalLine,size,key,signature)
+        end)
+        if not iconOk or not queued then
+          -- Icon layout is optional: always keep the message text renderable.
           run.link=nil;run.icon=nil
+          if not iconOk then iconStage("row_fallback=1") end
         end
       end
       if active then w:SetVal(tag..index,bindItemRun(w,run)) end
@@ -1819,7 +1831,7 @@ function reader.live(value)
   if type(value)~="table" or not reader.validId(value.id) then return end
   local sessionChanged=reader.updateSession(value.gameSession)
   if reader.remember(value.id) then reader.unread[value.id]={channel=tonumber(value.channel) or -1,private=value.kind=="whisper" and value.direction~="out"};reader.save();reader.badge() end
-  if sessionChanged then itemIcons.reset(reader.currentSession);if reader.currentOnly then render() end end
+  if sessionChanged then safeIconCall("reset",itemIcons.reset,reader.currentSession);if reader.currentOnly then render() end end
 end
 if type(declareGlobal)=="function" then pcall(declareGlobal,"CBReturnCaptureObserver",reader.live) end
 function reader.position(pieces,startIndex,count)
@@ -2095,10 +2107,10 @@ end
 
 render=function()
   local sessionChanged=reader.updateSession()
-  if sessionChanged then itemIcons.reset(reader.currentSession) end
+  if sessionChanged then safeIconCall("reset",itemIcons.reset,reader.currentSession) end
   clearItemBindings()
   itemIcons.currentSession=reader.currentSession
-  itemIcons.restore(reader.currentSession)
+  safeIconCall("restore",itemIcons.restore,reader.currentSession)
   local space=screen()
   local customSize=settings.windowWidth~=nil and settings.windowHeight~=nil
   local availableWidth=math.max(1,space.fullVirtualSizeX-12)
@@ -2238,7 +2250,7 @@ render=function()
     page=scrollOffset==0 and totalPages or math.max(1,math.min(totalPages,math.floor((maxScrollOffset-scrollOffset)/pageRows)+1))
     visibleStart=math.max(1,maxScrollOffset-scrollOffset+1)
   end
-  itemIcons.setExpected(pieces,visibleStart,pageRows,not settingsOnly and not menuVisible)
+  safeIconCall("expected",itemIcons.setExpected,pieces,visibleStart,pageRows,not settingsOnly and not menuVisible)
   if not reader.dialog and not settingsOpen then reader.position(pieces,visibleStart,pageRows) end
   local visibleHeight=segmentHeight(visibleStart,pageRows)
   local height=reader.dialog and math.min(410+serviceReserve,availableHeight) or customSize and expandedHeight or settingsOnly and math.min((compose.open and 60+composeReserve or (menuVisible and menuBottom+12-serviceReserve or 278))+serviceReserve,availableHeight)
@@ -2410,7 +2422,7 @@ render=function()
     if piece and not settingsOnly and not menuVisible then chatLine("Line"..i,piece,settings.fontSize)
     else local w=child("Line"..i);if w then w:Show(false) end end
   end
-  itemIcons.finishRender()
+  safeIconCall("finalize",itemIcons.finishRender)
   if #pieces==0 and not settingsOnly and not menuVisible then
     local empty=reader.currentOnly and (reader.sessionClockKnown and "B1BEB4CEBBE1BBB0C9D0CEDECFFBCFA2" or "D3CECFB7CAB1D6D3B2BBBFC9D3C3A3ACD4DDB2BBCFD4CABEB1BEB4CEBBE1BBB0")
       or (#rows==0 and "B5C8B4FDD0C2CFFBCFA2" or "D4DDCEDEB4CBC0E0CFFBCFA2")
@@ -2668,7 +2680,7 @@ local function timer()
   applyDraft()
   ticks=ticks+1;refreshElapsed=refreshElapsed+1
   updateStatus()
-  if reader.updateSession() then itemIcons.reset(reader.currentSession);if reader.currentOnly then render() end end
+  if reader.updateSession() then safeIconCall("reset",itemIcons.reset,reader.currentSession);if reader.currentOnly then render() end end
   if tooltipBinding and (ticks>=tooltipUntil or not nativeItem(tooltipBinding.link)) then hideItemTooltip() end
   if actionFeedback and ticks>=actionFeedbackUntil then actionFeedback=nil;render() end
   if compose.pendingId then
