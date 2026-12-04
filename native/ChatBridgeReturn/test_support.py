@@ -59,13 +59,28 @@ def widget_expression(path, load_labels=False, instance_name=None):
     placement = []
     for axis in ('X', 'Y'):
         for tag, key, default in (('Align', 'align', 'WIDGET_ALIGN_LOW'),
+                                  ('Sizing', 'sizing', 'WIDGET_SIZING_DEFAULT'),
                                   ('Pos', 'pos', '0'), ('HighPos', 'highPos', '0'),
-                                  ('Size', 'size', '100')):
+                                  ('Size', 'size', '100'), ('MinSize', 'minSize', '0'),
+                                  ('MaxSize', 'maxSize', '0')):
             value = root.findtext('Placement/' + axis + '/' + tag, default)
-            placement.append(key + axis + '=' + (literal(value) if tag == 'Align' else str(float(value))))
-    metadata = '{kind=%s,visible=%s,placement={%s},reaction=%s,stepsCount=%s}' % (
+            placement.append(key + axis + '=' + (literal(value) if tag in ('Align', 'Sizing') else str(float(value))))
+    text_style = []
+    for field in root.findall('TextStyle/*'):
+        value = (field.text or '').strip()
+        if value.lower() in ('true', 'false'):
+            encoded = value.lower()
+        elif field.tag == 'lineSpacing':
+            encoded = str(int(value))
+        else:
+            # Resource enum names remain symbolic; SetTextStyle callers use
+            # numeric enum values. No tests assume undocumented enum numbers.
+            encoded = literal(value)
+        text_style.append(field.tag + '=' + encoded)
+    metadata = '{kind=%s,visible=%s,placement={%s},reaction=%s,stepsCount=%s,textStyle={%s}}' % (
         literal(root.tag), root.findtext('Visible', 'true').lower(), ','.join(placement),
-        literal(root.findtext('reactionChanged', '')), root.findtext('stepsCount', '0'))
+        literal(root.findtext('reactionChanged', '')), root.findtext('stepsCount', '0'),
+        ','.join(text_style))
     return 'widget(%s,{%s},%s,%s,%s)' % (
         literal(instance_name or root.findtext('Name')), ','.join(children),
         '{' + ','.join(labels) + '}' if labels else 'nil',
@@ -99,6 +114,14 @@ widget=function(name,children,variantLabels,textTag,metadata)
     for _,axis in ipairs({'X','Y'}) do
       local align=p['align'..axis] or 'WIDGET_ALIGN_LOW'
       local size=p['size'..axis] or 0
+      if p['sizing'..axis]=='WIDGET_SIZING_INTERNAL' then
+        -- The icon fixture supplies rendered content dimensions. In native UI
+        -- this is the widget's own text/texture layout, in virtual units.
+        size=(self._fixtureContentSize or {})['size'..axis] or 0
+        local minimum,maximum=p['minSize'..axis] or 0,p['maxSize'..axis] or 0
+        size=math.max(minimum,size)
+        if maximum>0 then size=math.min(maximum,size) end
+      end
       local low=p['pos'..axis] or 0
       local high=p['highPos'..axis] or 0
       if self.parent then
@@ -113,24 +136,83 @@ widget=function(name,children,variantLabels,textTag,metadata)
     for _,child in pairs(self.children) do child:Layout() end
     self:LayoutSliderButton()
   end
+  -- Match SampleCommon/CoreScripts/WidgetCoreUserMods.lua's public index,
+  -- not an idealized identity-safe child map. SetName clears the old key
+  -- unconditionally; a same-name clone may already have shadowed its source.
   function w:GetName() return self.name end
-  function w:SetName(value) self.name=value end
+  function w:SetName(value)
+    assert(type(value)=='string' and #value>0,'SetName requires a widget name')
+    if value==self.name then return end
+    if self.parent then self.parent.children[self.name]=nil;self.parent.children[value]=self end
+    self.name=value
+  end
   function w:GetChildUnchecked(value) return self.children[value] end
   function w:GetChildChecked(value) assert(self.children[value],value);return self.children[value] end
-  function w:GetWidgetDesc() return self.name end
+  -- GetWidgetDesc identifies the original resource, not a renamed instance.
+  -- Keep the resource snapshot independent of subsequent style/placement writes.
+  w.resourceDescriptor={fixtureWidgetDesc=true,name=name,metadata={kind=metadata.kind,
+    visible=metadata.visible,placement=copy(metadata.placement),textStyle=copy(metadata.textStyle)},
+    variantLabels=variantLabels,textTag=textTag}
+  function w:GetWidgetDesc() return self.resourceDescriptor end
   function w:CreateWidgetByDesc(value) return widget(value) end
   function w:AddChild(child) self.children[child.name]=child;child.parent=self;child:Layout() end
   function w:SetPlacementPlain(value)
-    for key,item in pairs(value) do self.placementSpec[key]=item end
+    -- The SDK accepts full or partial WidgetPlacement tables. An unchanged
+    -- resource sizing value may round-trip from GetPlacementPlain; it is not
+    -- a runtime mode change. Validate first, then ignore these read-only keys.
+    for _,axis in ipairs({'X','Y'}) do
+      local key='sizing'..axis
+      assert(value[key]==nil or value[key]==(self.placementSpec[key] or 'WIDGET_SIZING_DEFAULT'),
+        'changing resource-only sizing at runtime is forbidden')
+    end
+    for key,item in pairs(value) do
+      if key~='sizingX' and key~='sizingY' then self.placementSpec[key]=item end
+    end
     self:Layout()
   end
   function w:GetPlacementPlain() return copy(self.placementSpec) end
+  function w:GetSmartPlacementPlain()
+    -- Unlike GetPlacementPlain, sizeX/sizeY describe the resolved dimensions,
+    -- including INTERNAL sizing, not the resource/runtime requested Size.
+    self:Layout();return copy(self.placement)
+  end
+  function w:Reposition(includeContainers)
+    assert(includeContainers==nil or type(includeContainers)=='boolean','invalid Reposition includeContainers')
+    self:Layout();return self
+  end
   function w:SetFormat(value) self.format=value;self.classValues={} end
   function w:SetClassVal(name,value) self.classValues[name]=value end
   function w:SetVal(name,value) self.values[name]=value end
-  function w:SetMultiline(value) self.multiline=value end
-  function w:SetWrapText(value) self.wrap=value end
-  function w:SetEllipsis(value) self.ellipsis=value end
+  -- TextViewSafe exposes a partial SetTextStyle table, not per-field setters.
+  -- In particular SetMultiline/SetWrapText/SetEllipsis/SetLinespacing/SetAlignY
+  -- deliberately do not exist: inventing those APIs hid the real layout bug.
+  local booleanStyleFields={multiline=true,wrapText=true,showClippedSymbol=true,
+    showClippedLine=true,ellipsis=true,allowSpacesInLineBegin=true}
+  local numericStyleFields={lineSpacing=true,Align=true,blendEffect=true}
+  local function mirrorTextStyle()
+    -- Compatibility observations only; these are not callable native APIs.
+    w.multiline=w.textStyle.multiline;w.wrap=w.textStyle.wrapText
+    w.ellipsis=w.textStyle.ellipsis;w.lineSpacing=w.textStyle.lineSpacing
+  end
+  w.textStyle={multiline=false,wrapText=true,showClippedSymbol=false,
+    showClippedLine=true,lineSpacing=0,ellipsis=true,allowSpacesInLineBegin=false}
+  for key,value in pairs(metadata.textStyle or {}) do w.textStyle[key]=value end
+  mirrorTextStyle()
+  function w:GetTextStyle() return copy(self.textStyle) end
+  function w:SetTextStyle(style)
+    assert(type(style)=='table','SetTextStyle requires a partial style table')
+    for key,value in pairs(style) do
+      if booleanStyleFields[key] then
+        assert(type(value)=='boolean','nonboolean text style: '..tostring(key))
+      elseif numericStyleFields[key] then
+        assert(type(value)=='number' and value==value and value%1==0,
+          'noninteger text style: '..tostring(key))
+      else error('unsupported text style: '..tostring(key)) end
+    end
+    -- Validate before applying; omitted resource/runtime properties survive.
+    for key,value in pairs(style) do self.textStyle[key]=value end
+    mirrorTextStyle()
+  end
   function w:SetTransparentInput(value) self.transparentInput=value end
   function w:SetFade(value) self.fade=value end
   function w:SetText(value) self.editText=value end

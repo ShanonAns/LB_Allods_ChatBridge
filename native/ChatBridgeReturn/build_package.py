@@ -18,7 +18,7 @@ import theme_art
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-VERSION = '1.2.9'
+VERSION = '1.3.5'
 EXE_NAME = 'LB_Allods_ChatBridge-v' + VERSION + '.exe'
 PACKAGE = ROOT / ('build/LB_Allods_ChatBridge-v' + VERSION)
 ADDON = HERE / 'Addon'
@@ -337,7 +337,10 @@ def generate_addon(destination):
         elif name == 'ItemIconTemplate':
             write(resource(name), '<?xml version="1.0" encoding="UTF-8"?><WidgetPanel><Name>ItemIconTemplate</Name><Priority>221</Priority><BackLayer href="ItemIcon.(WidgetLayerSimpleTexture).xdb"/><Placement><X><Pos>0</Pos><Size>20</Size></X><Y><Pos>0</Pos><Size>20</Size></Y></Placement><Visible>false</Visible><TransparentInput>true</TransparentInput><PickChildrenOnly>true</PickChildrenOnly></WidgetPanel>')
         elif name == 'ItemIconMetric':
-            write(resource(name), '<?xml version="1.0" encoding="UTF-8"?><WidgetTextView><Name>ItemIconMetric</Name><Priority>219</Priority><Placement><X><Pos>0</Pos><Size>40</Size></X><Y><Pos>0</Pos><Size>40</Size></Y></Placement><Visible>false</Visible><TransparentInput>true</TransparentInput></WidgetTextView>')
+            # Official INTERNAL sizing gives the text's natural width. Read it
+            # with GetSmartPlacementPlain after rendering, never GetTextRect's
+            # allocated header box or GetPlacementPlain's configured size.
+            write(resource(name), '<?xml version="1.0" encoding="UTF-8"?><WidgetTextView><Name>ItemIconMetric</Name><Priority>219</Priority><Placement><X><Align>WIDGET_ALIGN_LOW</Align><Sizing>WIDGET_SIZING_INTERNAL</Sizing><Pos>0</Pos></X><Y><Align>WIDGET_ALIGN_LOW</Align><Pos>0</Pos><Size>40</Size></Y></Placement><Visible>false</Visible><TransparentInput>true</TransparentInput><TextStyle><multiline>false</multiline><wrapText>false</wrapText><ellipsis>false</ellipsis></TextStyle><minWidth>0</minWidth><maxWidth>0</maxWidth></WidgetTextView>')
         elif name == 'DragHandle':
             write(resource(name), '''<?xml version="1.0" encoding="UTF-8"?>
 <WidgetPanel><Name>DragHandle</Name><Priority>200</Priority><Placement><X><Pos>12</Pos><Size>448</Size></X><Y><Pos>8</Pos><Size>32</Size></Y></Placement><TransparentInput>false</TransparentInput><PickChildrenOnly>false</PickChildrenOnly></WidgetPanel>''')

@@ -156,6 +156,14 @@ local previousMemory=type(_G)=="table" and rawget(_G,"CBReturnComposeMemory")
 local memory=type(previousMemory)=="table" and previousMemory or {}
 local declareGlobal=type(_G)=="table" and rawget(_G,"Global")
 if type(declareGlobal)=="function" then pcall(declareGlobal,"CBReturnComposeMemory",memory) end
+-- Keep bounded internal row/item identity tokens and geometry across managed
+-- reloads. This transient UI state contains no chat text, names or textures.
+local previousItemIconMemory=type(_G)=="table" and rawget(_G,"CBReturnItemIconMemory")
+local itemIconMemory=type(previousItemIconMemory)=="table" and previousItemIconMemory or {schema=1,session="",items={}}
+if itemIconMemory.schema~=1 or type(itemIconMemory.items)~="table" then
+  itemIconMemory={schema=1,session="",items={}}
+end
+if type(declareGlobal)=="function" then pcall(declareGlobal,"CBReturnItemIconMemory",itemIconMemory) end
 local function composeId(value)
   return type(value)=="string" and #value==32 and not value:find("[^%x]")
 end
@@ -525,8 +533,8 @@ local function label(name,text,size,color)
   if not w then return false end
   local minimum=(name=="ReaderTitle" or name=="SettingsTitle" or name=="ComposeTitle") and 18 or name=="Title" and 16 or 14
   local font=name:match("^Line%d+$") and scaledFont(size or 14) or uiFont(size or 14,minimum)
+  pcall(function() w:SetTextStyle{multiline=true,wrapText=true,ellipsis=false} end)
   w:SetFormat(ws("<header color='"..(color or "0xFFE9E3D5").."' alignx='left' fontsize='"..font.."' shadow='1'><r name='value' parsing='no'/></header>"))
-  pcall(function() w:SetMultiline(true);w:SetWrapText(true);w:SetEllipsis(false) end)
   w:SetVal("value",ws(text));w:Show(true)
   return true
 end
@@ -555,7 +563,8 @@ local medalOpen=bytes("A1BEB3C9BECDA3BA")
 local objectClose=bytes("A1BF")
 -- Links contain captured item identities, never persisted userdata or names.
 local MAX_SAFE_INTEGER=9007199254740991
-local itemIcons={pool={},pending={},images={},marker=bytes("BFDA"),gap=bytes("A1A1")}
+local itemIcons={pool={},poolCount=0,pending={},images={},styles={},liveByKey={},
+  marker=bytes("BFDA"),gap=bytes("A1A1")}
 local ITEM_ICON_FRAME_EVENT="SCRIPT_LOCAL_CHATBRIDGE_ITEM_ICON_FRAME"
 local itemDiag={lastGate="",identityFails=0,textureFails=0,registerFails=0,createFails=0,queueFails=0,stageSeen={},frameCalls=0,frameProcessed=0,frameDrawn=0,frameMetricSkip=0,frameHiddenSkip=0,frameIdentitySkip=0,frameBoundsSkip=0,frameErrors=0,frameReportPending=false}
 local function iconDiag(key)
@@ -622,13 +631,161 @@ local function nativeItem(link,clocks)
     and type(name)=="string" and unbracket(name)==link.name then return object end
   return false
 end
+-- TextViewSafe exposes SetTextStyle with a partial style table, not separate
+-- SetMultiline/SetWrapText/SetEllipsis/SetLinespacing/SetAlignY setters. Apply
+-- the style before binding valued text: changing it recreates RenderValuedText.
+-- Native resources default to top alignment; do not guess numeric enums.
+-- Avoid rebuilding native text on unchanged renders or from a frame callback.
+function itemIcons.setTextStyle(widget,multiline,size)
+  local previous=itemIcons.styles[widget]
+  if previous and previous.multiline==multiline and previous.size==size then return end
+  local style={multiline=multiline,wrapText=multiline,ellipsis=false}
+  if multiline then style.lineSpacing=size end
+  widget:SetTextStyle(style)
+  itemIcons.styles[widget]={multiline=multiline,size=size}
+end
 -- Official TextureId -> SimpleTexture widgets. The fullwidth gap participates
 -- in wrapping; a native text probe measures its prefix after a rendered frame.
--- Texture/userdata never enters transport, configuration or historical rows.
+-- Only opaque row/item identities and numeric geometry survive managed reloads.
+local function stableGameSession(value)
+  if type(value)~="string" or #value>64 then return false end
+  local epoch,generation,serial=value:match("^g%-(%d+)%-(%d+)%-(%d+)$")
+  return decimalInteger(epoch,0)~=nil and decimalInteger(generation,1)~=nil and decimalInteger(serial,1)~=nil
+end
+local function validIconKey(value)
+  return type(value)=="string" and #value>0 and #value<=1024
+    and not value:find("[^%w_:|%-]")
+end
+local function validSignature(value)
+  if type(value)~="table" or type(value.prefixHash)~="string" or #value.prefixHash>48
+    or not value.prefixHash:match("^[%d:]+$") then return false end
+  for _,field in ipairs({"x","y","w","h","font","line"}) do
+    local number=value[field]
+    if type(number)~="number" or number~=number or math.abs(number)>10000 then return false end
+  end
+  return value.w>0 and value.h>0 and value.font>=8 and value.font<=64
+    and value.line>=1 and value.line<=32 and value.line%1==0
+end
+local function prefixFingerprint(value)
+  -- Two bounded rolling hashes retain no chat text while detecting changed
+  -- line prefixes that would move a still-visible icon horizontally.
+  local first,second=17,29
+  for index=1,#value do
+    local byte=value:byte(index)
+    first=(first*65599+byte)%4294967291
+    second=(second*131+byte)%4294967279
+  end
+  return #value..":"..string.format("%.0f",first)..":"..string.format("%.0f",second)
+end
+function itemIcons.signature(widget,prefix,physicalLine,size)
+  local p=widget:GetPlacementPlain()
+  if type(p)~="table" or type(p.posX)~="number" or type(p.posY)~="number"
+    or type(p.sizeX)~="number" or type(p.sizeY)~="number" then return nil end
+  local value={x=p.posX,y=p.posY,w=p.sizeX,h=p.sizeY,font=size,line=physicalLine,
+    prefixHash=prefixFingerprint(prefix)}
+  return validSignature(value) and value or nil
+end
+local function sameSignature(left,right)
+  if not validSignature(left) or not validSignature(right) then return false end
+  return left.prefixHash==right.prefixHash and left.font==right.font and left.line==right.line
+    and math.abs(left.x-right.x)<0.01 and math.abs(left.y-right.y)<0.01
+    and math.abs(left.w-right.w)<0.01 and math.abs(left.h-right.h)<0.01
+end
+function itemIcons.identity(piece,side,ordinal,link)
+  local row=piece and piece.readerRow
+  if type(row)~="table" or not stableGameSession(row.session)
+    or type(row.sourceId)~="string" or #row.sourceId<1 or #row.sourceId>100
+    or not row.sourceId:match("^[%w_:%-]+$") or type(row.id)~="string"
+    or #row.id<1 or #row.id>96 or not row.id:match("^[%w_:%-]+$")
+    or piece.readerId~=row.id or (side~="translated" and side~="original")
+    or type(ordinal)~="number" or ordinal<1 or ordinal%1~=0 or type(link)~="table"
+    or not safeInteger(link.kind,1) or not safeInteger(link.id,0)
+    or not safeInteger(link.world,0) or not safeInteger(link.play,0) then return nil end
+  local fields={row.session,row.sourceId,row.id,tostring(piece.readerPart or 1),side,
+    tostring(link.first or ordinal),tostring(link.kind),tostring(link.id),tostring(link.world),tostring(link.play)}
+  local encoded={}
+  for index,value in ipairs(fields) do encoded[index]=#value..":"..value end
+  local key=table.concat(encoded,"|")
+  return validIconKey(key) and key or nil
+end
+local function iconChildrenReset()
+  for index=1,768 do
+    local icon,measure=child("ItemIcon"..index),child("ItemIconMeasure"..index)
+    if not icon and not measure then break end
+    if icon then pcall(function() icon:Show(false);icon:SetBackgroundTexture(nil) end) end
+    if measure then pcall(function() measure:Show(false) end) end
+  end
+end
+function itemIcons.snapshot()
+  local items={}
+  if stableGameSession(itemIcons.currentSession or "") then
+    for index=1,itemIcons.poolCount do
+      local slot=itemIcons.pool[index]
+      if slot and slot.visible and validIconKey(slot.liveKey) and validSignature(slot.signature) then
+        local sig=slot.signature
+        items[index]={index=index,key=slot.liveKey,signature={x=sig.x,y=sig.y,w=sig.w,h=sig.h,
+          font=sig.font,line=sig.line,prefixHash=sig.prefixHash}}
+      end
+    end
+  end
+  itemIconMemory.schema=1
+  itemIconMemory.session=stableGameSession(itemIcons.currentSession or "") and itemIcons.currentSession or ""
+  itemIconMemory.items=items
+end
+function itemIcons.restore(session)
+  if itemIcons.restored and itemIcons.restoredSession==session then return end
+  itemIcons.restored=true;itemIcons.restoredSession=session or ""
+  itemIcons.pool={};itemIcons.poolCount=0;itemIcons.liveByKey={}
+  local saved=itemIconMemory.items
+  local cacheValid=stableGameSession(session or "") and itemIconMemory.schema==1
+    and itemIconMemory.session==session and type(saved)=="table"
+  local savedCount,savedMax=0,0
+  if cacheValid then
+    for index in pairs(saved) do
+      if type(index)~="number" or index<1 or index>768 or index%1~=0 then cacheValid=false;break end
+      savedCount=savedCount+1;savedMax=math.max(savedMax,index)
+    end
+  end
+  local accepted={}
+  if cacheValid then
+    for index,entry in pairs(saved) do
+      if type(entry)~="table" or type(entry.index)~="number" or entry.index~=index
+        or entry.index<1 or entry.index>768 or entry.index%1~=0
+        or not validIconKey(entry.key) or not validSignature(entry.signature) or accepted[entry.key] then
+        cacheValid=false;break
+      end
+      accepted[entry.key]=index
+    end
+  end
+  if not cacheValid then
+    itemIconMemory.session=stableGameSession(session or "") and session or ""
+    itemIconMemory.items={}
+    iconChildrenReset()
+  end
+  for index=1,768 do
+    local icon,measure=child("ItemIcon"..index),child("ItemIconMeasure"..index)
+    if not icon and not measure then break end
+    if icon and measure then
+      local slot={icon=icon,measure=measure,index=index}
+      itemIcons.pool[index]=slot;itemIcons.poolCount=index
+      local entry=cacheValid and saved[index] or nil
+      if entry and entry.index==index then
+        slot.liveKey=entry.key;slot.signature=entry.signature;slot.visible=true
+        itemIcons.liveByKey[entry.key]=slot
+      else
+        pcall(function() icon:Show(false);measure:Show(false);icon:SetBackgroundTexture(nil) end)
+      end
+    else
+      if icon then pcall(function() icon:Show(false);icon:SetBackgroundTexture(nil) end) end
+      if measure then pcall(function() measure:Show(false) end) end
+    end
+  end
+end
 function itemIcons.clear()
   unregisterItemIconFrame()
   itemIcons.wait=1;itemIcons.next=1
-  itemIcons.pending={};itemIcons.images={};itemIcons.used=0
+  itemIcons.pending={};itemIcons.images={};itemIcons.used=0;itemIcons.nextSlot=1
+  itemIcons.expected={};itemIcons.claimed={};itemIcons.claimedKeys={}
   itemIcons.enabled=false;itemIcons.clocks=nil
   itemDiag.frameCalls=0;itemDiag.frameProcessed=0;itemDiag.frameDrawn=0
   itemDiag.frameMetricSkip=0;itemDiag.frameHiddenSkip=0;itemDiag.frameIdentitySkip=0
@@ -642,7 +799,7 @@ function itemIcons.clear()
   local metric,template=child("ItemIconMetric"),child("ItemIconTemplate")
   local clockOk,world,play=pcall(function() return mission.GetWorldTimeMs(),mission.GetPlayTimeMs() end)
   if frameRegister and canCreate then
-    local metricOk=metric and type(metric.GetTextRect)=="function"
+    local metricOk=metric and type(metric.GetSmartPlacementPlain)=="function"
     if metricOk and template and clockOk and safeInteger(world,0) and safeInteger(play,0) and world>=play then
       itemIcons.enabled=true;itemIcons.clocks={world=world,play=play}
     end
@@ -656,56 +813,149 @@ function itemIcons.clear()
     "|clock="..(clockOk and "1" or "0")..
     "|enabled="..(itemIcons.enabled and "1" or "0"))
   for _,slot in ipairs(itemIcons.pool) do
-    slot.icon:Show(false);slot.measure:Show(false)
-    pcall(slot.icon.SetBackgroundTexture,slot.icon,nil)
+    pcall(function() slot.measure:Show(false) end)
+    if not slot.liveKey then pcall(function() slot.icon:Show(false);slot.icon:SetBackgroundTexture(nil) end) end
   end
   local base=child("ItemIconMetric");if base then base:Show(false) end
+end
+function itemIcons.drop(slot)
+  local key=slot.liveKey
+  if key and itemIcons.liveByKey[key]==slot then itemIcons.liveByKey[key]=nil end
+  slot.liveKey=nil;slot.signature=nil
+end
+function itemIcons.retire(slot)
+  itemIcons.drop(slot)
+  pcall(function() slot.icon:Show(false);slot.icon:SetBackgroundTexture(nil);slot.measure:Show(false) end)
+  itemIcons.snapshot()
+end
+function itemIcons.reset(session)
+  -- A managed reload starts with an empty reader session. Keep the current
+  -- slot snapshot only when session discovery confirms it belongs to that
+  -- same game session; a real rollover still clears every old child.
+  local preserve=stableGameSession(session or "") and itemIconMemory.schema==1
+    and itemIconMemory.session==session and type(itemIconMemory.items)=="table"
+  itemIcons.clear()
+  if not preserve then iconChildrenReset() end
+  itemIcons.pool={};itemIcons.poolCount=0;itemIcons.liveByKey={}
+  itemIcons.expected={};itemIcons.claimed={};itemIcons.claimedKeys={}
+  itemIcons.restored=false;itemIcons.restoredSession=nil
+  itemIcons.currentSession=preserve and session or ""
+  if not preserve then itemIconMemory.session="";itemIconMemory.items={} end
+end
+function itemIcons.setExpected(pieces,startIndex,count,enabled)
+  itemIcons.expected={}
+  if not enabled then return end
+  local finish=math.min(#pieces,startIndex+count-1)
+  for index=startIndex,finish do
+    local piece=pieces[index]
+    for _,entry in ipairs({{"translated",piece.runs or {}},{"original",piece.originalRuns or {}}}) do
+      local ordinal=0
+      for _,run in ipairs(entry[2]) do
+        if run.icon==true and run.link then
+          ordinal=ordinal+1
+          local key=itemIcons.identity(piece,entry[1],ordinal,run.link)
+          if key then itemIcons.expected[key]=true end
+        end
+      end
+    end
+  end
+end
+local function iconChildrenCreate(index)
+  local ok,result=pcall(function()
+    -- Official WidgetCore indexes a new child under its resource name.
+    -- Name the clone during creation, before WidgetCore registers it.
+    local iconName,measureName="ItemIcon"..index,"ItemIconMeasure"..index
+    local icon=child(iconName) or mainForm:CreateChildByDesc(child("ItemIconTemplate"):GetWidgetDesc(),false,iconName)
+    local measure=child(measureName) or mainForm:CreateChildByDesc(child("ItemIconMetric"):GetWidgetDesc(),false,measureName)
+    return {icon=icon,measure=measure,index=index}
+  end)
+  if not ok then return nil end
+  result.index=index;itemIcons.pool[index]=result;itemIcons.poolCount=math.max(itemIcons.poolCount,index)
+  return result
+end
+function itemIcons.allocate()
+  for index=1,itemIcons.poolCount do
+    local slot=itemIcons.pool[index]
+    if slot and not itemIcons.claimed[slot] and not slot.liveKey then
+      itemIcons.claimed[slot]=true;return slot
+    end
+  end
+  for index=1,itemIcons.poolCount do
+    local slot=itemIcons.pool[index]
+    if slot and not itemIcons.claimed[slot] and not itemIcons.expected[slot.liveKey or ""] then
+      itemIcons.claimed[slot]=true;itemIcons.retire(slot);return slot
+    end
+  end
+  local index=itemIcons.poolCount+1
+  if index>768 then return nil end
+  local slot=iconChildrenCreate(index)
+  if slot then itemIcons.claimed[slot]=true end
+  return slot
+end
+function itemIcons.finishRender()
+  for _,slot in ipairs(itemIcons.pool) do
+    if not itemIcons.claimed[slot] then itemIcons.retire(slot) end
+  end
+  itemIcons.snapshot()
 end
 function itemIcons.onFrame()
   itemDiag.frameCalls=itemDiag.frameCalls+1
   if itemIcons.wait>0 then itemIcons.wait=itemIcons.wait-1;return end
   local base=child("ItemIconMetric")
-  local baseOk,baseRect=pcall(function() return base:GetTextRect() end)
-  -- One icon per frame, including its live identity check. No config, events,
-  -- logging, widget creation or HitFrameHandler in this constrained callback.
-  -- Native runtime duration still needs verification in the real client.
-  for _=1,1 do
-    local record=itemIcons.pending[itemIcons.next]
-    if not record then
-      if base then base:Show(false) end
-      unregisterItemIconFrame()
-      itemIcons.pending={};return
+  local baseOk,baseRect=pcall(function() return base:GetSmartPlacementPlain() end)
+  -- Process one text probe per frame. Every skip hides and retires the old
+  -- placement so a failed measurement cannot leave a stale icon over another row.
+  local record=itemIcons.pending[itemIcons.next]
+  if not record then
+    if base then pcall(function() base:Show(false) end) end
+    unregisterItemIconFrame();itemIcons.pending={};return
+  end
+  itemIcons.next=itemIcons.next+1
+  itemDiag.frameProcessed=itemDiag.frameProcessed+1
+  local slot=record.slot
+  local placed=false
+  local failure=""
+  local ok=pcall(function()
+    local rect=slot.measure:GetSmartPlacementPlain()
+    local p=record.widget:GetPlacementPlain()
+    if not baseOk or type(baseRect)~="table" or type(rect)~="table"
+      or type(rect.sizeX)~="number" or type(baseRect.sizeX)~="number"
+      or baseRect.sizeX<4 then
+      itemDiag.frameMetricSkip=itemDiag.frameMetricSkip+1;failure="metric";return
     end
-    itemIcons.next=itemIcons.next+1
-    itemDiag.frameProcessed=itemDiag.frameProcessed+1
-    local slot=record.slot
-    local placed=false
-    local ok=pcall(function()
-      local rect=slot.measure:GetTextRect()
-      local p=record.widget:GetPlacementPlain()
-      if not baseOk or type(baseRect)~="table" or type(rect)~="table"
-        or type(rect.sizeX)~="number" or type(baseRect.sizeX)~="number"
-        or baseRect.sizeX<4 then itemDiag.frameMetricSkip=itemDiag.frameMetricSkip+1;return end
-      if not record.widget:IsVisibleEx() then itemDiag.frameHiddenSkip=itemDiag.frameHiddenSkip+1;return end
-      if not nativeItem(record.link) then itemDiag.frameIdentitySkip=itemDiag.frameIdentitySkip+1;return end
-      local advance=rect.sizeX-baseRect.sizeX
-      local gap=math.max(1,math.floor(record.size*0.06+0.5))
-      local size=math.floor(math.min(record.size*0.88,baseRect.sizeX-2*gap)+0.5)
-      local x=math.floor(advance+gap+0.5)
-      local y=(record.physicalLine-1)*record.size+math.floor((record.size-size)/2)
-      -- Bad/stale metrics must never paint over another row or the scrollbar.
-      if advance~=advance or size<2 or x<0 or x+size>p.sizeX or y<0 or y+size>p.sizeY then
-        itemDiag.frameBoundsSkip=itemDiag.frameBoundsSkip+1;return
-      end
-      slot.icon:SetPlacementPlain({alignX=WIDGET_ALIGN_LOW,alignY=WIDGET_ALIGN_LOW,
-        posX=p.posX+x,posY=p.posY+y,sizeX=size,sizeY=size})
-      slot.icon:Show(true)
-      placed=true
-    end)
-    if ok then
-      if placed then itemDiag.frameDrawn=itemDiag.frameDrawn+1 end
-    else itemDiag.frameErrors=itemDiag.frameErrors+1 end
-    slot.measure:Show(false)
+    if not itemIcons.expected[record.key] then failure="stale";return end
+    if not record.widget:IsVisibleEx() then itemDiag.frameHiddenSkip=itemDiag.frameHiddenSkip+1;failure="hidden";return end
+    if not nativeItem(record.link) then itemDiag.frameIdentitySkip=itemDiag.frameIdentitySkip+1;failure="identity";return end
+    local advance=rect.sizeX-baseRect.sizeX
+    local gap=math.max(1,math.floor(record.size*0.06+0.5))
+    local size=math.floor(math.min(record.size*0.88,baseRect.sizeX-2*gap)+0.5)
+    local x=math.floor(advance+gap+0.5)
+    local y=(record.physicalLine-1)*record.size+math.floor((record.size-size)/2)
+    if advance~=advance or size<2 or x<0 or x+size>p.sizeX or y<0 or y+size>p.sizeY then
+      itemDiag.frameBoundsSkip=itemDiag.frameBoundsSkip+1;failure="bounds";return
+    end
+    local target={alignX=WIDGET_ALIGN_LOW,alignY=WIDGET_ALIGN_LOW,
+      posX=p.posX+x,posY=p.posY+y,sizeX=size,sizeY=size}
+    local current=slot.icon:GetPlacementPlain()
+    if type(current)~="table" or current.posX~=target.posX or current.posY~=target.posY
+      or current.sizeX~=target.sizeX or current.sizeY~=target.sizeY then
+      slot.icon:SetPlacementPlain(target)
+    end
+    if not slot.visible then slot.icon:Show(true) end
+    slot.visible=true;placed=true
+  end)
+  pcall(function() slot.measure:Show(false) end)
+  if not ok then itemDiag.frameErrors=itemDiag.frameErrors+1;failure="error" end
+  if placed then
+    slot.liveKey=record.key;slot.signature=record.signature;slot.visible=true
+    if record.key then itemIcons.liveByKey[record.key]=slot end
+    itemDiag.frameDrawn=itemDiag.frameDrawn+1;itemIcons.snapshot()
+  else
+    itemIcons.retire(slot)
+  end
+  if itemIcons.next>#itemIcons.pending then
+    if base then pcall(function() base:Show(false) end) end
+    unregisterItemIconFrame();itemIcons.pending={}
   end
 end
 -- Layout considers metadata only; native item/texture lookups happen after
@@ -753,58 +1003,73 @@ function itemIcons.image(link)
   iconStage("frame_register=1")
   itemIcons.images[key]=texture;return texture
 end
-function itemIcons.queue(widget,run,prefix,physicalLine,size)
-  local index=itemIcons.used+1
+function itemIcons.queue(widget,run,prefix,physicalLine,size,key,signature)
+  if not validIconKey(key) or not validSignature(signature) or itemIcons.claimedKeys[key] then return false end
   -- Metadata bound: 32 objects x original/translation x 12 visible pieces.
-  if index>768 then return end
-  local slot=itemIcons.pool[index]
-  if not slot then
-    local ok,result=pcall(function()
-      local icon=child("ItemIcon"..index) or mainForm:CreateChildByDesc(child("ItemIconTemplate"):GetWidgetDesc())
-      icon:SetName("ItemIcon"..index)
-      local measure=child("ItemIconMeasure"..index) or mainForm:CreateChildByDesc(child("ItemIconMetric"):GetWidgetDesc())
-      measure:SetName("ItemIconMeasure"..index)
-      return {icon=icon,measure=measure}
-    end)
-    if not ok then
-      iconStage("widget=0")
-      itemDiag.createFails=itemDiag.createFails+1
-      if itemDiag.createFails<=3 then log("ICON_PIPE|create=0|n="..itemDiag.createFails) end
-      return
+  if itemIcons.used>=768 then return false end
+  itemIcons.used=itemIcons.used+1
+  itemIcons.claimedKeys[key]=true
+  local slot=itemIcons.liveByKey[key]
+  if slot and itemIcons.claimed[slot] then slot=nil end
+  if slot then
+    itemIcons.claimed[slot]=true
+    if not sameSignature(slot.signature,signature) then
+      pcall(function() slot.icon:Show(false) end);slot.visible=false
     end
-    slot=result;itemIcons.pool[index]=slot
+  else
+    slot=itemIcons.allocate()
+    if not slot then itemIcons.claimedKeys[key]=nil;return false end
   end
   iconStage("widget=1")
-  itemIcons.used=index
+  local queueStep="texture"
   local ok=pcall(function()
-    slot.icon:Show(false);slot.icon:SetBackgroundTexture(run.icon)
+    -- A matched, unchanged native child keeps its texture attached; rebinding
+    -- the same TextureId on every 3-second reload caused visible flicker.
+    if slot.liveKey~=key then slot.icon:SetBackgroundTexture(run.icon) end
     local format=ws("<header color='0x00FFFFFF' alignx='left' fontsize='"..size.."' shadow='0'><r name='value' parsing='no'/></header>")
-    local p=widget:GetPlacementPlain()
-    slot.measure:SetPlacementPlain({alignX=WIDGET_ALIGN_LOW,alignY=WIDGET_ALIGN_LOW,posX=0,posY=0,sizeX=p.sizeX+size*2,sizeY=size*2+8})
-    slot.measure:SetFormat(format);slot.measure:SetVal("value",ws(prefix..itemIcons.marker))
-    slot.measure:SetMultiline(false);slot.measure:SetWrapText(false);slot.measure:SetEllipsis(false);slot.measure:SetAlignY(0);slot.measure:Show(true)
+    queueStep="measure_placement"
+    -- The resource owns INTERNAL X sizing; only place the probe and size Y.
+    -- An allocated row width must never be used as the prefix text width.
+    slot.measure:SetPlacementPlain({alignX=WIDGET_ALIGN_LOW,alignY=WIDGET_ALIGN_LOW,posX=0,posY=0,sizeY=size*2+8})
+    queueStep="measure_style"
+    itemIcons.setTextStyle(slot.measure,false)
+    queueStep="measure_format"
+    slot.measure:SetFormat(format)
+    queueStep="measure_value"
+    slot.measure:SetVal("value",ws(prefix..itemIcons.marker))
+    queueStep="measure_show"
+    slot.measure:Show(true)
+    queueStep="measure_reposition"
+    slot.measure:Reposition()
     local base=child("ItemIconMetric")
-    base:SetPlacementPlain({alignX=WIDGET_ALIGN_LOW,alignY=WIDGET_ALIGN_LOW,posX=0,posY=0,sizeX=size*3,sizeY=size*2+8})
-    base:SetFormat(format);base:SetVal("value",ws(itemIcons.marker))
-    base:SetMultiline(false);base:SetWrapText(false);base:SetEllipsis(false);base:SetAlignY(0);base:Show(true)
+    queueStep="base_placement"
+    base:SetPlacementPlain({alignX=WIDGET_ALIGN_LOW,alignY=WIDGET_ALIGN_LOW,posX=0,posY=0,sizeY=size*2+8})
+    queueStep="base_style"
+    itemIcons.setTextStyle(base,false)
+    queueStep="base_format"
+    base:SetFormat(format)
+    queueStep="base_value"
+    base:SetVal("value",ws(itemIcons.marker))
+    queueStep="base_show"
+    base:Show(true)
+    queueStep="base_reposition"
+    base:Reposition()
   end)
   if ok then
     iconStage("queue=1")
     itemDiag.frameReportPending=true
-    itemIcons.pending[#itemIcons.pending+1]={slot=slot,widget=widget,link=run.link,physicalLine=physicalLine,size=size}
+    itemIcons.pending[#itemIcons.pending+1]={slot=slot,widget=widget,link=run.link,physicalLine=physicalLine,
+      size=size,key=key,signature=signature}
   else
     iconStage("queue=0")
     itemDiag.queueFails=itemDiag.queueFails+1
-    if itemDiag.queueFails<=3 then log("ICON_PIPE|queue=0|n="..itemDiag.queueFails) end
-    slot.icon:Show(false);slot.measure:Show(false)
+    itemDiag.queueStepFails=itemDiag.queueStepFails or {}
+    local failedAt=itemDiag.queueStepFails[queueStep] or 0
+    itemDiag.queueStepFails[queueStep]=failedAt+1
+    if failedAt<3 then log("ICON_PIPE|queue=0|step="..queueStep.."|n="..(failedAt+1)) end
+    itemIcons.retire(slot)
   end
   return ok
-end
--- Also hide reusable dynamic children if a host reexecutes this script in place.
-for index=1,768 do
-  local icon,measure=child("ItemIcon"..index),child("ItemIconMeasure"..index)
-  if not icon and not measure then break end
-  if icon then icon:Show(false) end;if measure then measure:Show(false) end
 end
 local function hideItemTooltip()
   if tooltipBinding and type(common.CallTooltip)=="function" then pcall(common.CallTooltip,false) end
@@ -904,10 +1169,11 @@ local function translatedSpans(value,metadata)
     if not opening or object:sub(-#objectClose)~=objectClose then return {{value=value}} end
     local label=object:sub(#opening+1,-#objectClose-1)
     if label=="" or (identity and opening~=(identity.kind==2 and medalOpen or itemOpen)) then return {{value=value}} end
-    if identity then identity.name=unbracket(label) end
+    if identity then identity.name=unbracket(label);identity.first=first end
     if label:sub(1,1)~="[" or label:sub(-1)~="]" then label="["..label.."]" end
     if first>at then spans[#spans+1]={value=value:sub(at,first-1)} end
-    spans[#spans+1]={value=label,color=color~="00000000" and ("0x"..color) or nil,noHighlight=true,link=identity}
+    spans[#spans+1]={value=label,color=color~="00000000" and ("0x"..color) or nil,
+      noHighlight=true,link=identity,object=true}
     at=last+1
   end
   if count==0 then return {{value=value}} end
@@ -1014,13 +1280,30 @@ local function entryPieces(translation,original,columns,color,style,prefix,trans
   for _,span in ipairs(sourceSpans) do
     for _,part in ipairs(highlightSpans(span)) do spans[#spans+1]=part end
   end
-  for _,span in ipairs(spans) do
+  local function separateObjects(span)
+    local field=span.original and "originalText" or "text"
+    current[field]=current[field]..itemIcons.gap
+    appendRun(current,itemIcons.gap,span.color,span.original)
+    used=used+2
+  end
+  for spanIndex,span in ipairs(spans) do
     local value=span.value:gsub("[\r\n\t]"," ")
     local hasIcon=itemIcons.candidate(span.link)
+    local previous=spans[spanIndex-1]
+    local betweenObjects=span.object==true and previous and previous.object==true
+      and span.original==previous.original
+    local units=0
+    if hasIcon or betweenObjects then
+      local index=1
+      while index<=#value do
+        local length,width=entryCharacter(value,index)
+        units=units+width;index=index+length
+      end
+    end
     if hasIcon then
-      local units,index=0,1
-      while index<=#value do local length,width=entryCharacter(value,index);units=units+width;index=index+length end
       local need=units+2<=columns and units+2 or math.min(columns,6)
+      if betweenObjects and used>0 and used+need+2>columns then newline(span.original);betweenObjects=false end
+      if betweenObjects and used>0 then separateObjects(span) end
       if used>0 and used+need>columns then newline(span.original) end
       -- Match native chat: [icon name], not icon [name]. The opening bracket
       -- stays literal and is counted once in plain/copy text; only the gap and
@@ -1033,6 +1316,14 @@ local function entryPieces(translation,original,columns,color,style,prefix,trans
       end
       appendRun(current,itemIcons.gap,span.color,span.original,span.link,true)
       used=used+2
+    elseif betweenObjects and used>0 then
+      -- Keep adjacent captured objects distinct even when native item identity
+      -- or texture is unavailable. Move a complete fitting name to a fresh row
+      -- rather than leaving its separator stranded at the end of this row.
+      local _,firstUnits=entryCharacter(value,1)
+      local required=units<=columns and units or firstUnits
+      if used+2+required>columns then newline(span.original)
+      else separateObjects(span) end
     end
     local i=1
     while i<=#value do
@@ -1194,24 +1485,33 @@ local function chatLine(name,piece,size)
     end
     return "<header color='"..piece.color.."' alignx='left' fontsize='"..size.."' shadow='1'>"..translated..original.."</header>"
   end
+  local fixedLines=pcall(itemIcons.setTextStyle,w,true,size)
   w:SetFormat(ws(format(piece.style)))
   if piece.style and not pcall(function() w:SetClassVal("channel_style",piece.style) end) then
     w:SetFormat(ws(format(nil)))
   end
-  pcall(function() w:SetMultiline(true);w:SetWrapText(true);w:SetEllipsis(false) end)
   w:SetVal("value",ws(piece.text));w:SetVal("original",ws(piece.originalText))
-  local fixedLines=pcall(function() w:SetLinespacing(size);w:SetAlignY(0) end)
   local prefix,physicalLine="",1
-  local function values(runs,tag,active)
+  local function values(runs,tag,active,side)
+    local ordinal=0
     for index,run in ipairs(runs) do
       if run.icon then
+        ordinal=ordinal+1
         iconStage("metadata=1")
-        if not fixedLines then iconStage("layout=0")
+        if not fixedLines then iconStage("layout=0|step=text_style")
         elseif not itemIcons.candidate(run.link) then iconStage("candidate=0") end
         run.icon=fixedLines and itemIcons.image(run.link) or nil
-        if not run.icon or not itemIcons.queue(w,run,prefix,physicalLine,size) then
-          -- Keep the colored name; unavailable textures get no blank hit area.
-          run.text="";run.link=nil
+        local key=itemIcons.identity(piece,side,ordinal,run.link)
+        local signature
+        if run.icon and key then
+          local signatureOk,value=pcall(itemIcons.signature,w,prefix,physicalLine,size)
+          if signatureOk then signature=value end
+        end
+        if not run.icon or not key or not signature
+          or not itemIcons.queue(w,run,prefix,physicalLine,size,key,signature) then
+          -- Keep the fullwidth icon gap to preserve readable spacing, but
+          -- discard the stale item binding when its native texture is absent.
+          run.link=nil;run.icon=nil
         end
       end
       if active then w:SetVal(tag..index,bindItemRun(w,run)) end
@@ -1220,8 +1520,8 @@ local function chatLine(name,piece,size)
       prefix=last>0 and run.text:sub(last+1) or (prefix..run.text)
     end
   end
-  values(piece.runs,"part",piece.hasTranslationColor)
-  values(piece.originalRuns,"originalPart",piece.hasOriginalColor)
+  values(piece.runs,"part",piece.hasTranslationColor,"translated")
+  values(piece.originalRuns,"originalPart",piece.hasOriginalColor,"original")
   w:Show(true)
 end
 -- Internal categories are assigned by the capture addon; ordinary/unknown
@@ -1519,7 +1819,7 @@ function reader.live(value)
   if type(value)~="table" or not reader.validId(value.id) then return end
   local sessionChanged=reader.updateSession(value.gameSession)
   if reader.remember(value.id) then reader.unread[value.id]={channel=tonumber(value.channel) or -1,private=value.kind=="whisper" and value.direction~="out"};reader.save();reader.badge() end
-  if sessionChanged then itemIcons.clear();if reader.currentOnly then render() end end
+  if sessionChanged then itemIcons.reset(reader.currentSession);if reader.currentOnly then render() end end
 end
 if type(declareGlobal)=="function" then pcall(declareGlobal,"CBReturnCaptureObserver",reader.live) end
 function reader.position(pieces,startIndex,count)
@@ -1794,8 +2094,11 @@ local function settingsGeometry(width,reserve,availableHeight,menuVisible)
 end
 
 render=function()
-  reader.updateSession()
+  local sessionChanged=reader.updateSession()
+  if sessionChanged then itemIcons.reset(reader.currentSession) end
   clearItemBindings()
+  itemIcons.currentSession=reader.currentSession
+  itemIcons.restore(reader.currentSession)
   local space=screen()
   local customSize=settings.windowWidth~=nil and settings.windowHeight~=nil
   local availableWidth=math.max(1,space.fullVirtualSizeX-12)
@@ -1935,6 +2238,7 @@ render=function()
     page=scrollOffset==0 and totalPages or math.max(1,math.min(totalPages,math.floor((maxScrollOffset-scrollOffset)/pageRows)+1))
     visibleStart=math.max(1,maxScrollOffset-scrollOffset+1)
   end
+  itemIcons.setExpected(pieces,visibleStart,pageRows,not settingsOnly and not menuVisible)
   if not reader.dialog and not settingsOpen then reader.position(pieces,visibleStart,pageRows) end
   local visibleHeight=segmentHeight(visibleStart,pageRows)
   local height=reader.dialog and math.min(410+serviceReserve,availableHeight) or customSize and expandedHeight or settingsOnly and math.min((compose.open and 60+composeReserve or (menuVisible and menuBottom+12-serviceReserve or 278))+serviceReserve,availableHeight)
@@ -2106,6 +2410,7 @@ render=function()
     if piece and not settingsOnly and not menuVisible then chatLine("Line"..i,piece,settings.fontSize)
     else local w=child("Line"..i);if w then w:Show(false) end end
   end
+  itemIcons.finishRender()
   if #pieces==0 and not settingsOnly and not menuVisible then
     local empty=reader.currentOnly and (reader.sessionClockKnown and "B1BEB4CEBBE1BBB0C9D0CEDECFFBCFA2" or "D3CECFB7CAB1D6D3B2BBBFC9D3C3A3ACD4DDB2BBCFD4CABEB1BEB4CEBBE1BBB0")
       or (#rows==0 and "B5C8B4FDD0C2CFFBCFA2" or "D4DDCEDEB4CBC0E0CFFBCFA2")
@@ -2152,7 +2457,7 @@ local function refresh()
     if not info or not info.managed then error("unmanaged") end
     common.StateReloadManagedAddon(name)
   end)
-  if not ok then busy=false;log("REFRESH_FAILED") end
+  if not ok then busy=false;log("REFRESH_FAILED");render() end
 end
 local function submitCompose()
   if compose.pendingId then return end
@@ -2363,7 +2668,7 @@ local function timer()
   applyDraft()
   ticks=ticks+1;refreshElapsed=refreshElapsed+1
   updateStatus()
-  if reader.updateSession() then itemIcons.clear();if reader.currentOnly then render() end end
+  if reader.updateSession() then itemIcons.reset(reader.currentSession);if reader.currentOnly then render() end end
   if tooltipBinding and (ticks>=tooltipUntil or not nativeItem(tooltipBinding.link)) then hideItemTooltip() end
   if actionFeedback and ticks>=actionFeedbackUntil then actionFeedback=nil;render() end
   if compose.pendingId then

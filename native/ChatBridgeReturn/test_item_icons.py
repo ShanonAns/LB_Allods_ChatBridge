@@ -1,6 +1,7 @@
 """Offline icon contract/layout fixtures; never claim real game rendering."""
 from pathlib import Path
 import subprocess
+import shutil
 import tempfile
 import xml.etree.ElementTree as ET
 import build_package
@@ -12,6 +13,7 @@ ICON_HARNESS = r'''
 local frameHandler,frameNumber,inFrame=nil,0,false
 local rectReads,cloneCount=0,0
 local frameItemReads,imageReads=0,{}
+local textRectReads,smartMetricReads=0,0
 local gapText=string.char(0xA1,0xA1)
 local textureIds={}
 local inheritedFrameRegister,inheritedFrameUnregister=advEvent.RegisterEventHandler,advEvent.UnRegisterEventHandler
@@ -52,22 +54,63 @@ local function textWidth(value,size)
   end
   return width
 end
-local function extend(widget)
-  local setVal,setFormat=widget.SetVal,widget.SetFormat
+local function extend(widget,metricContract)
+  local setVal,setFormat,setStyle=widget.SetVal,widget.SetFormat,widget.SetTextStyle
+  local getSmart,reposition=widget.GetSmartPlacementPlain,widget.Reposition
+  widget._fixtureIconMetric=metricContract==true or widget:GetWidgetDesc().name=='ItemIconMetric'
+  for _,name in ipairs({'SetMultiline','SetWrapText','SetEllipsis','SetLinespacing','SetAlignY'}) do
+    assert(widget[name]==nil,'fixture invented an unsupported TextView method: '..name)
+  end
   function widget:SetVal(name,value) self.textFrame=frameNumber;return setVal(self,name,value) end
   function widget:SetFormat(value) self.textFrame=frameNumber;return setFormat(self,value) end
-  function widget:SetAlignY(value) assert(value==0);self.alignY=value end
-  function widget:SetLinespacing(value) self.lineSpacing=value end
-  function widget:GetTextRect()
+  function widget:SetTextStyle(value)
+    local result=setStyle(self,value)
+    self.textFrame=frameNumber;self.styleRebuilds=(self.styleRebuilds or 0)+1
+    -- The SDK warns that this recreates RenderValuedText. A strict lifecycle
+    -- fixture invalidates bindings, forcing style BEFORE format/value/link.
+    self.values={};self.classValues={};self.format=nil
+    return result
+  end
+  local function contentSize(self)
+    local size=tonumber((self.format or ''):match("fontsize='(%d+)'"))
+    assert(size and self.format:find("color='0x00FFFFFF'",1,true),'text probe is visible or uses a different font')
+    local style=self:GetTextStyle()
+    assert(self.styleRebuilds and style.wrapText==false and style.multiline==false
+      and style.ellipsis==false,'probe may wrap/clip or bypassed official SetTextStyle')
+    return {sizeX=textWidth(self.values.value or '',size),sizeY=size}
+  end
+  local function measured(self)
     assert(inFrame and frameNumber>(self.textFrame or -1),'measurement used same-frame or hidden text')
     assert(self.visible,'measurement widget was hidden before rendering')
     rectReads=rectReads+1
     if self.failMetric then error('fixture native text metrics unavailable') end
     if self.badMetric then return {sizeX=self.badMetric,sizeY=20} end
-    local size=tonumber(self.format:match("fontsize='(%d+)'"))
-    assert(size and self.format:find("color='0x00FFFFFF'",1,true),'text probe is visible or uses a different font')
-    assert(not self.wrap and not self.multiline and not self.ellipsis,'probe may wrap or clip')
-    return {posX=0,posY=0,sizeX=textWidth(self.values.value,size),sizeY=size}
+    self._fixtureContentSize=contentSize(self)
+    return getSmart(self)
+  end
+  function widget:GetTextRect()
+    textRectReads=textRectReads+1
+    local actual=measured(self)
+    -- Native GetTextRect describes the rendered layout region. A fixed-width
+    -- header can occupy its entire configured block; it is NOT guaranteed to
+    -- be the tight glyph advance assumed by 1.3.2. INTERNAL resources shrink
+    -- the resolved region; DEFAULT resources retain their configured width.
+    return {posX=0,posY=0,sizeX=actual.sizeX,sizeY=actual.sizeY}
+  end
+  function widget:GetSmartPlacementPlain()
+    if not self._fixtureIconMetric then return getSmart(self) end
+    smartMetricReads=smartMetricReads+1
+    -- The resolved size is in placement's virtual units. Do not multiply it
+    -- by realSize/fullVirtualSize as one would for physical pixel rectangles.
+    return measured(self)
+  end
+  function widget:Reposition(includeContainers)
+    assert(not inFrame,'Reposition inside the constrained frame handler')
+    if self._fixtureIconMetric then
+      self._fixtureContentSize=contentSize(self)
+      self.repositions=(self.repositions or 0)+1
+    end
+    return reposition(self,includeContainers)
   end
   function widget:SetBackgroundTexture(value)
     assert(self.resourceType=='WidgetPanel','texture assigned to a nontexture template')
@@ -75,19 +118,147 @@ local function extend(widget)
     if self.failTexture then error('fixture texture unavailable') end
     self.texture=value
   end
-  function widget:SetName(value)
-    if self.parent and self.parent.children[self.name]==self then self.parent.children[self.name]=nil end
-    self.name=value
-    if self.parent then self.parent.children[value]=self end
-  end
 end
 for _,widget in pairs(w) do extend(widget) end
-function mainForm:CreateChildByDesc(desc)
+-- Official WidgetCoreUserMods wrapper: the optional THIRD argument names the
+-- raw child before publishing it in the parent's Lua lookup index. Omitting
+-- that argument instead overwrites the template's same-name index immediately.
+-- Later SetName clears that old key without checking which object it held.
+local function createChildByDesc(self,desc,skipReposition,name)
   assert(not inFrame,'widget creation inside the constrained frame handler')
-  local template=self.children[desc];assert(template,'unverified widget descriptor')
+  assert(type(desc)=='table' and desc.fixtureWidgetDesc,'unverified widget descriptor')
+  assert(skipReposition==nil or type(skipReposition)=='boolean','invalid CreateChildByDesc skipReposition')
+  assert(name==nil or (type(name)=='string' and #name>0),'invalid CreateChildByDesc instance name')
   cloneCount=cloneCount+1
-  local result=widget(desc,{},nil,nil,{kind=template.resourceType,visible=false,placement=template.placementSpec})
-  result.parent=self;extend(result);return result
+  local result=widget(name or desc.name,{},desc.variantLabels,desc.textTag,desc.metadata)
+  result.resourceDescriptor=desc
+  result.parent=self;extend(result)
+  self.children[result:GetName()]=result
+  if not skipReposition then result:Layout() end
+  return result
+end
+mainForm.CreateChildByDesc=createChildByDesc
+-- Prove the fixture contains the real hazardous wrapper behavior. A safer
+-- invented SetName/clone map would let the old 1.3.1 implementation pass again.
+do
+  local template=widget('CloneTemplate',{},nil,nil,{kind='WidgetTextView',visible=false,
+    placement={sizeX=80,sizeY=30},textStyle={lineSpacing=17}})
+  local parent=widget('CloneParent',{template})
+  parent.CreateChildByDesc=createChildByDesc
+  local desc=template:GetWidgetDesc()
+  template:SetName('CloneTemplate')
+  assert(parent:GetChildUnchecked('CloneTemplate')==template,'same-name SetName changed the parent index')
+  local collision=parent:CreateChildByDesc(desc,false)
+  assert(collision~=template and parent:GetChildUnchecked('CloneTemplate')==collision,
+    'unnamed clone did not shadow the resource-name lookup as WidgetCoreUserMods does')
+  -- The actual wrapper does not protect a different object restored to the key.
+  parent.children.CloneTemplate=template
+  collision:SetName('RenamedClone')
+  assert(parent:GetChildUnchecked('CloneTemplate')==nil and parent:GetChildUnchecked('RenamedClone')==collision,
+    'SetName invented an identity guard absent from the official wrapper')
+  assert(collision:GetWidgetDesc()==desc and desc.name=='CloneTemplate',
+    'renaming an instance changed the stable resource descriptor')
+  parent.children.CloneTemplate=template
+  template:SetPlacementPlain{sizeX=999};template:SetTextStyle{lineSpacing=99}
+  local named=parent:CreateChildByDesc(desc,false,'UniqueClone')
+  assert(parent:GetChildUnchecked('CloneTemplate')==template and parent:GetChildUnchecked('UniqueClone')==named,
+    'third-argument naming overwrote the source template')
+  assert(named:GetName()=='UniqueClone' and named:GetWidgetDesc()==desc
+    and named:GetPlacementPlain().sizeX==80 and named:GetTextStyle().lineSpacing==17,
+    'descriptor cloning used mutable instance state instead of its original resource')
+end
+-- Exercise the measurement API contracts independently of renderer math.
+-- A DEFAULT text block reports its configured width for different prefixes;
+-- INTERNAL + GetSmartPlacementPlain reports content width in virtual units.
+do
+  local function probe(name,sizing,value,width)
+    local result=widget(name,{},nil,nil,{kind='WidgetTextView',visible=true,
+      placement={sizingX=sizing,sizingY='WIDGET_SIZING_DEFAULT',sizeX=width,sizeY=50}})
+    extend(result,true)
+    result:SetTextStyle{multiline=false,wrapText=false,ellipsis=false}
+    result:SetFormat("<header color='0x00FFFFFF' alignx='left' fontsize='22' shadow='0'><r name='value' parsing='no'/></header>")
+    result:SetVal('value',value)
+    assert(result:Reposition()==result,'Reposition lost its documented WidgetSafe return')
+    assert(not pcall(result.GetSmartPlacementPlain,result),'measurement ignored the rendered-frame boundary')
+    return result
+  end
+  local defaultA=probe('MetricDefaultA','WIDGET_SIZING_DEFAULT','buy '..gapText,666)
+  local defaultB=probe('MetricDefaultB','WIDGET_SIZING_DEFAULT','very long seller prefix '..gapText,666)
+  local internalA=probe('MetricInternalA','WIDGET_SIZING_INTERNAL','buy '..gapText,666)
+  local internalB=probe('MetricInternalB','WIDGET_SIZING_INTERNAL','very long seller prefix '..gapText,666)
+  local markers={}
+  for _,count in ipairs({1,2,4}) do
+    markers[#markers+1]={probe=probe('MetricMarker'..count,'WIDGET_SIZING_INTERNAL',string.rep(gapText,count),666),count=count}
+  end
+  frameNumber=frameNumber+1;inFrame=true
+  assert(defaultA:GetTextRect().sizeX==666 and defaultB:GetTextRect().sizeX==666,
+    'fixture fabricated tight glyph widths for a DEFAULT header block')
+  local first,second=internalA:GetSmartPlacementPlain(),internalB:GetSmartPlacementPlain()
+  assert(first.sizeX==textWidth('buy '..gapText,22) and second.sizeX>first.sizeX,
+    'INTERNAL smart dimensions ignored the prefix content')
+  first.sizeX=9999
+  assert(internalA:GetSmartPlacementPlain().sizeX==textWidth('buy '..gapText,22),
+    'GetSmartPlacementPlain exposed mutable native state')
+  for _,entry in ipairs(markers) do
+    assert(entry.probe:GetSmartPlacementPlain().sizeX==entry.count*22,
+      'transparent same-format 1/2/4 markers lost their natural advance in the contract model')
+  end
+  assert(internalA:GetPlacementPlain().sizeX==666
+    and internalA:GetPlacementPlain().sizingX=='WIDGET_SIZING_INTERNAL',
+    'smart sizing overwrote the configured placement or resource sizing')
+  inFrame=false
+  local full=internalA:GetPlacementPlain();full.posX=17;full.posY=5;full.sizeY=51
+  internalA:SetPlacementPlain(full)
+  local current=internalA:GetPlacementPlain()
+  assert(current.posX==17 and current.posY==5 and current.sizeY==51
+    and current.sizingX=='WIDGET_SIZING_INTERNAL' and current.sizingY=='WIDGET_SIZING_DEFAULT',
+    'full placement round-trip rejected or changed unchanged resource sizing')
+  for _,change in ipairs({{sizingX='WIDGET_SIZING_DEFAULT',posX=999},
+    {sizingY='WIDGET_SIZING_INTERNAL',posX=999}}) do
+    assert(not pcall(internalA.SetPlacementPlain,internalA,change),
+      'fixture allowed changing resource-only sizing at runtime')
+    local after=internalA:GetPlacementPlain()
+    assert(after.sizingX==current.sizingX and after.sizingY==current.sizingY and after.posX==17,
+      'rejected sizing change partly mutated native placement')
+  end
+end
+local nativeIconTemplate,nativeIconMetric=w.ItemIconTemplate,w.ItemIconMetric
+local iconDescriptor,metricDescriptor=nativeIconTemplate:GetWidgetDesc(),nativeIconMetric:GetWidgetDesc()
+local nativeMetricSizing=nativeIconMetric:GetPlacementPlain().sizingX
+local function assertTemplates()
+  assert(mainForm:GetChildUnchecked('ItemIconTemplate',false)==nativeIconTemplate,
+    'icon cloning destroyed the original ItemIconTemplate parent lookup')
+  assert(mainForm:GetChildUnchecked('ItemIconMetric',false)==nativeIconMetric,
+    'measurement cloning destroyed the original ItemIconMetric parent lookup')
+  assert(nativeIconTemplate:GetName()=='ItemIconTemplate' and nativeIconMetric:GetName()=='ItemIconMetric',
+    'icon cloning renamed a resource template')
+  assert(nativeIconTemplate:GetWidgetDesc()==iconDescriptor and nativeIconMetric:GetWidgetDesc()==metricDescriptor,
+    'icon cloning changed a resource descriptor identity')
+  assert(nativeIconMetric:GetPlacementPlain().sizingX==nativeMetricSizing,
+    'measurement template lost its original resource-only sizing')
+end
+-- The documented setter is partial, returns independent snapshots, and does
+-- not take ownership of the caller's table. These are native API contracts,
+-- not renderer-specific convenience setters that could fabricate support.
+do
+  local probe=widget('style-contract',{},nil,nil,{kind='WidgetTextView',
+    textStyle={showClippedLine=false,lineSpacing=17}})
+  local initial=probe:GetTextStyle()
+  assert(initial.multiline==false and initial.wrapText==true and initial.ellipsis==true)
+  assert(initial.lineSpacing==17 and initial.showClippedLine==false,'resource style was ignored')
+  initial.lineSpacing=999
+  assert(probe:GetTextStyle().lineSpacing==17,'GetTextStyle exposed mutable native state')
+  local change={multiline=true,wrapText=false,ellipsis=false,lineSpacing=22}
+  probe:SetTextStyle(change);change.lineSpacing=999
+  probe:SetTextStyle{ellipsis=true}
+  local current=probe:GetTextStyle()
+  assert(current.multiline and current.wrapText==false and current.ellipsis
+    and current.lineSpacing==22 and current.showClippedLine==false,'partial style replaced omitted properties')
+  for _,bad in ipairs({{lineSpacing=1.5},{multiline=1},{wrapText='false'},
+    {ellipsis=0},{lineSpacing=0/0},{unknown=true}}) do
+    assert(not pcall(probe.SetTextStyle,probe,bad),'style accepted an invalid SDK field/type')
+  end
+  assert(probe:GetTextStyle().lineSpacing==22,'failed style writes mutated native state')
 end
 local oldLog=common.LogInfo
 local iconLogs={}
@@ -132,6 +303,7 @@ local function renderedLine(line)
   return table.concat(parts)
 end
 local function noProbes()
+  assertTemplates()
   assert(not w.ItemIconMetric.visible and not frameHandler,'idle frame/probe work remained')
   for name,widget in pairs(w) do if name:match('^ItemIconMeasure%d+$') then assert(not widget.visible,'probe retained after measurement') end end
 end
@@ -150,9 +322,18 @@ nativeItems={};worldMs,playMs=1000000,500000
 native(4101,'Sword');native(4102,'[Sword]');native(4103,cjkName)
 do
   local row=itemRow(4101,'Sword');row.orig=row.orig..encoded(' x4');row.zh=row.zh..encoded(' x4')
+  local beforeTextRects,beforeSmart=textRectReads,smartMetricReads
   fresh({row},{original=true})
+  assertTemplates() -- the first two clones must not erase either source lookup
   assert(#icons()==0 and frameHandler,'icons appeared before native metrics were rendered')
   assert(frames()>=2 and #icons()==2,'bilingual item icons were not produced')
+  assert(math.abs(icons()[1].placement.posX-icons()[2].placement.posX)>22,
+    'different translated/original prefixes collapsed to the same right-edge X')
+  assert(textRectReads==beforeTextRects and smartMetricReads>=beforeSmart+4,
+    'icon X still relies on a fixed-block GetTextRect instead of actual smart dimensions')
+  local lineStyle=w.Line1:GetTextStyle()
+  assert(lineStyle.multiline and lineStyle.wrapText and not lineStyle.ellipsis
+    and lineStyle.lineSpacing==22,'native fixed-line text style was not applied')
   local body='sell [Sword] x4'
   assert(w.Line1.values.value:sub(-#body)==body,'icon changed message name or quantity: '..encoded(w.Line1.values.value))
   local gaps=0
@@ -168,6 +349,9 @@ do
     local size=tonumber(probe.format:match("fontsize='(%d+)'"));local expected=textWidth(probe.values.value,size)-size+math.max(1,math.floor(size*0.06+0.5))
     assert(math.abs(p.posX-w.Line1.placement.posX-expected)<=0.6,'icon X uses estimated columns rather than native metrics')
     assert(p.sizeX==p.sizeY and p.sizeX<size,'inline icon did not scale within its one-em reserve')
+    assert(probe:GetPlacementPlain().sizingX=='WIDGET_SIZING_INTERNAL'
+      and probe:GetWidgetDesc().metadata.placement.sizingX=='WIDGET_SIZING_INTERNAL',
+      'created measurement clone lost its resource sizing')
   end
   noProbes()
   local stages=table.concat(iconLogs,'\n')
@@ -179,6 +363,40 @@ do
   assert(summary:find('ICON_PIPE|FRAME|callbacks=',1,true) and summary:find('|processed=2|visible=2|metric=0|hidden=0|identity=0|bounds=0|errors=0',1,true),
     'deferred frame diagnostics did not confirm both icons were positioned')
   assert(row.objects and not row.icon and not row.texture,'texture leaked into persistent message data')
+end
+-- Multiple independent item instances, ordinary rerenders and managed Lua
+-- reloads must reuse uniquely named children without losing either template.
+do
+  local rows={}
+  for index,id in ipairs({4101,4102,4103}) do
+    local row=itemRow(id,id==4103 and cjkName or 'Sword');row.id='clone-lifecycle-'..index
+    rows[#rows+1]=row
+  end
+  fresh(rows,{original=true});assertTemplates();frames()
+  assert(#icons()==6,'multiple bilingual item instances lost an icon clone')
+  local existing={}
+  for index=1,6 do
+    local icon,measure=w['ItemIcon'..index],w['ItemIconMeasure'..index]
+    assert(icon and measure and icon~=nativeIconTemplate and measure~=nativeIconMetric,
+      'icon/probe clone reused a resource template object')
+    assert(icon:GetName()=='ItemIcon'..index and measure:GetName()=='ItemIconMeasure'..index,
+      'created child was not indexed by its unique instance name')
+    assert(icon:GetWidgetDesc()==iconDescriptor and measure:GetWidgetDesc()==metricDescriptor,
+      'icon/probe clone lost its source resource identity')
+    existing[index]={icon=icon,measure=measure}
+  end
+  local previousClones=cloneCount
+  for iteration=1,3 do
+    button('Settings');assertTemplates();frames()
+    button('Settings');assertTemplates();frames()
+    reload();assertTemplates();frames()
+    assert(#icons()==6 and cloneCount==previousClones,'rerender/reload leaked or lost uniquely named child clones')
+    for index,pair in ipairs(existing) do
+      assert(w['ItemIcon'..index]==pair.icon and w['ItemIconMeasure'..index]==pair.measure,
+        'rerender/reload replaced a retained uniquely named child')
+    end
+    noProbes()
+  end
 end
 -- Icon rasterization must remain available when optional hover/click event
 -- registration is unavailable. Interaction is a separate capability.
@@ -237,6 +455,8 @@ do
   local object=itemOpening..'[Sword]'..itemClosing
   fresh({{id='adjacent',channel=77,who='',orig='',zh=encoded(object..object..' x5'),translatedObjects=record(1,#object,4101)..';'..record(#object+1,#object,4102)}})
   frames();local list=icons();assert(#list==2 and list[1].texture.itemId==4101 and list[2].texture.itemId==4102,'same-name item icons merged')
+  assert(list[2].placement.posX>list[1].placement.posX+list[1].placement.sizeX,
+    'adjacent item prefixes did not produce independent X positions')
 end
 -- Only visible rows may enter the native image API; one identity is shared
 -- across distinct capture timestamps during the same render.
@@ -258,6 +478,30 @@ do
   assert(#icons()==1 and w.Line1.values.original:find('\n',1,true),'fixture did not put the original icon on the second line')
   local icon=icons()[1];local size=22
   assert(icon.placement.posY==w.Line1.placement.posY+size+math.floor((size-icon.placement.sizeY)/2),'second-line icon ignored fixed line spacing')
+end
+-- Smart placement dimensions stay virtual when display pixels scale. The
+-- original item starts on the second physical line in all three converters.
+do
+  local referenceX,referenceY,referenceSize
+  for _,realScale in ipairs({1,1.25,2}) do
+    local row=itemRow(4101,'Sword');row.zh=encoded(string.rep('X',24));row.translatedObjects=nil
+    fresh({row},{original=true})
+    converter={fullVirtualSizeX=1920,fullVirtualSizeY=1080,
+      realSizeX=1920*realScale,realSizeY=1080*realScale}
+    reload();frames();assertTemplates()
+    assert(#icons()==1 and w.Line1.values.original:find('\n',1,true),
+      'scale regression lost the bilingual second-line item')
+    local icon=icons()[1];local p=icon:GetPlacementPlain();local rowPlacement=w.Line1:GetPlacementPlain()
+    local x,y=p.posX-rowPlacement.posX,p.posY-rowPlacement.posY
+    local expected=textWidth(w.ItemIconMeasure1.values.value,22)-22+1
+    assert(math.abs(x-expected)<=0.6,'virtual text advance was incorrectly converted as physical pixels')
+    assert(y==22+math.floor((22-p.sizeY)/2),'scaled original icon moved off its physical text line')
+    if referenceX then
+      assert(x==referenceX and y==referenceY and p.sizeX==referenceSize,
+        'real display scaling changed smart virtual icon placement')
+    else referenceX,referenceY,referenceSize=x,y,p.sizeX end
+    noProbes()
+  end
 end
 -- A just-too-wide ASCII name must not move away from its icon as a word.
 do
@@ -325,8 +569,76 @@ do
   local create,oldIcon=mainForm.CreateChildByDesc,w.ItemIcon1;w.ItemIcon1=nil
   mainForm.CreateChildByDesc=function() error('fixture create denied') end
   fresh({(itemRow(4101,'Sword'))});frames();assert(#icons()==0 and #visibleLinks()==1,'widget creation failure lost safe text');noProbes();mainForm.CreateChildByDesc=create;w.ItemIcon1=oldIcon
-  local spacing=w.Line1.SetLinespacing;w.Line1.SetLinespacing=function() error('fixture line spacing unavailable') end
-  fresh({(itemRow(4101,'Sword'))},{original=true});frames();assert(#icons()==0 and #visibleLinks()==2,'failed fixed line spacing drew misaligned icons');noProbes();w.Line1.SetLinespacing=spacing
+  -- Match the real client's queue=0 report by making each of its separate
+  -- renderer calls fail in turn. Diagnostics identify only the fixed step;
+  -- the item label and native tooltip link must remain usable.
+  local failures={
+    {'icon_hide','ItemIcon1','Show','hide'},
+    {'texture','ItemIcon1','SetBackgroundTexture'},
+    {'measure_placement','ItemIconMeasure1','SetPlacementPlain'},
+    {'measure_format','ItemIconMeasure1','SetFormat'},
+    {'measure_value','ItemIconMeasure1','SetVal'},
+    {'measure_style','ItemIconMeasure1','SetTextStyle'},
+    {'measure_show','ItemIconMeasure1','Show','show'},
+    {'measure_reposition','ItemIconMeasure1','Reposition'},
+    {'base_placement','ItemIconMetric','SetPlacementPlain'},
+    {'base_format','ItemIconMetric','SetFormat'},
+    {'base_value','ItemIconMetric','SetVal'},
+    {'base_style','ItemIconMetric','SetTextStyle'},
+    {'base_show','ItemIconMetric','Show','show'},
+    {'base_reposition','ItemIconMetric','Reposition'},
+  }
+  for _,failure in ipairs(failures) do
+    fresh({(itemRow(4101,'Sword'))});frames()
+    local target=w[failure[2]];assert(target and type(target[failure[3]])=='function','queue failure fixture target missing: '..failure[1])
+    local original=target[failure[3]]
+    if failure[4]=='hide' then
+      local hidden=0
+      target[failure[3]]=function(self,visible)
+        if visible==false then hidden=hidden+1;if hidden==2 then error('fixture queue API failure') end end
+        return original(self,visible)
+      end
+    elseif failure[4]=='show' then
+      target[failure[3]]=function(self,visible)
+        if visible==true then error('fixture queue API failure') end
+        return original(self,visible)
+      end
+    else target[failure[3]]=function() error('fixture queue API failure') end end
+    local before=#iconLogs
+    fresh({(itemRow(4101,'Sword'))})
+    target[failure[3]]=original
+    local diagnostic=table.concat(iconLogs,'\n',before+1)
+    assert(diagnostic:find('ICON_PIPE|queue=0|step='..failure[1]..'|n=1',1,true),'queue diagnostic did not isolate failed API: '..failure[1])
+    local displayed=renderedLine(w.Line1)
+    assert(displayed:find('[Sword]',1,true) and not displayed:find(gapText,1,true),'queue API failure damaged readable fallback text: '..failure[1])
+    assert(#visibleLinks()==1,'queue API failure removed native item interaction: '..failure[1])
+    assert(#icons()==0,'queue API failure left a visible icon: '..failure[1])
+    frames();noProbes()
+  end
+  -- A real client with ONLY the documented table setter succeeds above.
+  -- Missing/denied supported APIs must safely preserve readable item links;
+  -- layout failures expose only the fixed code, never exception contents.
+  local function styleFailure(targetName,step,missing)
+    fresh({(itemRow(4101,'Sword'))});frames()
+    local target=w[targetName];local original=target.SetTextStyle
+    if missing then target.SetTextStyle=nil
+    else target.SetTextStyle=function() error('Sword 4101 PRIVATE_STYLE_ERROR') end end
+    local before=#iconLogs
+    fresh({(itemRow(4101,'Sword'))},{original=true})
+    target.SetTextStyle=original
+    local diagnostic=table.concat(iconLogs,'\n',before+1)
+    assert(diagnostic:find('ICON_PIPE|'..step,1,true),'missing privacy-safe style failure diagnostic: '..targetName)
+    local displayed=renderedLine(w.Line1)
+    assert(displayed:find('[Sword]',1,true) and not displayed:find(gapText,1,true),
+      'style failure damaged the readable fallback: '..targetName)
+    assert(#icons()==0 and #visibleLinks()==2,'style failure lost links or drew misaligned icons: '..targetName)
+    frames();noProbes()
+  end
+  for _,missing in ipairs({false,true}) do
+    styleFailure('Line1','layout=0|step=text_style',missing)
+    styleFailure('ItemIconMeasure1','queue=0|step=measure_style|n=1',missing)
+    styleFailure('ItemIconMetric','queue=0|step=base_style|n=1',missing)
+  end
   fresh({(itemRow(4101,'Sword'))});button('Clear');frames();assert(#icons()==0,'queued frame restored a cleared texture');noProbes()
 end
 -- Already rendered icons are retired immediately when the session expires,
@@ -344,7 +656,7 @@ do
   end
   Global=oldGlobal
 end
-print('PASS: inline native item textures, prior-frame proportional measurements, bounded retiring frame work, original/translation IDs and tooltip hit regions, native bracket placement, screenshot personal pickup stacks and plain money rows, quality/name/quantity preservation, adjacent instances, font14/22/30 x width420/700/875/1400, wrapping/paging/settings/clear, missing/denied API and stale identity fallbacks. Offline contracts only; real game raster/font/hover validation remains required.')
+print('PASS: DEFAULT GetTextRect block-width regression, resource-only INTERNAL sizing and actual virtual GetSmartPlacementPlain measurements; distinct-prefix X, bilingual second-line position and pixel scale1/1.25/2 invariance; official third-argument clone naming, creation-time parent indexing and unguarded SetName regression; first/multiple/repeated/reloaded clone/template identities preserved; official partial SetTextStyle-only API, no invented setters, style-rebuild rebinding and missing/denied style fallbacks; inline native item textures, prior-frame proportional measurements, bounded retiring frame work, original/translation IDs and tooltip hit regions, native bracket placement, screenshot personal pickup stacks and plain money rows, quality/name/quantity preservation, adjacent instances, font14/22/30 x width420/700/875/1400, wrapping/paging/settings/clear, missing/denied API and stale identity fallbacks. Offline contracts only; real game raster/font/hover validation remains required.')
 '''
 
 def run(addon, directory, base_harness, item_harness):
@@ -354,12 +666,50 @@ def run(addon, directory, base_harness, item_harness):
     assert template.findtext('TransparentInput') == 'true'
     layer = ET.parse(addon / template.find('BackLayer').get('href')).getroot()
     assert layer.tag == 'WidgetLayerSimpleTexture' and layer.findtext('Scaling') == 'true'
-    text = base_harness.split("CBReturnData={revision='fixture'", 1)[0] + item_harness + ICON_HARNESS
-    text = text.replace('__FORM__', fixture.widget_expression(addon / 'MainForm.(WidgetForm).xdb', load_labels=True))
-    text = text.replace('__BRIDGE__', fixture.literal((addon / 'Bridge.lua').as_posix()))
+    metric = ET.parse(addon / 'ItemIconMetric.(WidgetTextView).xdb').getroot()
+    assert metric.findtext('Placement/X/Sizing') == 'WIDGET_SIZING_INTERNAL'
+    def case_text(source):
+        text = base_harness.split("CBReturnData={revision='fixture'", 1)[0] + item_harness + ICON_HARNESS
+        text = text.replace('__FORM__', fixture.widget_expression(source / 'MainForm.(WidgetForm).xdb', load_labels=True))
+        return text.replace('__BRIDGE__', fixture.literal((source / 'Bridge.lua').as_posix()))
+
     target = directory / 'display_item_icons.lua'
-    target.write_text(text, encoding='ascii')
+    target.write_text(case_text(addon), encoding='ascii')
     subprocess.run([str(fixture.COMPILER), str(target)], check=True)
+
+    # Portable negative regression: restore just 1.3.2's defective assumptions
+    # in a temporary generated addon. No local release/backup tree is needed.
+    # Different prefixes now share fixed blocks and therefore the same X;
+    # the positive fixture above must reject that observed behavior.
+    with tempfile.TemporaryDirectory(prefix='cb-legacy-block-', dir=directory) as legacy_dir:
+        legacy = Path(legacy_dir) / 'Addon'
+        shutil.copytree(addon, legacy)
+        bridge = legacy / 'Bridge.lua'
+        source = bridge.read_text(encoding='utf-8')
+        assert source.count('slot.measure:SetPlacementPlain({') == 1
+        assert source.count('base:SetPlacementPlain({') == 1
+        assert 'GetSmartPlacementPlain' in source
+        source = source.replace('GetSmartPlacementPlain', 'GetTextRect')
+        source = source.replace('slot.measure:SetPlacementPlain({',
+            'slot.measure:SetPlacementPlain({sizeX=widget:GetPlacementPlain().sizeX+size*2,', 1)
+        source = source.replace('base:SetPlacementPlain({',
+            'base:SetPlacementPlain({sizeX=size*3,', 1)
+        bridge.write_text(source, encoding='utf-8')
+        resource = legacy / 'ItemIconMetric.(WidgetTextView).xdb'
+        metric = ET.parse(resource)
+        metric.find('Placement/X/Sizing').text = 'WIDGET_SIZING_DEFAULT'
+        ET.SubElement(metric.find('Placement/X'), 'Size').text = '40'
+        metric.write(resource, encoding='utf-8', xml_declaration=True)
+        negative = Path(legacy_dir) / 'legacy_block_width.lua'
+        # Do not assert the new resource schema here: this case deliberately
+        # restores the previous resource and must fail the behavioral check.
+        negative.write_text(case_text(legacy), encoding='ascii')
+        result = subprocess.run([str(fixture.COMPILER), str(negative)],
+            capture_output=True, text=True, encoding='utf-8', errors='replace')
+        output = result.stdout + result.stderr
+        assert result.returncode != 0, 'legacy fixed-block width mutation incorrectly passed'
+        assert 'different translated/original prefixes collapsed to the same right-edge X' in output, output
+        print('PASS: portable 1.3.2 fixed-block/GetTextRect mutation rejected for equal right-edge X across distinct prefixes')
 
 if __name__ == '__main__':
     import test_display
