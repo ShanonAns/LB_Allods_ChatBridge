@@ -18,11 +18,6 @@
 
 v1.3.5 安装包：[EXE](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/latest/download/LB_Allods_ChatBridge-v1.3.5.exe) · [ZIP](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/latest/download/LB_Allods_ChatBridge-v1.3.5.zip) · [所有版本](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases)。历史版本与简要记录见下方。
 
-1.1.1 已发布分发文件为：
-
-- **`LB_Allods_ChatBridge-v1.1.1.exe`**：内置游戏插件的单文件安装程序。
-- **`LB_Allods_ChatBridge-v1.1.1.zip`**：仅包含同名 EXE 的压缩包。
-
 运行环境：Windows，需安装 .NET Framework 4.5 或更高版本。详细的图形化使用帮助已放在 EXE 内，无需另外下载使用说明 TXT。
 
 1. 首次安装时先退出游戏，双击新版 EXE，在“服务设置”确认自动找到的游戏位置；没有找到时，点击“选择游戏”。
