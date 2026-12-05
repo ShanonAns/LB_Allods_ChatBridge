@@ -1,8 +1,8 @@
 # LB_Allods_ChatBridge
 
-**巫师之怒玩家聊天翻译助手 · 1.3.8 图标定位修复**
+**巫师之怒玩家聊天翻译助手 · 1.3.9 物品图标显示修复**
 
-> v1.3.8 修复 1.3.4 引入的图标刷新复用定位回归：每次测量后重新写入完整布局，同时保留纹理复用以避免刷新闪烁。本地安装包已构建；未运行测试，实机显示待确认。
+> v1.3.9 兼容缺少捕获会话字段的历史聊天行，并在插件脚本重载后为恢复的图标控件补绑一次纹理；正常 3 秒刷新继续复用纹理，每帧完整写入图标位置与对齐。本地安装包已构建；未运行测试，实机显示待确认。
 
 > 首次安装或升级请先退出旧助手和游戏，再打开新版 EXE 点击“开始翻译”，安装完成后进入游戏。只替换或打开 EXE 不会更新游戏插件。
 
@@ -16,7 +16,7 @@
 
 ## 下载与安装
 
-v1.3.8 安装包：[EXE](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/latest/download/LB_Allods_ChatBridge-v1.3.8.exe) · [ZIP](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/latest/download/LB_Allods_ChatBridge-v1.3.8.zip) · [所有版本](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases)。历史版本与简要记录见下方。
+正式版 v1.3.6 安装包：[EXE](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/latest/download/LB_Allods_ChatBridge-v1.3.6.exe) · [ZIP](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/latest/download/LB_Allods_ChatBridge-v1.3.6.zip) · [所有版本](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases)。v1.3.9 当前是本地修复候选，尚未发布。
 
 运行环境：Windows，需安装 .NET Framework 4.5 或更高版本。详细的图形化使用帮助已放在 EXE 内，无需另外下载使用说明 TXT。
 
@@ -168,7 +168,9 @@ MyMemory 长消息每段按自身内容选择俄语／英语源语言，已成�
 
 ## 更新记录
 
-1.3.8 本地安装包已构建；未运行测试，实际游戏表现待实机确认。
+1.3.9 本地安装包已构建；未运行测试，实际游戏表现待实机确认。
+
+- **v1.3.9 · 物品图标显示：**缺少捕获会话字段时以稳定行身份和物品时钟构造缓存键；恢复控件只补绑一次纹理；保留完整位置与对齐写入，普通 3 秒刷新复用图标。
 
 - **v1.3.8 · 图标刷新定位修复：**每次帧测量都重新写入完整图标布局，避免 1.3.4 刷新复用短路留下旧对齐状态；纹理仍按身份复用，避免 3 秒刷新闪烁。
 
@@ -225,11 +227,11 @@ MyMemory 长消息每段按自身内容选择俄语／英语源语言，已成�
 python native/ChatBridgeReturn/build_package.py
 ```
 
-当前版本 1.3.8 的构建产物为：
-- `build/LB_Allods_ChatBridge-v1.3.8/LB_Allods_ChatBridge-v1.3.8.exe`
-- `build/LB_Allods_ChatBridge-v1.3.8.zip`
+当前版本 1.3.9 的构建产物为：
+- `build/LB_Allods_ChatBridge-v1.3.9/LB_Allods_ChatBridge-v1.3.9.exe`
+- `build/LB_Allods_ChatBridge-v1.3.9.zip`
 
-构建清单记录公开输入和产物的 SHA256；历史构建与验证报告按版本保存在 `build/`，只代表各自代码快照。构建产物不提交到源码分支，玩家安装包从版本发布页下载。每次交付不同代码均递增补丁版本，保持 EXE、程序集和游戏插件版本一致。1.3.8 本地安装包已构建；未运行测试，实际游戏表现待实机确认。
+构建清单记录公开输入和产物的 SHA256；历史构建与验证报告按版本保存在 `build/`，只代表各自代码快照。构建产物不提交到源码分支，玩家安装包从版本发布页下载。每次交付不同代码均递增补丁版本，保持 EXE、程序集和游戏插件版本一致。v1.3.9 本地包已构建；未运行测试，游戏内确认待完成；不会覆盖 GitHub 正式版。
 
 ## 离线验证
 

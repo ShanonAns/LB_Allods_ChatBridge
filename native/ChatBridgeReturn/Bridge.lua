@@ -701,15 +701,24 @@ function itemIcons.sameSignature(left,right)
 end
 function itemIcons.identity(piece,side,ordinal,link)
   local row=piece and piece.readerRow
-  if type(row)~="table" or not itemIcons.stableGameSession(row.session)
-    or type(row.sourceId)~="string" or #row.sourceId<1 or #row.sourceId>100
-    or not row.sourceId:match("^[%w_:%-]+$") or type(row.id)~="string"
-    or #row.id<1 or #row.id>96 or not row.id:match("^[%w_:%-]+$")
-    or piece.readerId~=row.id or (side~="translated" and side~="original")
+  if type(row)~="table" or (side~="translated" and side~="original")
     or type(ordinal)~="number" or ordinal<1 or ordinal%1~=0 or type(link)~="table"
     or not safeInteger(link.kind,1) or not safeInteger(link.id,0)
     or not safeInteger(link.world,0) or not safeInteger(link.play,0) then return nil end
-  local fields={row.session,row.sourceId,row.id,tostring(piece.readerPart or 1),side,
+  local sourceId=row.sourceId
+  if type(sourceId)~="string" or #sourceId<1 or #sourceId>100 or not sourceId:match("^[%w_:%-]+$") then
+    sourceId=type(row.id)=="string" and #row.id>=1 and #row.id<=96
+      and row.id:match("^[%w_:%-]+$") and row.id or nil
+  end
+  if not sourceId then return nil end
+  local rowId=type(row.id)=="string" and #row.id>=1 and #row.id<=96
+    and row.id:match("^[%w_:%-]+$") and row.id or sourceId
+  -- Older retained rows can lack the capture's game-session field. The item
+  -- link's validated world/play clock pair still scopes this opaque key to the
+  -- same live game epoch, while sourceId/rowId stay stable across refreshes.
+  local session=itemIcons.stableGameSession(row.session) and row.session
+    or "clock-"..tostring(link.world-link.play)
+  local fields={session,sourceId,rowId,tostring(piece.readerPart or 1),side,
     tostring(link.first or ordinal),tostring(link.kind),tostring(link.id),tostring(link.world),tostring(link.play)}
   local encoded={}
   for index,value in ipairs(fields) do encoded[index]=#value..":"..value end
@@ -778,7 +787,7 @@ function itemIcons.restore(session)
       itemIcons.pool[index]=slot;itemIcons.poolCount=index
       local entry=cacheValid and saved[index] or nil
       if entry and entry.index==index then
-        slot.liveKey=entry.key;slot.signature=entry.signature;slot.visible=true
+        slot.liveKey=entry.key;slot.signature=entry.signature;slot.visible=false;slot.needsTextureBind=true
         itemIcons.liveByKey[entry.key]=slot
       else
         pcall(function() icon:Show(false);measure:Show(false);icon:SetBackgroundTexture(nil) end)
@@ -829,7 +838,7 @@ end
 function itemIcons.drop(slot)
   local key=slot.liveKey
   if key and itemIcons.liveByKey[key]==slot then itemIcons.liveByKey[key]=nil end
-  slot.liveKey=nil;slot.signature=nil
+  slot.liveKey=nil;slot.signature=nil;slot.needsTextureBind=false
 end
 function itemIcons.retire(slot)
   itemIcons.drop(slot)
@@ -1034,9 +1043,13 @@ function itemIcons.queue(widget,run,prefix,physicalLine,size,key,signature)
   iconStage("widget=1")
   local queueStep="texture"
   local ok=pcall(function()
-    -- A matched, unchanged native child keeps its texture attached; rebinding
-    -- the same TextureId on every 3-second reload caused visible flicker.
-    if slot.liveKey~=key then slot.icon:SetBackgroundTexture(run.icon) end
+    -- A matched, unchanged native child keeps its texture attached across the
+    -- normal 3-second refresh. A restored metadata-only slot gets one bind,
+    -- because Lua reload memory cannot prove the native child kept its texture.
+    if slot.liveKey~=key or slot.needsTextureBind then
+      slot.icon:SetBackgroundTexture(run.icon)
+      slot.needsTextureBind=false
+    end
     local format=ws("<header color='0x00FFFFFF' alignx='left' fontsize='"..size.."' shadow='0'><r name='value' parsing='no'/></header>")
     queueStep="measure_placement"
     -- The resource owns INTERNAL X sizing; only place the probe and size Y.
@@ -1514,10 +1527,12 @@ local function chatLine(name,piece,size)
           elseif not itemIcons.candidate(run.link) then iconStage("candidate=0") end
           run.icon=fixedLines and itemIcons.image(run.link) or nil
           local key=itemIcons.identity(piece,side,ordinal,run.link)
+          iconStage(key and "row_key=1" or "row_key=0")
           local signature
           if run.icon and key then
             local signatureOk,value=pcall(itemIcons.signature,w,prefix,physicalLine,size)
-            if signatureOk then signature=value end
+            if signatureOk then signature=value else iconStage("signature_call=0") end
+            iconStage(signature and "signature=1" or "signature=0")
           end
           if not run.icon or not key or not signature then return false end
           return itemIcons.queue(w,run,prefix,physicalLine,size,key,signature)
