@@ -674,23 +674,29 @@ function itemIcons.validSignature(value)
   return value.w>0 and value.h>0 and value.font>=8 and value.font<=64
     and value.line>=1 and value.line<=32 and value.line%1==0
 end
-function itemIcons.prefixFingerprint(value)
+function itemIcons.prefixFingerprint(value,style)
   -- Two bounded rolling hashes retain no chat text while detecting changed
-  -- line prefixes that would move a still-visible icon horizontally.
+  -- line prefixes or channel styles that would move a still-visible icon.
   local first,second=17,29
   for index=1,#value do
     local byte=value:byte(index)
     first=(first*65599+byte)%4294967291
     second=(second*131+byte)%4294967279
   end
-  return #value..":"..string.format("%.0f",first)..":"..string.format("%.0f",second)
+  style=type(style)=="string" and style or ""
+  for index=1,#style do
+    local byte=style:byte(index)
+    first=(first*65599+byte)%4294967291
+    second=(second*131+byte)%4294967279
+  end
+  return #value..":"..#style..":"..string.format("%.0f",first)..":"..string.format("%.0f",second)
 end
-function itemIcons.signature(widget,prefix,physicalLine,size)
+function itemIcons.signature(widget,prefix,physicalLine,size,style)
   local p=widget:GetPlacementPlain()
   if type(p)~="table" or type(p.posX)~="number" or type(p.posY)~="number"
     or type(p.sizeX)~="number" or type(p.sizeY)~="number" then return nil end
   local value={x=p.posX,y=p.posY,w=p.sizeX,h=p.sizeY,font=size,line=physicalLine,
-    prefixHash=itemIcons.prefixFingerprint(prefix)}
+    prefixHash=itemIcons.prefixFingerprint(prefix,style)}
   return itemIcons.validSignature(value) and value or nil
 end
 function itemIcons.sameSignature(left,right)
@@ -840,10 +846,10 @@ function itemIcons.drop(slot)
   if key and itemIcons.liveByKey[key]==slot then itemIcons.liveByKey[key]=nil end
   slot.liveKey=nil;slot.signature=nil;slot.needsTextureBind=false
 end
-function itemIcons.retire(slot)
+function itemIcons.retire(slot,skipSnapshot)
   itemIcons.drop(slot)
   pcall(function() slot.icon:Show(false);slot.icon:SetBackgroundTexture(nil);slot.measure:Show(false) end)
-  itemIcons.snapshot()
+  if not skipSnapshot then itemIcons.snapshot() end
 end
 function itemIcons.reset(session)
   -- A managed reload starts with an empty reader session. Keep the current
@@ -920,60 +926,66 @@ function itemIcons.onFrame()
   if itemIcons.wait>0 then itemIcons.wait=itemIcons.wait-1;return end
   local base=child("ItemIconMetric")
   local baseOk,baseRect=pcall(function() return base:GetSmartPlacementPlain() end)
-  -- Process one text probe per frame. Every skip hides and retires the old
-  -- placement so a failed measurement cannot leave a stale icon over another row.
-  local record=itemIcons.pending[itemIcons.next]
-  if not record then
+  -- Resolve queued probes in a bounded batch after that frame's text layout
+  -- settles. Reused icons stay visible until their fresh placement is ready.
+  if not itemIcons.pending[itemIcons.next] then
     if base then pcall(function() base:Show(false) end) end
     unregisterItemIconFrame();itemIcons.pending={};return
   end
-  itemIcons.next=itemIcons.next+1
-  itemDiag.frameProcessed=itemDiag.frameProcessed+1
-  local slot=record.slot
-  local placed=false
-  local failure=""
-  local ok=pcall(function()
-    local rect=slot.measure:GetSmartPlacementPlain()
-    local p=record.widget:GetPlacementPlain()
-    if not baseOk or type(baseRect)~="table" or type(rect)~="table"
-      or type(rect.sizeX)~="number" or type(baseRect.sizeX)~="number"
-      or baseRect.sizeX<4 then
-      itemDiag.frameMetricSkip=itemDiag.frameMetricSkip+1;failure="metric";return
+  local processed=0
+  while processed<64 and itemIcons.pending[itemIcons.next] do
+    local record=itemIcons.pending[itemIcons.next]
+    itemIcons.next=itemIcons.next+1
+    processed=processed+1
+    itemDiag.frameProcessed=itemDiag.frameProcessed+1
+    local slot=record.slot
+    local placed=false
+    local failure=""
+    local ok=pcall(function()
+      local rect=slot.measure:GetSmartPlacementPlain()
+      local p=record.widget:GetPlacementPlain()
+      if not baseOk or type(baseRect)~="table" or type(rect)~="table"
+        or type(rect.sizeX)~="number" or type(baseRect.sizeX)~="number"
+        or baseRect.sizeX<4 then
+        itemDiag.frameMetricSkip=itemDiag.frameMetricSkip+1;failure="metric";return
+      end
+      if not itemIcons.expected[record.key] then failure="stale";return end
+      if not record.widget:IsVisibleEx() then itemDiag.frameHiddenSkip=itemDiag.frameHiddenSkip+1;failure="hidden";return end
+      if not nativeItem(record.link) then itemDiag.frameIdentitySkip=itemDiag.frameIdentitySkip+1;failure="identity";return end
+      local advance=rect.sizeX-baseRect.sizeX
+      local gap=math.max(1,math.floor(record.size*0.06+0.5))
+      local size=math.floor(math.min(record.size*0.88,baseRect.sizeX-2*gap)+0.5)
+      local x=math.floor(advance+gap+0.5)
+      local y=(record.physicalLine-1)*record.size+math.floor((record.size-size)/2)
+      if advance~=advance or size<2 or x<0 or x+size>p.sizeX or y<0 or y+size>p.sizeY then
+        itemDiag.frameBoundsSkip=itemDiag.frameBoundsSkip+1;failure="bounds";return
+      end
+      local target={alignX=WIDGET_ALIGN_LOW,alignY=WIDGET_ALIGN_LOW,
+        posX=p.posX+x,posY=p.posY+y,sizeX=size,sizeY=size}
+      -- Avoid redundant native placement writes, while including both anchors
+      -- in the comparison. Older pooling compared only numeric geometry and
+      -- could keep a stale alignment that displaced a reused icon.
+      local current=slot.icon:GetPlacementPlain()
+      if type(current)~="table" or current.alignX~=target.alignX or current.alignY~=target.alignY
+        or current.posX~=target.posX or current.posY~=target.posY
+        or current.sizeX~=target.sizeX or current.sizeY~=target.sizeY then
+        slot.icon:SetPlacementPlain(target)
+      end
+      if not slot.visible then slot.icon:Show(true) end
+      slot.visible=true;placed=true
+    end)
+    pcall(function() slot.measure:Show(false) end)
+    if not ok then itemDiag.frameErrors=itemDiag.frameErrors+1;failure="error" end
+    if placed then
+      slot.liveKey=record.key;slot.signature=record.signature;slot.visible=true
+      if record.key then itemIcons.liveByKey[record.key]=slot end
+      itemDiag.frameDrawn=itemDiag.frameDrawn+1
+    else
+      itemIcons.retire(slot,true)
     end
-    if not itemIcons.expected[record.key] then failure="stale";return end
-    if not record.widget:IsVisibleEx() then itemDiag.frameHiddenSkip=itemDiag.frameHiddenSkip+1;failure="hidden";return end
-    if not nativeItem(record.link) then itemDiag.frameIdentitySkip=itemDiag.frameIdentitySkip+1;failure="identity";return end
-    local advance=rect.sizeX-baseRect.sizeX
-    local gap=math.max(1,math.floor(record.size*0.06+0.5))
-    local size=math.floor(math.min(record.size*0.88,baseRect.sizeX-2*gap)+0.5)
-    local x=math.floor(advance+gap+0.5)
-    local y=(record.physicalLine-1)*record.size+math.floor((record.size-size)/2)
-    if advance~=advance or size<2 or x<0 or x+size>p.sizeX or y<0 or y+size>p.sizeY then
-      itemDiag.frameBoundsSkip=itemDiag.frameBoundsSkip+1;failure="bounds";return
-    end
-    local target={alignX=WIDGET_ALIGN_LOW,alignY=WIDGET_ALIGN_LOW,
-      posX=p.posX+x,posY=p.posY+y,sizeX=size,sizeY=size}
-    -- Reapply the complete placement on every measured frame.  v1.3.4 added
-    -- pooled icon reuse and skipped this call when the numeric rectangle was
-    -- unchanged, but that comparison did not include the widget's alignment
-    -- fields.  A reused child could therefore keep a stale alignment mode and
-    -- render at the wrong visual position even though its numbers matched.
-    -- TextureId binding remains conditional in queue(), so this does not bring
-    -- back the refresh flicker that the reuse path was meant to remove.
-    slot.icon:SetPlacementPlain(target)
-    if not slot.visible then slot.icon:Show(true) end
-    slot.visible=true;placed=true
-  end)
-  pcall(function() slot.measure:Show(false) end)
-  if not ok then itemDiag.frameErrors=itemDiag.frameErrors+1;failure="error" end
-  if placed then
-    slot.liveKey=record.key;slot.signature=record.signature;slot.visible=true
-    if record.key then itemIcons.liveByKey[record.key]=slot end
-    itemDiag.frameDrawn=itemDiag.frameDrawn+1;itemIcons.snapshot()
-  else
-    itemIcons.retire(slot)
   end
-  if itemIcons.next>#itemIcons.pending then
+  itemIcons.snapshot()
+  if not itemIcons.pending[itemIcons.next] then
     if base then pcall(function() base:Show(false) end) end
     unregisterItemIconFrame();itemIcons.pending={}
   end
@@ -1023,7 +1035,7 @@ function itemIcons.image(link)
   iconStage("frame_register=1")
   itemIcons.images[key]=texture;return texture
 end
-function itemIcons.queue(widget,run,prefix,physicalLine,size,key,signature)
+function itemIcons.queue(widget,run,prefix,physicalLine,size,key,signature,style)
   if not itemIcons.validIconKey(key) or not itemIcons.validSignature(signature) or itemIcons.claimedKeys[key] then return false end
   -- Metadata bound: 32 objects x original/translation x 12 visible pieces.
   if itemIcons.used>=768 then return false end
@@ -1033,8 +1045,11 @@ function itemIcons.queue(widget,run,prefix,physicalLine,size,key,signature)
   if slot and itemIcons.claimed[slot] then slot=nil end
   if slot then
     itemIcons.claimed[slot]=true
-    if not itemIcons.sameSignature(slot.signature,signature) then
-      pcall(function() slot.icon:Show(false) end);slot.visible=false
+    -- An unchanged row needs no native measurement or placement write. The
+    -- image remains bound and visible throughout the normal refresh cycle.
+    if slot.visible and slot.liveKey==key and not slot.needsTextureBind
+      and itemIcons.sameSignature(slot.signature,signature) then
+      iconStage("queue=1");return true
     end
   else
     slot=itemIcons.allocate()
@@ -1050,7 +1065,10 @@ function itemIcons.queue(widget,run,prefix,physicalLine,size,key,signature)
       slot.icon:SetBackgroundTexture(run.icon)
       slot.needsTextureBind=false
     end
-    local format=ws("<header color='0x00FFFFFF' alignx='left' fontsize='"..size.."' shadow='0'><r name='value' parsing='no'/></header>")
+    local metricValue="<r name='value' parsing='no'/>"
+    if style then metricValue="<rs class='channel_style'>"..metricValue.."</rs>" end
+    local formatText="<header color='0x00FFFFFF' alignx='left' fontsize='"..size.."' shadow='1'>"..metricValue.."</header>"
+    local plainFormatText="<header color='0x00FFFFFF' alignx='left' fontsize='"..size.."' shadow='1'><r name='value' parsing='no'/></header>"
     queueStep="measure_placement"
     -- The resource owns INTERNAL X sizing; only place the probe and size Y.
     -- An allocated row width must never be used as the prefix text width.
@@ -1058,7 +1076,8 @@ function itemIcons.queue(widget,run,prefix,physicalLine,size,key,signature)
     queueStep="measure_style"
     itemIcons.setTextStyle(slot.measure,false)
     queueStep="measure_format"
-    slot.measure:SetFormat(format)
+    slot.measure:SetFormat(ws(formatText))
+    local metricClassOk=not style or pcall(function() slot.measure:SetClassVal("channel_style",style) end)
     queueStep="measure_value"
     slot.measure:SetVal("value",ws(prefix..itemIcons.marker))
     queueStep="measure_show"
@@ -1071,7 +1090,12 @@ function itemIcons.queue(widget,run,prefix,physicalLine,size,key,signature)
     queueStep="base_style"
     itemIcons.setTextStyle(base,false)
     queueStep="base_format"
-    base:SetFormat(format)
+    base:SetFormat(ws(formatText))
+    local baseClassOk=not style or pcall(function() base:SetClassVal("channel_style",style) end)
+    if not metricClassOk or not baseClassOk then
+      -- This matches chatLine's own fallback when channel classes are denied.
+      slot.measure:SetFormat(ws(plainFormatText));base:SetFormat(ws(plainFormatText))
+    end
     queueStep="base_value"
     base:SetVal("value",ws(itemIcons.marker))
     queueStep="base_show"
@@ -1485,6 +1509,7 @@ local function chatLine(name,piece,size)
   if not w then return end
   size=scaledFont(size)
   local originalColor=uiColors().original
+  local appliedStyle=piece.style
   local function format(style)
     local translated=style and "<rs class='channel_style'><r name='value' parsing='no'/></rs>"
       or "<span color='"..piece.color.."'><r name='value' parsing='no'/></span>"
@@ -1510,13 +1535,15 @@ local function chatLine(name,piece,size)
     return "<header color='"..piece.color.."' alignx='left' fontsize='"..size.."' shadow='1'>"..translated..original.."</header>"
   end
   local fixedLines=pcall(itemIcons.setTextStyle,w,true,size)
-  w:SetFormat(ws(format(piece.style)))
-  if piece.style and not pcall(function() w:SetClassVal("channel_style",piece.style) end) then
+  w:SetFormat(ws(format(appliedStyle)))
+  if appliedStyle and not pcall(function() w:SetClassVal("channel_style",appliedStyle) end) then
+    appliedStyle=nil
     w:SetFormat(ws(format(nil)))
   end
   w:SetVal("value",ws(piece.text));w:SetVal("original",ws(piece.originalText))
   local prefix,physicalLine="",1
   local function values(runs,tag,active,side)
+    local measureStyle=side=="translated" and appliedStyle or nil
     local ordinal=0
     for index,run in ipairs(runs) do
       if run.icon then
@@ -1530,12 +1557,12 @@ local function chatLine(name,piece,size)
           iconStage(key and "row_key=1" or "row_key=0")
           local signature
           if run.icon and key then
-            local signatureOk,value=pcall(itemIcons.signature,w,prefix,physicalLine,size)
+            local signatureOk,value=pcall(itemIcons.signature,w,prefix,physicalLine,size,measureStyle)
             if signatureOk then signature=value else iconStage("signature_call=0") end
             iconStage(signature and "signature=1" or "signature=0")
           end
           if not run.icon or not key or not signature then return false end
-          return itemIcons.queue(w,run,prefix,physicalLine,size,key,signature)
+          return itemIcons.queue(w,run,prefix,physicalLine,size,key,signature,measureStyle)
         end)
         if not iconOk or not queued then
           -- Icon layout is optional: always keep the message text renderable.
