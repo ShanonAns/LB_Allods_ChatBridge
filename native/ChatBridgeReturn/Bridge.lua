@@ -158,8 +158,8 @@ local declareGlobal=type(_G)=="table" and rawget(_G,"Global")
 if type(declareGlobal)=="function" then pcall(declareGlobal,"CBReturnComposeMemory",memory) end
 -- Keep bounded internal row/item identity tokens and geometry across managed
 -- reloads. This transient UI state contains no chat text, names or textures.
-local previousItemIconMemory=type(_G)=="table" and rawget(_G,"CBReturnItemIconMemory")
-local itemIconMemory=type(previousItemIconMemory)=="table" and previousItemIconMemory or {schema=1,session="",items={}}
+local itemIconMemory=type(_G)=="table" and rawget(_G,"CBReturnItemIconMemory") or nil
+if type(itemIconMemory)~="table" then itemIconMemory={schema=1,session="",items={}} end
 if itemIconMemory.schema~=1 or type(itemIconMemory.items)~="table" then
   itemIconMemory={schema=1,session="",items={}}
 end
@@ -533,8 +533,8 @@ local function label(name,text,size,color)
   if not w then return false end
   local minimum=(name=="ReaderTitle" or name=="SettingsTitle" or name=="ComposeTitle") and 18 or name=="Title" and 16 or 14
   local font=name:match("^Line%d+$") and scaledFont(size or 14) or uiFont(size or 14,minimum)
+  pcall(function() w:SetTextStyle{multiline=true,wrapText=true,ellipsis=false} end)
   w:SetFormat(ws("<header color='"..(color or "0xFFE9E3D5").."' alignx='left' fontsize='"..font.."' shadow='1'><r name='value' parsing='no'/></header>"))
-  pcall(function() w:SetMultiline(true);w:SetWrapText(true);w:SetEllipsis(false) end)
   w:SetVal("value",ws(text));w:Show(true)
   return true
 end
@@ -575,7 +575,7 @@ end
 local function iconStage(stage)
   if not itemDiag.stageSeen[stage] then itemDiag.stageSeen[stage]=true;log("ICON_PIPE|"..stage) end
 end
-local function safeIconCall(stage,callback,...)
+function itemIcons.safeCall(stage,callback,...)
   local ok,result=pcall(callback,...)
   if not ok then
     local field="guard_"..stage
@@ -655,16 +655,16 @@ end
 -- Official TextureId -> SimpleTexture widgets. The fullwidth gap participates
 -- in wrapping; a native text probe measures its prefix after a rendered frame.
 -- Only opaque row/item identities and numeric geometry survive managed reloads.
-local function stableGameSession(value)
+function itemIcons.stableGameSession(value)
   if type(value)~="string" or #value>64 then return false end
   local epoch,generation,serial=value:match("^g%-(%d+)%-(%d+)%-(%d+)$")
   return decimalInteger(epoch,0)~=nil and decimalInteger(generation,1)~=nil and decimalInteger(serial,1)~=nil
 end
-local function validIconKey(value)
+function itemIcons.validIconKey(value)
   return type(value)=="string" and #value>0 and #value<=1024
     and not value:find("[^%w_:|%-]")
 end
-local function validSignature(value)
+function itemIcons.validSignature(value)
   if type(value)~="table" or type(value.prefixHash)~="string" or #value.prefixHash>48
     or not value.prefixHash:match("^[%d:]+$") then return false end
   for _,field in ipairs({"x","y","w","h","font","line"}) do
@@ -674,7 +674,7 @@ local function validSignature(value)
   return value.w>0 and value.h>0 and value.font>=8 and value.font<=64
     and value.line>=1 and value.line<=32 and value.line%1==0
 end
-local function prefixFingerprint(value)
+function itemIcons.prefixFingerprint(value)
   -- Two bounded rolling hashes retain no chat text while detecting changed
   -- line prefixes that would move a still-visible icon horizontally.
   local first,second=17,29
@@ -690,18 +690,18 @@ function itemIcons.signature(widget,prefix,physicalLine,size)
   if type(p)~="table" or type(p.posX)~="number" or type(p.posY)~="number"
     or type(p.sizeX)~="number" or type(p.sizeY)~="number" then return nil end
   local value={x=p.posX,y=p.posY,w=p.sizeX,h=p.sizeY,font=size,line=physicalLine,
-    prefixHash=prefixFingerprint(prefix)}
-  return validSignature(value) and value or nil
+    prefixHash=itemIcons.prefixFingerprint(prefix)}
+  return itemIcons.validSignature(value) and value or nil
 end
-local function sameSignature(left,right)
-  if not validSignature(left) or not validSignature(right) then return false end
+function itemIcons.sameSignature(left,right)
+  if not itemIcons.validSignature(left) or not itemIcons.validSignature(right) then return false end
   return left.prefixHash==right.prefixHash and left.font==right.font and left.line==right.line
     and math.abs(left.x-right.x)<0.01 and math.abs(left.y-right.y)<0.01
     and math.abs(left.w-right.w)<0.01 and math.abs(left.h-right.h)<0.01
 end
 function itemIcons.identity(piece,side,ordinal,link)
   local row=piece and piece.readerRow
-  if type(row)~="table" or not stableGameSession(row.session)
+  if type(row)~="table" or not itemIcons.stableGameSession(row.session)
     or type(row.sourceId)~="string" or #row.sourceId<1 or #row.sourceId>100
     or not row.sourceId:match("^[%w_:%-]+$") or type(row.id)~="string"
     or #row.id<1 or #row.id>96 or not row.id:match("^[%w_:%-]+$")
@@ -714,9 +714,9 @@ function itemIcons.identity(piece,side,ordinal,link)
   local encoded={}
   for index,value in ipairs(fields) do encoded[index]=#value..":"..value end
   local key=table.concat(encoded,"|")
-  return validIconKey(key) and key or nil
+  return itemIcons.validIconKey(key) and key or nil
 end
-local function iconChildrenReset()
+function itemIcons.iconChildrenReset()
   for index=1,768 do
     local icon,measure=child("ItemIcon"..index),child("ItemIconMeasure"..index)
     if not icon and not measure then break end
@@ -726,10 +726,10 @@ local function iconChildrenReset()
 end
 function itemIcons.snapshot()
   local items={}
-  if stableGameSession(itemIcons.currentSession or "") then
+  if itemIcons.stableGameSession(itemIcons.currentSession or "") then
     for index=1,itemIcons.poolCount do
       local slot=itemIcons.pool[index]
-      if slot and slot.visible and validIconKey(slot.liveKey) and validSignature(slot.signature) then
+      if slot and slot.visible and itemIcons.validIconKey(slot.liveKey) and itemIcons.validSignature(slot.signature) then
         local sig=slot.signature
         items[index]={index=index,key=slot.liveKey,signature={x=sig.x,y=sig.y,w=sig.w,h=sig.h,
           font=sig.font,line=sig.line,prefixHash=sig.prefixHash}}
@@ -737,7 +737,7 @@ function itemIcons.snapshot()
     end
   end
   itemIconMemory.schema=1
-  itemIconMemory.session=stableGameSession(itemIcons.currentSession or "") and itemIcons.currentSession or ""
+  itemIconMemory.session=itemIcons.stableGameSession(itemIcons.currentSession or "") and itemIcons.currentSession or ""
   itemIconMemory.items=items
 end
 function itemIcons.restore(session)
@@ -745,7 +745,7 @@ function itemIcons.restore(session)
   itemIcons.restored=true;itemIcons.restoredSession=session or ""
   itemIcons.pool={};itemIcons.poolCount=0;itemIcons.liveByKey={}
   local saved=itemIconMemory.items
-  local cacheValid=stableGameSession(session or "") and itemIconMemory.schema==1
+  local cacheValid=itemIcons.stableGameSession(session or "") and itemIconMemory.schema==1
     and itemIconMemory.session==session and type(saved)=="table"
   local savedCount,savedMax=0,0
   if cacheValid then
@@ -759,16 +759,16 @@ function itemIcons.restore(session)
     for index,entry in pairs(saved) do
       if type(entry)~="table" or type(entry.index)~="number" or entry.index~=index
         or entry.index<1 or entry.index>768 or entry.index%1~=0
-        or not validIconKey(entry.key) or not validSignature(entry.signature) or accepted[entry.key] then
+        or not itemIcons.validIconKey(entry.key) or not itemIcons.validSignature(entry.signature) or accepted[entry.key] then
         cacheValid=false;break
       end
       accepted[entry.key]=index
     end
   end
   if not cacheValid then
-    itemIconMemory.session=stableGameSession(session or "") and session or ""
+    itemIconMemory.session=itemIcons.stableGameSession(session or "") and session or ""
     itemIconMemory.items={}
-    iconChildrenReset()
+    itemIcons.iconChildrenReset()
   end
   for index=1,768 do
     local icon,measure=child("ItemIcon"..index),child("ItemIconMeasure"..index)
@@ -840,10 +840,10 @@ function itemIcons.reset(session)
   -- A managed reload starts with an empty reader session. Keep the current
   -- slot snapshot only when session discovery confirms it belongs to that
   -- same game session; a real rollover still clears every old child.
-  local preserve=stableGameSession(session or "") and itemIconMemory.schema==1
+  local preserve=itemIcons.stableGameSession(session or "") and itemIconMemory.schema==1
     and itemIconMemory.session==session and type(itemIconMemory.items)=="table"
   itemIcons.clear()
-  if not preserve then iconChildrenReset() end
+  if not preserve then itemIcons.iconChildrenReset() end
   itemIcons.pool={};itemIcons.poolCount=0;itemIcons.liveByKey={}
   itemIcons.expected={};itemIcons.claimed={};itemIcons.claimedKeys={}
   itemIcons.restored=false;itemIcons.restoredSession=nil
@@ -868,7 +868,7 @@ function itemIcons.setExpected(pieces,startIndex,count,enabled)
     end
   end
 end
-local function iconChildrenCreate(index)
+function itemIcons.iconChildrenCreate(index)
   local ok,result=pcall(function()
     -- Official WidgetCore indexes a new child under its resource name.
     -- Name the clone during creation, before WidgetCore registers it.
@@ -896,7 +896,7 @@ function itemIcons.allocate()
   end
   local index=itemIcons.poolCount+1
   if index>768 then return nil end
-  local slot=iconChildrenCreate(index)
+  local slot=itemIcons.iconChildrenCreate(index)
   if slot then itemIcons.claimed[slot]=true end
   return slot
 end
@@ -944,11 +944,14 @@ function itemIcons.onFrame()
     end
     local target={alignX=WIDGET_ALIGN_LOW,alignY=WIDGET_ALIGN_LOW,
       posX=p.posX+x,posY=p.posY+y,sizeX=size,sizeY=size}
-    local current=slot.icon:GetPlacementPlain()
-    if type(current)~="table" or current.posX~=target.posX or current.posY~=target.posY
-      or current.sizeX~=target.sizeX or current.sizeY~=target.sizeY then
-      slot.icon:SetPlacementPlain(target)
-    end
+    -- Reapply the complete placement on every measured frame.  v1.3.4 added
+    -- pooled icon reuse and skipped this call when the numeric rectangle was
+    -- unchanged, but that comparison did not include the widget's alignment
+    -- fields.  A reused child could therefore keep a stale alignment mode and
+    -- render at the wrong visual position even though its numbers matched.
+    -- TextureId binding remains conditional in queue(), so this does not bring
+    -- back the refresh flicker that the reuse path was meant to remove.
+    slot.icon:SetPlacementPlain(target)
     if not slot.visible then slot.icon:Show(true) end
     slot.visible=true;placed=true
   end)
@@ -1012,7 +1015,7 @@ function itemIcons.image(link)
   itemIcons.images[key]=texture;return texture
 end
 function itemIcons.queue(widget,run,prefix,physicalLine,size,key,signature)
-  if not validIconKey(key) or not validSignature(signature) or itemIcons.claimedKeys[key] then return false end
+  if not itemIcons.validIconKey(key) or not itemIcons.validSignature(signature) or itemIcons.claimedKeys[key] then return false end
   -- Metadata bound: 32 objects x original/translation x 12 visible pieces.
   if itemIcons.used>=768 then return false end
   itemIcons.used=itemIcons.used+1
@@ -1021,7 +1024,7 @@ function itemIcons.queue(widget,run,prefix,physicalLine,size,key,signature)
   if slot and itemIcons.claimed[slot] then slot=nil end
   if slot then
     itemIcons.claimed[slot]=true
-    if not sameSignature(slot.signature,signature) then
+    if not itemIcons.sameSignature(slot.signature,signature) then
       pcall(function() slot.icon:Show(false) end);slot.visible=false
     end
   else
@@ -1383,12 +1386,12 @@ local nativeChatColors={
 }
 -- The native client stores optional overrides in this section. Access is not
 -- part of the public user-addon contract: read only, whitelist, safe fallback.
-local readColorsOk,customColors=pcall(function()
+local customColors=select(2,pcall(function()
   if type(mission)=="table" and type(mission.GetAvatarRemoteConfigSection)=="function" then
     return mission.GetAvatarRemoteConfigSection("ChatFilterCSS")
   end
-end)
-if not readColorsOk or type(customColors)~="table" then customColors={} end
+end))
+if type(customColors)~="table" then customColors={} end
 local function nativeStyle(filter,default)
   local ok,value=pcall(function() return customColors[filter] end)
   local style=ok and type(value)=="string" and cssColors[value] and value or default
@@ -1493,13 +1496,12 @@ local function chatLine(name,piece,size)
     end
     return "<header color='"..piece.color.."' alignx='left' fontsize='"..size.."' shadow='1'>"..translated..original.."</header>"
   end
+  local fixedLines=pcall(itemIcons.setTextStyle,w,true,size)
   w:SetFormat(ws(format(piece.style)))
   if piece.style and not pcall(function() w:SetClassVal("channel_style",piece.style) end) then
     w:SetFormat(ws(format(nil)))
   end
-  pcall(function() w:SetMultiline(true);w:SetWrapText(true);w:SetEllipsis(false) end)
   w:SetVal("value",ws(piece.text));w:SetVal("original",ws(piece.originalText))
-  local fixedLines=pcall(function() w:SetLinespacing(size);w:SetAlignY(0) end)
   local prefix,physicalLine="",1
   local function values(runs,tag,active,side)
     local ordinal=0
@@ -1831,7 +1833,7 @@ function reader.live(value)
   if type(value)~="table" or not reader.validId(value.id) then return end
   local sessionChanged=reader.updateSession(value.gameSession)
   if reader.remember(value.id) then reader.unread[value.id]={channel=tonumber(value.channel) or -1,private=value.kind=="whisper" and value.direction~="out"};reader.save();reader.badge() end
-  if sessionChanged then safeIconCall("reset",itemIcons.reset,reader.currentSession);if reader.currentOnly then render() end end
+  if sessionChanged then itemIcons.safeCall("reset",itemIcons.reset,reader.currentSession);if reader.currentOnly then render() end end
 end
 if type(declareGlobal)=="function" then pcall(declareGlobal,"CBReturnCaptureObserver",reader.live) end
 function reader.position(pieces,startIndex,count)
@@ -2107,10 +2109,10 @@ end
 
 render=function()
   local sessionChanged=reader.updateSession()
-  if sessionChanged then safeIconCall("reset",itemIcons.reset,reader.currentSession) end
+  if sessionChanged then itemIcons.safeCall("reset",itemIcons.reset,reader.currentSession) end
   clearItemBindings()
   itemIcons.currentSession=reader.currentSession
-  safeIconCall("restore",itemIcons.restore,reader.currentSession)
+  itemIcons.safeCall("restore",itemIcons.restore,reader.currentSession)
   local space=screen()
   local customSize=settings.windowWidth~=nil and settings.windowHeight~=nil
   local availableWidth=math.max(1,space.fullVirtualSizeX-12)
@@ -2250,7 +2252,7 @@ render=function()
     page=scrollOffset==0 and totalPages or math.max(1,math.min(totalPages,math.floor((maxScrollOffset-scrollOffset)/pageRows)+1))
     visibleStart=math.max(1,maxScrollOffset-scrollOffset+1)
   end
-  safeIconCall("expected",itemIcons.setExpected,pieces,visibleStart,pageRows,not settingsOnly and not menuVisible)
+  itemIcons.safeCall("expected",itemIcons.setExpected,pieces,visibleStart,pageRows,not settingsOnly and not menuVisible)
   if not reader.dialog and not settingsOpen then reader.position(pieces,visibleStart,pageRows) end
   local visibleHeight=segmentHeight(visibleStart,pageRows)
   local height=reader.dialog and math.min(410+serviceReserve,availableHeight) or customSize and expandedHeight or settingsOnly and math.min((compose.open and 60+composeReserve or (menuVisible and menuBottom+12-serviceReserve or 278))+serviceReserve,availableHeight)
@@ -2422,7 +2424,7 @@ render=function()
     if piece and not settingsOnly and not menuVisible then chatLine("Line"..i,piece,settings.fontSize)
     else local w=child("Line"..i);if w then w:Show(false) end end
   end
-  safeIconCall("finalize",itemIcons.finishRender)
+  itemIcons.safeCall("finalize",itemIcons.finishRender)
   if #pieces==0 and not settingsOnly and not menuVisible then
     local empty=reader.currentOnly and (reader.sessionClockKnown and "B1BEB4CEBBE1BBB0C9D0CEDECFFBCFA2" or "D3CECFB7CAB1D6D3B2BBBFC9D3C3A3ACD4DDB2BBCFD4CABEB1BEB4CEBBE1BBB0")
       or (#rows==0 and "B5C8B4FDD0C2CFFBCFA2" or "D4DDCEDEB4CBC0E0CFFBCFA2")
@@ -2680,7 +2682,7 @@ local function timer()
   applyDraft()
   ticks=ticks+1;refreshElapsed=refreshElapsed+1
   updateStatus()
-  if reader.updateSession() then safeIconCall("reset",itemIcons.reset,reader.currentSession);if reader.currentOnly then render() end end
+  if reader.updateSession() then itemIcons.safeCall("reset",itemIcons.reset,reader.currentSession);if reader.currentOnly then render() end end
   if tooltipBinding and (ticks>=tooltipUntil or not nativeItem(tooltipBinding.link)) then hideItemTooltip() end
   if actionFeedback and ticks>=actionFeedbackUntil then actionFeedback=nil;render() end
   if compose.pendingId then
