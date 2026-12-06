@@ -128,7 +128,7 @@ def verify_theme_resources(addon):
         'Forest': ('0x8817352C', '0xD070D5A4', '0xC823483B', '0xD010261F'),
         'Violet': ('0x8830243D', '0xD0C7A1F2', '0xC841304F', '0xD021192C'),
         'Wine': ('0x882A1D24', '0xD0A97187', '0xC83D2832', '0xD021171D'),
-        'Graphite': ('0xE61A2430', '0xFF6FAFD8', '0xFF30465A', '0xF015202B'),
+        'Graphite': ('0xFF1A2430', '0xD06E91B2', '0xFF212E3A', '0xFF15202B'),
     }
     verify_game_tiled_layouts(addon)
     surface_colors, border_colors = [], []
@@ -193,7 +193,10 @@ def verify_theme_resources(addon):
         assert [surface.findtext('Layout/' + key) for key in ('LeftX', 'MiddleX', 'RightX', 'TopY', 'MiddleY', 'BottomY')] == ['8', '64', '8', '8', '64', '8'], 'solid surface hides the rounded frame corners'
         surface_color = surface.findtext('Color')
         surface_colors.append(surface_color)
-        assert int(surface_color[2:4], 16) < 255, 'theme reader surface became fully opaque: ' + theme
+        if theme == 'Graphite':
+            assert surface_color.startswith('0xFF'), 'graphite reader lost its opaque reading surface'
+        else:
+            assert int(surface_color[2:4], 16) < 255, 'translucent theme reader became fully opaque: ' + theme
         assert surface.findtext('BlendEffect') == 'BLEND_EFFECT_ALPHABLND', 'reader alpha is not blended: ' + theme
         border = ET.parse(addon / (theme + 'Background.(WidgetLayerTiledTexture).xdb')).getroot()
         border_color = border.findtext('Color')
@@ -223,40 +226,76 @@ def verify_theme_resources(addon):
     assert edit.find('BackLayer').get('href') == 'ComposeCursorHidden.(WidgetLayerSimpleTexture).xdb', 'input widget hides themed backdrop'
     hidden = ET.parse(addon / edit.find('BackLayer').get('href')).getroot()
     assert hidden.findtext('Color').startswith('0x00'), 'input widget background is not transparent'
+    flat_tabs = {
+        'ViewAll', 'ViewPlayers', 'ViewSystem', 'ViewNpc', 'ViewCombat',
+        'ReaderAllChannels', 'ReaderParty', 'ReaderGuild', 'ReaderWhisper',
+        'ReaderSearch', 'ReaderTools',
+    }
+    assert build_package.FLAT_TABS == flat_tabs, 'flat navigation entry set changed'
     for name in build_package.BUTTONS:
         button = ET.parse(addon / (name + '.(WidgetButton).xdb')).getroot()
         variants = button.findall('Variants/Item')
-        assert len(variants) == 7, 'button does not support all seven themes: ' + name
+        expected_count = 14 if name in flat_tabs else 7
+        assert len(variants) == expected_count, 'button theme/flat variant count differs: ' + name
+        skins = variants[:7]
         states = ('StateNormal/LayerMain', 'StatePushed/LayerMain', 'LayerHighlight')
-        for index, variant in enumerate(variants):
+        for index, variant in enumerate(skins):
             for state in states:
                 layer = variant.find(state)
                 assert layer is not None and (addon / layer.get('href')).is_file(), 'button theme state missing: ' + name
                 if index:
-                    assert layer.get('href') != variants[0].find(state).get('href'), 'button retains native skin in themed variant: ' + name
+                    assert layer.get('href') != skins[0].find(state).get('href'), 'button retains native skin in themed variant: ' + name
+            for state in ('StateNormal', 'StatePushed'):
+                format_ref = variant.find(state + '/FormatFileRef')
+                expected_format = (tuple(themes)[index - 1] + 'ButtonFormat.txt') if index else ('ButtonFormat.txt' if state == 'StateNormal' else 'ButtonPressedFormat.txt')
+                assert format_ref is not None and format_ref.get('href') == expected_format, 'button state uses the wrong text palette: ' + name
+                assert (addon / expected_format).is_file(), 'button text palette is missing: ' + name
         for state in states:
-            assert len({variant.find(state).get('href') for variant in variants}) == 7, 'button themes share a state layer: ' + name
-    # Exercise actual rendered tint contrast in every modern button state.
-    # The white fill texture preserves the palette instead of darkening it.
+            assert len({variant.find(state).get('href') for variant in skins}) == 7, 'button themes share a state layer: ' + name
+        for variant in variants:
+            assert variant.find('TextFileRef').get('href') == name + '.txt', 'button variant lost its caption: ' + name
+            assert variant.findtext('ReactionOnUp') == 'true' and variant.findtext('Reaction') == 'button_click', 'button variant lost its click reaction: ' + name
+        for variant in variants[7:]:
+            assert variant.find('LayerHighlight') is None, 'flat tab retained a hover skin: ' + name
+            for state in ('StateNormal', 'StatePushed'):
+                assert variant.find(state + '/LayerMain') is None, 'flat tab retained a background skin: ' + name
+                assert variant.find(state + '/FormatFileRef').get('href') == 'FlatTabFormat.txt', 'flat tab lost its readable format: ' + name
+    flat_format = (addon / 'FlatTabFormat.txt').read_text(encoding='utf-16')
+    assert "color='0xFFAAB9C8'" in flat_format and "fontsize='15'" in flat_format and "name='button_label'" in flat_format, 'flat navigation text format changed'
+    # Check the formats actually referenced by themed variants. Graphite uses
+    # pale labels over translucent buttons on opaque reader/card surfaces;
+    # other palettes retain opaque buttons so a bright game scene cannot fade them.
     def luminance(value):
         rgb = [int(value[i:i + 2], 16) / 255 for i in (4, 6, 8)]
         linear = [x / 12.92 if x <= .04045 else ((x + .055) / 1.055) ** 2.4 for x in rgb]
         return sum(x * weight for x, weight in zip(linear, (.2126, .7152, .0722)))
-    modern_format = (addon / 'ModernButtonFormat.txt').read_text(encoding='utf-16')
-    foreground = re.search(r"color='(0x[0-9A-Fa-f]{8})'", modern_format)
-    assert foreground, 'modern button foreground color is missing'
-    foreground_luminance = luminance(foreground.group(1))
+    def composite(tint, surface):
+        assert surface.startswith('0xFF'), 'contrast requires a known opaque backing'
+        alpha = int(tint[2:4], 16) / 255
+        rgb = [round(int(tint[i:i + 2], 16) * alpha + int(surface[i:i + 2], 16) * (1 - alpha)) for i in (4, 6, 8)]
+        return '0xFF' + ''.join(format(channel, '02X') for channel in rgb)
     for theme in themes:
+        modern_format = (addon / (theme + 'ButtonFormat.txt')).read_text(encoding='utf-16')
+        foreground = re.search(r"color='(0x[0-9A-Fa-f]{8})'", modern_format)
+        expected_foreground = '0xFFEAF3FA' if theme == 'Graphite' else '0xFF172A3A'
+        assert foreground and foreground.group(1) == expected_foreground, 'button foreground differs from its theme palette: ' + theme
+        foreground_luminance = luminance(foreground.group(1))
         colors = []
         for state in ('Normal', 'Pressed', 'Highlighted'):
             layer = ET.parse(addon / (theme + 'Button' + state + '.(WidgetLayerTiledTexture).xdb')).getroot()
             assert layer.find('textureItem').get('href') == 'ModernFill.(UISingleTexture).xdb'
             color = layer.findtext('Color')
-            assert color.startswith('0xFF'), 'modern button is translucent in a bright game scene'
             colors.append(color)
-            background_luminance = luminance(color)
-            contrast = (max(background_luminance, foreground_luminance) + .05) / (min(background_luminance, foreground_luminance) + .05)
-            assert contrast >= 4.5, 'modern button text is difficult to read: ' + theme + state
+            if theme == 'Graphite':
+                assert 0 < int(color[2:4], 16) < 255, 'graphite button lost its translucent fill'
+                backgrounds = [composite(color, themes[theme][index]) for index in (0, 2)]
+            else:
+                assert color.startswith('0xFF'), 'modern button is translucent in a bright game scene: ' + theme
+                backgrounds = [color]
+            for background in backgrounds:
+                background_luminance = luminance(background)
+                contrast = (max(background_luminance, foreground_luminance) + .05) / (min(background_luminance, foreground_luminance) + .05)
+                assert contrast >= 4.5, 'modern button text is difficult to read: ' + theme + state
         assert len(set(colors)) == 3, 'modern button hover/press states are indistinguishable'
     # Verify a complete opaque-white 32px DXT5 tile, not an arbitrary blob.
     fill = ET.parse(addon / 'ThemeFill.(UITexture).xdb').getroot()
@@ -267,7 +306,7 @@ def verify_theme_resources(addon):
     assert struct.unpack('<II', decoded[:8]) == (0, 1024)
     assert decoded[8:] == bytes.fromhex('FFFF000000000000FFFFFFFF00000000') * 64
     assert theme_art.validate_modern_art(addon), 'modern rounded texture validation failed'
-    print('PASS: seven themes with translucent reading surfaces, compact settings, floating dropdown with seven choices, no density/channel/width controls, themed cards/buttons and valid bounded resources')
+    print('PASS: seven themes, opaque graphite and five translucent modern reading surfaces, skinned actions and flat navigation, verified text contrast, compact settings, floating dropdown and valid bounded resources')
 
 
 def main():

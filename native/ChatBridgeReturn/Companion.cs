@@ -208,10 +208,13 @@ public sealed partial class App : Form {
         var links=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true,Margin=Padding.Empty};
         links.Controls.Add(ProjectLink("版本下载与完整记录 ↗",Distribution.ProjectUrl+"/releases","打开已发布版本下载与更新记录"));links.Controls.Add(ProjectLink("反馈问题与建议 ↗",Distribution.ProjectUrl+"/issues","打开项目问题反馈"));project.Controls.Add(links);
         var changes=Card(body,"本次更新 · "+Distribution.Version);
-          changes.Controls.Add(Muted("界面布局更清楚，常用频道筛选更直观。"));
-          changes.Controls.Add(Muted("收起面板显示未读数量，状态栏显示当前翻译服务。"));
+          changes.Controls.Add(Muted("修复游戏内界面无法正常显示的问题。"));
+          changes.Controls.Add(Muted("改善窄窗口文字换行，保留版本号和顶部清屏按钮。"));
         aboutHistory=Expandable(body,"历史更新记录");
         string[] versions={
+            "1.4.3 · 界面样式调整",
+            "1.4.2 · 版本显示与顶栏调整",
+            "1.4.1 · 界面布局与未读消息",
             "1.4.0 · 常用筛选与消息浏览",
             "1.3.13–1.3.20 · 界面与聊天显示",
             "1.3.6–1.3.12 · 聊天显示与图标调整",
@@ -226,6 +229,9 @@ public sealed partial class App : Form {
             "0.9.5–0.9.10 · 阅读外观与帮助",
         };
         string[] notes={
+            "增加品牌标识、扁平分类标签和消息分隔线。",
+            "恢复标题版本号与顶部清屏按钮，改善窄窗口文字显示并调整石墨蓝界面。",
+            "调整游戏内界面布局，收起面板显示未读数量，状态栏显示当前翻译服务。",
             "增加队伍、公会和私聊快捷筛选，调整消息滚动、翻页及物品显示。",
             "重整助手与游戏内设置界面，持续改进聊天阅读和物品图标显示、间距、换行及刷新体验，并完善翻译服务切换与状态提示。",
             "修正聊天正文与采集显示问题，调整物品间距、换行及图标刷新复用。",

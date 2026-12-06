@@ -130,7 +130,8 @@ class PipelineTests(unittest.TestCase):
 
     def test_default_has_all_explicit_suites(self):
         self.assertEqual(run_tests.select_suites(), list(run_tests.SUITES))
-        self.assertEqual(len(run_tests.SUITES), 15)
+        self.assertEqual(len(run_tests.SUITES), 16)
+        self.assertEqual(run_tests.SUITES['lua51'], 'test_lua51_preflight.py')
         self.assertEqual(run_tests.SUITES['core'], 'test_core.py')
         self.assertEqual(run_tests.SUITES['ui'], 'test_ui.py')
         self.assertEqual(run_tests.SUITES['diagnostics'], 'test_diagnostics.py')

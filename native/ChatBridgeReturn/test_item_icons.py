@@ -997,10 +997,21 @@ def run(addon, directory, base_harness, item_harness):
         shutil.copytree(addon, legacy)
         bridge = legacy / 'Bridge.lua'
         source = bridge.read_text(encoding='utf-8')
-        anchor = 'if itemIcons.candidate(span.link) then singleLine=true;break end'
-        assert source.count(anchor) == 1, 'multi-item row mutation target changed'
-        bridge.write_text(source.replace(anchor,
-            'if itemIcons.candidate(span.link) then singleLine=false;break end', 1), encoding='utf-8')
+        anchor = '''    current.lines=1;result[#result+1]=current
+    current={text="",originalText="",runs={},originalRuns={},color=color,style=style};line=1
+    used=0'''
+        assert source.count(anchor) == 1, 'single-native-row mutation target changed'
+        legacy_newline = '''    local field=original and "originalText" or "text"
+    if line==2 then
+      current.lines=line;result[#result+1]=current
+      current={text="",originalText="",runs={},originalRuns={},color=color,style=style};line=1
+    else
+      current[field]=current[field].."\\n"
+      appendRun(current,"\\n",nil,original)
+      line=2
+    end
+    used=0'''
+        bridge.write_text(source.replace(anchor, legacy_newline, 1), encoding='utf-8')
         negative = Path(legacy_dir) / 'legacy_multi_row.lua'
         negative.write_text(case_text(legacy), encoding='ascii')
         result = subprocess.run([str(fixture.COMPILER), str(negative)],

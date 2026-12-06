@@ -84,7 +84,7 @@ reload(true)
 local baseHeight=mainForm.placement.sizeY
 assert(mainForm.children.Compose.visible and not mainForm.children.ComposePanel.visible and not mainForm.children.ComposeInput.visible,'composer not collapsed by default')
 assert(mainForm.children.Compose.variantResets,'composition fixture did not apply static variant labels')
-assert(mainForm.children.Compose.values.button_label:sub(1,4)~='[-] ','collapsed composer retained expanded marker')
+assert(mainForm.children.Compose.values.button_label==__COMPOSE_CLOSED__,'collapsed composer label lost after skin selection')
 click('Compose')
 assert(mainForm.children.ComposePanel.visible and mainForm.children.ComposeInput.visible,'composer did not expand')
 assert(mainForm.children.ComposeInput.placement.sizeY>=32,'input height too small')
@@ -93,7 +93,7 @@ local function assertLanguage(language)
   assert((w.ComposeRu.values.button_label:sub(1,4)=='[x] ')==(language=='ru'),'Russian selection marker differs')
   assert((w.ComposeEn.values.button_label:sub(1,4)=='[x] ')==(language=='en'),'English selection marker differs')
 end
-assert(w.Compose.values.button_label:sub(1,4)=='[-] ','expanded composer marker lost after skin selection')
+assert(w.Compose.values.button_label==__COMPOSE_OPEN__,'expanded composer label lost after skin selection')
 assertLanguage('ru')
 assert(w.ComposeTranslate.values.button_label==__TRANSLATE__,'initial dynamic translate label differs')
 for _,name in ipairs({'ComposeInput','ComposeRu','ComposeEn','ComposeTranslate','ComposeFooter','ComposeState'}) do
@@ -188,7 +188,7 @@ CBReturnData.capture=true;reload(false);text(__CHINESE__);click('ComposeTranslat
 assert(mainForm.children.ComposeCancel.visible and requestCount()==before+1,'timeout silently retried or removed cancel action')
 click('ComposeCancel');click('Compose')
 assert(not mainForm.children.ComposePanel.visible and mainForm.placement.sizeY==baseHeight,'collapsed composer consumed default reading space')
-assert(mainForm.children.Compose.values.button_label:sub(1,4)~='[-] ','closing composer retained expanded marker')
+assert(mainForm.children.Compose.values.button_label==__COMPOSE_CLOSED__,'closing composer did not restore its label')
 assert(fills==2 and sends==0,'compose controls unexpectedly filled or sent game chat beyond the two explicit EXE drafts')
 print('PASS: collapsed native editor, safe CP936 1500/3000 limits, explicit RU/EN request, active revision, durable 128-bit counter/readback, no Enter send, duplicate suppression, fresh-VM source restore, stale reply isolation, cancel/late-draft suppression with precise association and independent EXE drafts, denied config, counter carry/exhaustion, pause and timeout without automatic resend')
 '''
@@ -230,6 +230,8 @@ def main():
             '__ONE_CHINESE__': fixture.lua_bytes('中'.encode('gbk')),
             '__TRANSLATE__': fixture.lua_bytes('翻译并填入'.encode('gbk')),
             '__PROCESSING__': fixture.lua_bytes('翻译处理中'.encode('gbk')),
+            '__COMPOSE_OPEN__': fixture.lua_bytes('收起发言'.encode('gbk')),
+            '__COMPOSE_CLOSED__': fixture.lua_bytes('中文发言'.encode('gbk')),
             '__WAITING_FILL__': fixture.lua_bytes('等待填入'.encode('gbk')),
         }
         text = prefix + HARNESS

@@ -91,15 +91,48 @@ local function assertSelected(names,selected,marker)
   marker=marker or __SELECTED__
   for _,name in ipairs(names) do
     local text=w[name].values.button_label or ''
-    assert((text:sub(1,#marker)==marker)==(name==selected),'selected marker differs: '..name)
-    assert(not text:sub(#marker+1):find(marker,1,true),'selected marker repeated: '..name)
+    if name:match('^View') and marker==__SELECTED__ then
+      local accent=(w.Title.format or ''):match("color='([^']+)'")
+      assert(not text:find(marker,1,true),'flat category retained a selection prefix: '..name)
+      assert(w[name].variant==w.Compose.variant+7,'category did not use its flat theme variant: '..name)
+      assert((w[name].textAttributes.color==accent)==(name==selected),'flat category selection color differs: '..name)
+      if name==selected and w[name].visible then
+        local p,q=w[name].placement,w.ActiveViewTab.placement
+        assert(w.ActiveViewTab.visible and q.posX>=p.posX and q.posX+q.sizeX<=p.posX+p.sizeX
+          and q.posY>=p.posY and q.posY+q.sizeY<=p.posY+p.sizeY+1,'selected category underline is outside its tab')
+      end
+    else
+      assert((text:sub(1,#marker)==marker)==(name==selected),'selected marker differs: '..name)
+      assert(not text:sub(#marker+1):find(marker,1,true),'selected marker repeated: '..name)
+    end
   end
 end
 assert(w.Compose.variantResets and w.Settings.variantResets,'button fixtures did not apply static variant labels')
-assert(w.Title.values.value==__TITLE__,'display title must use the short localized label')
-assert(w.Title.placement.posX+w.Title.placement.sizeX<=w.Compose.placement.posX,'title overlaps compose button')
+local function assertHeader()
+  assert(w.Title.values.value==__TITLE__,'display title lost the localized name or packaged version')
+  local previous={w.Title}
+  for _,name in ipairs({'Clear','Compose','Settings','Compact'}) do
+    local item=w[name];local p=item.placement
+    assert(item.visible and p.posY+p.sizeY<=w.ViewAll.placement.posY,'header action is not above the category tabs: '..name)
+    assert(p.posX>=0 and p.posY>=0 and p.posX+p.sizeX<=mainForm.placement.sizeX+1,'header action escapes the frame: '..name)
+    for _,other in ipairs(previous) do
+      local q=other.placement
+      assert(p.posX+p.sizeX<=q.posX or q.posX+q.sizeX<=p.posX or p.posY+p.sizeY<=q.posY or q.posY+q.sizeY<=p.posY,'header controls overlap: '..name..'/'..other.name)
+    end
+    previous[#previous+1]=item
+  end
+end
+local function statusBottom()
+  local bottom=0
+  for index=1,8 do
+    local item=w[index==1 and 'Status' or ('Status'..index)]
+    if item.visible then bottom=math.max(bottom,item.placement.posY+item.placement.sizeY) end
+  end
+  return bottom
+end
+assertHeader()
 assert(w.Line1.format:find("fontsize='22'",1,true),'default readable font missing')
-assert(w.Line1.multiline and not w.Line1.wrap,'native auto-wrap can move text away from the explicitly wrapped item icons')
+assert(not w.Line1.wrap and not w.Line1.ellipsis,'native auto-wrap or ellipsis can hide explicitly composed message lines')
 assert(logs[1]=='CBRETURN|CHANNEL_COLORS|13','runtime color availability diagnostic missing or incorrect')
 local longFixtureRows=CBReturnData.rows
 CBReturnData.rows={{id='compact-default',who='',orig='',zh='74657874'}}
@@ -111,7 +144,10 @@ for _,name in ipairs({'FontDown','FontUp','ProviderNext','Original','Nickname','
   assert(not w[name].visible,'setting button leaked onto reading surface: '..name)
 end
 local function displayed(line)
-  return bodyValue(line)..(line.format:find("name='original'",1,true) and (line.values.original or '') or '')
+  local value=bodyValue(line)..(line.format:find("name='original'",1,true) and (line.values.original or '') or '')
+  assert(not line.wrap and not line.ellipsis,'visible message line relies on native wrapping or ellipsis')
+  assert(not value:find('\n',1,true),'one TextView contains multiple physical message lines')
+  return value
 end
 local function collect()
   for iteration=1,200 do
@@ -135,8 +171,9 @@ local function collect()
 end
 assert(collect()=='Player: '..__CHINESE__..' ('..__ORIGINAL__..')','inline translation/original lost, duplicated or split at a CP936 byte')
 assert(w.Line1.format:find("<span color=",1,true) and w.Line1.format:find("parsing='no'",1,true),'safe inline valued-text formatting missing')
-assert(not w.Clear.visible,'clear action should stay inside More instead of the main header')
-click('ReaderTools');assert(w.Clear.visible and w.ReaderChannels.visible,'More is missing the clear and channel actions');click('ReaderClose')
+assert(w.Clear.visible,'clear action is missing from the main header')
+click('ReaderTools');assert(not w.Clear.visible and w.ReaderChannels.visible,'More retained the header clear action or lost custom channels');click('ReaderClose')
+assertHeader()
 assert(not w.SettingsPanel.visible and not w.FontLabel.visible,'settings card or labels leaked into reading mode')
 local collapsed=copy(mainForm.placement)
 local collapsedLine=copy(w.Line1.placement)
@@ -300,7 +337,7 @@ local viewButtons={'ViewAll','ViewPlayers','ViewSystem','ViewNpc','ViewCombat'}
 assertSelected(viewButtons,'ViewAll')
 for i,name in ipairs(viewButtons) do
   local p=w[name].placement
-  assert(w[name].visible and p.posY>=w.Status.placement.posY+w.Status.placement.sizeY,'reading filter overlaps status: '..name)
+  assert(w[name].visible and p.posY>=statusBottom(),'reading filter overlaps a status row: '..name)
   if i>1 then local q=w[viewButtons[i-1]].placement;assert(p.posX>=q.posX+q.sizeX,'reading filters overlap') end
   assert(p.posY+p.sizeY<=w.Line1.placement.posY,'reading filter overlaps messages')
 end
@@ -754,9 +791,9 @@ assert(restoreChoice.posX+restoreChoice.sizeX<=refreshChoice.posX,'narrow settin
 for i=1,12 do assert(not w['Line'..i].visible,'low-screen card overlaps reading rows') end
 assert(not w.Page.visible and not w.Previous.visible and not w.Next.visible,'low-screen pagination overlaps settings card')
 click('Settings')
-assert(not activeSettingsPanel.visible and w.Line1.visible and w.Line1.placement.posY>=w.Status.placement.posY+w.Status.placement.sizeY and mainForm.placement.sizeY<=320,'low-screen reading did not resume below the wrapped status')
-assert(w.Title.values.value==__TITLE__ and w.Title.placement.sizeX>0,'narrow-screen title lost its localized label')
-assert(w.Title.placement.posX+w.Title.placement.sizeX<=w.Compose.placement.posX,'narrow-screen title overlaps compose button')
+assert(not activeSettingsPanel.visible and w.Line1.visible and w.Line1.placement.posY>=statusBottom() and mainForm.placement.sizeY<=320,'low-screen reading did not resume below all status rows')
+assert(w.Title.placement.sizeX>0,'narrow-screen title has no available width')
+assertHeader()
 print('PASS: chronological chat and legacy order, persistent clear with new same-text records, safe bracketed inline originals, native ChatLog CSS/default/custom colors with lazy constants and denied-access fallbacks, player-configurable font/nickname/seven transparent themes with a collapsible dropdown, fixed comfortable spacing, persistent settings and migration, mixed chronological player/system/NPC views with optional routine and separate combat, removed combat opt-in migration, explicit person-message action, display-only passthrough, compact transparent reading, low-screen layout, transparent compact UI, Alt-only official scaled drag/drop/cancel/persistence, remote font revision, category-scoped clear without source-history mutation, lossless CP936 pagination, configurable 2..60s safe auto-refresh')
 '''
 
@@ -930,7 +967,14 @@ STATUS_HARNESS = r'''
 local clockMs,sequence=1796083200000,0
 local function hex(value) return (value:gsub('.',function(c) return string.format('%02X',c:byte()) end)) end
 local function click(name) reactions.button_click{widget=mainForm.children[name]} end
-local function status() return mainForm.children.Status.values.value or '' end
+local function status()
+  local result={}
+  for index=1,8 do
+    local item=mainForm.children[index==1 and 'Status' or ('Status'..index)]
+    if item.visible then result[#result+1]=item.values.value or '' end
+  end
+  return table.concat(result)
+end
 local function has(value) return status():find(value,1,true)~=nil end
 local function expect(value) assert(has(value),'missing status text: '..hex(value)..' in '..hex(status())) end
 local function absent(value) assert(not has(value),'unexpected status text: '..hex(value)..' in '..hex(status())) end
@@ -1104,7 +1148,7 @@ fresh{fields={queueCount=0}};active();processingFor(5);absent(__STATUS_OLDEST__)
 fresh{fields={oldestWaitSeconds=359999,processingStartedAtMs=1795723201000}}
 active();waitFor(359999);processingFor(359999);tick();waitFor(359999);processingFor(359999)
 
--- A second timer changes only Status, without reflowing rows or controls.
+-- A second timer changes only the individual status rows, without reflowing chat or controls.
 local function guardedTicks(count)
   local writes,statusWrites=0,0
   local methods={'SetPlacementPlain','SetFormat','SetVariant','SetVal','Show','SetTextAttributes'}
@@ -1112,7 +1156,7 @@ local function guardedTicks(count)
     for _,method in ipairs(methods) do
       local original=value[method]
       if original then value[method]=function(self,...)
-        if name=='Status' then statusWrites=statusWrites+1 else writes=writes+1 end
+        if name:match('^Status%d*$') then statusWrites=statusWrites+1 else writes=writes+1 end
         return original(self,...)
       end end
     end
@@ -1133,14 +1177,30 @@ assert(mainForm.children.ResizeHandle.picked,'status drag fixture did not pick t
 guardedTicks(3);events.EVENT_DND_DRAG_CANCELLED()
 for _,width in ipairs({420,490,700,875}) do
   fresh{width=width};active()
-  local w=mainForm.children;local p=w.Status.placement
-  assert(w.Status.multiline and w.Status.wrap and not w.Status.ellipsis,'status cannot wrap its connection/timing hints')
-  assert(p.posY>=w.Title.placement.posY+w.Title.placement.sizeY-1,'status overlaps the title')
-  for index=1,12 do local line=w['Line'..index];if line.visible then assert(line.placement.posY>=p.posY+p.sizeY-1,'wrapped status overlaps chat rows') end end
-  click('Settings');p=w.Status.placement
-  assert(w.SettingsPanel.placement.posY>=p.posY+p.sizeY-1,'wrapped status overlaps settings')
+  local w=mainForm.children
+  local function statusBounds()
+    local bottom,rows=0,0
+    for index=1,8 do
+      local item=w[index==1 and 'Status' or ('Status'..index)]
+      if item.visible then
+        local p=item.placement;local value=item.values.value or ''
+        assert(value~='' and not value:find('\n',1,true) and not item.ellipsis,'status row lost text or contains multiple physical lines')
+        assert(p.posY>=bottom and p.posY>=w.Title.placement.posY+w.Title.placement.sizeY-1,'status rows overlap one another or the title')
+        assert(p.posY>=w.Compact.placement.posY+w.Compact.placement.sizeY-1,'status overlaps a responsive header action row')
+        assert(p.sizeY>=tonumber(item.format:match("fontsize='([%d.]+)'")),'status row clips its readable font')
+        bottom=p.posY+p.sizeY;rows=rows+1
+      end
+    end
+    assert(rows>=2,'connection/timing hints were not split into separate status widgets')
+    return bottom
+  end
+  local bottom=statusBounds()
+  for _,name in ipairs({'ViewAll','ReaderAllChannels'}) do assert(w[name].placement.posY>=bottom-1,'status overlaps navigation: '..name) end
+  for index=1,12 do local line=w['Line'..index];if line.visible then assert(line.placement.posY>=bottom-1,'status overlaps chat rows') end end
+  click('Settings');bottom=statusBounds()
+  assert(w.SettingsPanel.placement.posY>=bottom-1,'status overlaps settings')
 end
-print('PASS: assistant/capture/fresh heartbeat gate, explicit +8h/-5h30m game-clock acknowledgement, immediate/reload/periodic clock receipts, strict flags and timestamp rejection, legacy fallback, finite cached-anchor leases, future/rollback expiry, UTC processing ages, stale queue freeze, no ETA, Status-only updates and wrapped layout')
+print('PASS: assistant/capture/fresh heartbeat gate, explicit +8h/-5h30m game-clock acknowledgement, immediate/reload/periodic clock receipts, strict flags and timestamp rejection, legacy fallback, finite cached-anchor leases, future/rollback expiry, UTC processing ages, stale queue freeze, no ETA, status-row-only updates and separated status layout')
 '''
 
 ITEM_HARNESS = r'''
@@ -1480,7 +1540,9 @@ do
   local values=w.Line1.classValues
   for second=1,3 do events.EVENT_SECOND_TIMER() end
   local oldest=string.char(0xD7,0xEE,0xBE,0xC3);local seconds=string.char(0xC3,0xEB)
-  assert(w.Status.values.value:find(oldest..'20'..seconds,1,true),'queue timer froze while equipment tooltip was open')
+  local statusText={}
+  for index=1,8 do local item=w[index==1 and 'Status' or ('Status'..index)];if item.visible then statusText[#statusText+1]=item.values.value or '' end end
+  assert(table.concat(statusText):find(oldest..'20'..seconds,1,true),'queue timer froze while equipment tooltip was open')
   assert(#tooltips==calls and tooltips[#tooltips].show and #created==createdBefore and w.Line1.classValues==values,'status update rebuilt or hid active equipment tooltip')
   assert(reloads==reloadsBefore,'status update interrupted tooltip reading with addon reload')
   hover(link,false)
@@ -1857,7 +1919,7 @@ def main():
         text = HARNESS.replace('__FORM__', widget_expression(addon / 'MainForm.(WidgetForm).xdb'))
         bridge = (addon / 'Bridge.lua').read_text(encoding='ascii')
         assert '__ADDON_VERSION__' not in bridge, 'unexpanded build version in generated Lua'
-        values = {'__TITLE__': fixture.lua_bytes('聊天翻译'.encode('gbk')),
+        values = {'__TITLE__': fixture.lua_bytes(('聊天翻译 v' + build_package.VERSION).encode('gbk')),
                   '__BRIDGE__': fixture.literal((addon / 'Bridge.lua').as_posix()),
                   '__CHINESE__': fixture.lua_bytes(chinese.encode('gbk')),
                   '__ORIGINAL__': fixture.lua_bytes(original.encode('gbk')),
@@ -1945,6 +2007,13 @@ def main():
         assert main_form.findtext('Name') == 'LB_Allods_ChatBridge'
         child_refs = {item.get('href') for item in main_form.findall('Children/Item')}
         assert 'ReaderPanel.(WidgetPanel).xdb' in child_refs, 'reader backdrop widget is missing'
+        for name, resource in (('BrandGlyph', 'WidgetTextView'), ('BrandSubtitle', 'WidgetTextView'),
+                               ('ActiveViewTab', 'WidgetPanel'), ('ActiveChannelTab', 'WidgetPanel'),
+                               ('ReaderAllChannels', 'WidgetButton')):
+            assert name + '.(' + resource + ').xdb' in child_refs, 'main form lacks new navigation/brand widget: ' + name
+        for index in range(1, 9):
+            name = 'Status' if index == 1 else 'Status' + str(index)
+            assert name + '.(WidgetTextView).xdb' in child_refs, 'main form lacks an independent status line: ' + name
         lines = {'Line' + str(index) for index in range(1, 13)}
         for name in lines:
             line = ET.parse(addon / (name + '.(WidgetTextView).xdb')).getroot()
@@ -1984,18 +2053,26 @@ def main():
             assert int(button.findtext('Priority')) > int(panel.findtext('Priority')), 'background intercepts settings button'
             assert button.find('Header/Prototype') is None, 'external button dependency returned'
             variants = button.findall('Variants/Item')
-            assert len(variants) == 1 + len(build_package.THEMES), 'button is missing seven local theme skins'
+            theme_count = 1 + len(build_package.THEMES)
+            expected_count = theme_count * (2 if name in build_package.FLAT_TABS else 1)
+            assert len(variants) == expected_count, 'button is missing local theme or flat-tab variants: ' + name
             assert button.find('Variants/Item/StateNormal/LayerMain').get('href') == 'SettingsButtonNormal.(WidgetLayerTiledTexture).xdb'
             assert button.find('Variants/Item/StatePushed/LayerMain') is not None
             assert button.find('Variants/Item/LayerHighlight') is not None
-            for theme, variant in zip(build_package.THEMES, variants[1:]):
+            for theme, variant in zip(build_package.THEMES, variants[1:theme_count]):
                 prefix = theme[0] + 'Button'
                 assert variant.find('StateNormal/LayerMain').get('href') == prefix + 'Normal.(WidgetLayerTiledTexture).xdb'
                 assert variant.find('StatePushed/LayerMain').get('href') == prefix + 'Pressed.(WidgetLayerTiledTexture).xdb'
                 assert variant.find('LayerHighlight').get('href') == prefix + 'Highlighted.(WidgetLayerTiledTexture).xdb'
-                assert variant.find('StateNormal/FormatFileRef').get('href') == 'ModernButtonFormat.txt'
-                assert variant.find('StatePushed/FormatFileRef').get('href') == 'ModernButtonFormat.txt'
+                assert variant.find('StateNormal/FormatFileRef').get('href') == theme[0] + 'ButtonFormat.txt'
+                assert variant.find('StatePushed/FormatFileRef').get('href') == theme[0] + 'ButtonFormat.txt'
                 assert variant.findtext('Reaction') == 'button_click'
+            for variant in variants[theme_count:]:
+                assert variant.find('StateNormal/LayerMain') is None and variant.find('StatePushed/LayerMain') is None, 'flat tab retained raised button layers: ' + name
+                assert variant.find('LayerHighlight') is None, 'flat tab retained a rectangular hover layer: ' + name
+                assert variant.find('StateNormal/FormatFileRef').get('href') == 'FlatTabFormat.txt'
+                assert variant.find('StatePushed/FormatFileRef').get('href') == 'FlatTabFormat.txt'
+                assert variant.findtext('Reaction') == 'button_click', 'flat tab lost its click reaction: ' + name
             assert button.findtext('TextTag') == 'button_label'
             assert button.find('Variants/Item/StateNormal/FormatFileRef').get('href') == 'ButtonFormat.txt'
         for path in addon.glob('*.xdb'):
@@ -2005,6 +2082,12 @@ def main():
         assert "shadow='1'" in (addon / 'ButtonFormat.txt').read_text(encoding='utf-16')
         modern_format = (addon / 'ModernButtonFormat.txt').read_text(encoding='utf-16')
         assert "shadow='0'" in modern_format and "color='0xFF172A3A'" in modern_format, 'pastel theme buttons lost their clear dark labels'
+        for theme, *_ in build_package.THEMES:
+            theme_format = (addon / (theme + 'ButtonFormat.txt')).read_text(encoding='utf-16')
+            color = '0xFFEAF3FA' if theme == 'Graphite' else '0xFF172A3A'
+            assert "shadow='0'" in theme_format and "color='" + color + "'" in theme_format, 'theme button caption has insufficient contrast: ' + theme
+        flat_format = (addon / 'FlatTabFormat.txt').read_text(encoding='utf-16')
+        assert "fontsize='15'" in flat_format and "shadow='0'" in flat_format, 'flat navigation lost its readable font'
     print('PASS: framed reader and settings backdrops, seven locally embedded button skins, explicit stacking, generated XDB references and ASCII-only Lua. Lua fixture only; live-game visuals remain to confirm.')
 
 

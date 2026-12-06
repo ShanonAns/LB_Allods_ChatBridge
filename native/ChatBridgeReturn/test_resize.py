@@ -97,13 +97,66 @@ local function within(name,card)
   if not item or not item.visible then return end
   local p,c=item.placement,card or {posX=0,posY=0,sizeX=mainForm.placement.sizeX,sizeY=mainForm.placement.sizeY}
   assert(p.sizeX>0 and p.sizeY>0,name..' has nonpositive size')
-  assert(p.posX>=c.posX-1 and p.posY>=c.posY-1 and p.posX+p.sizeX<=c.posX+c.sizeX+1 and p.posY+p.sizeY<=c.posY+c.sizeY+1,name..' escapes its visible area')
+  assert(p.posX>=c.posX-1 and p.posY>=c.posY-1 and p.posX+p.sizeX<=c.posX+c.sizeX+1 and p.posY+p.sizeY<=c.posY+c.sizeY+1,name..' escapes its visible area: '..p.posX..','..p.posY..' '..p.sizeX..'x'..p.sizeY..' in '..c.posX..','..c.posY..' '..c.sizeX..'x'..c.sizeY)
 end
 local function separate(first,second)
   local a,b=mainForm.children[first],mainForm.children[second]
   if not a.visible or not b.visible then return end
   local p,q=a.placement,b.placement
   assert(p.posX+p.sizeX<=q.posX+1 or q.posX+q.sizeX<=p.posX+1 or p.posY+p.sizeY<=q.posY+1 or q.posY+q.sizeY<=p.posY+1,first..' overlaps '..second)
+end
+local function assertHeaderBounds(context)
+  local w=mainForm.children
+  local visible={}
+  local bottom=0
+  local function textUnits(value)
+    local units,at=0,1
+    while at<=#value do
+      local wide=value:byte(at)>=129 and value:byte(at)<=254 and at<#value
+      units=units+(wide and 1 or 0.7);at=at+(wide and 2 or 1)
+    end
+    return units
+  end
+  for _,entry in ipairs({{'Title',16},{'BrandSubtitle',11},{'BrandGlyph',18}}) do
+    local name,minimum=entry[1],entry[2];local item=w[name]
+    if item.visible then
+      within(name);visible[#visible+1]=name
+      local p=item.placement;local font=tonumber((item.format or ''):match("fontsize='([%d.]+)'"))
+      assert(font and font>=minimum,context..': unreadable header label '..name)
+      assert(p.sizeY>=font,context..': final scale clips header label height: '..name)
+      assert(p.sizeX+1>=textUnits(item.values.value or '')*font,context..': final scale clips header label width: '..name..' '..p.sizeX..' < '..textUnits(item.values.value or '')*font..' in '..mainForm.placement.sizeX..'x'..mainForm.placement.sizeY)
+      bottom=math.max(bottom,p.posY+p.sizeY)
+    end
+  end
+  assert((w.Title.values.value or ''):find('v'..__ADDON_VERSION__,1,true),context..': title lost its version')
+  for _,name in ipairs({'Clear','Compose','Settings','Compact'}) do
+    local item=w[name]
+    if item.visible then
+      within(name);visible[#visible+1]=name
+      local p=item.placement;local font=tonumber((item.textAttributes or {}).fontsize)
+      assert(font and font>=15,context..': unreadable header action '..name)
+      assert(p.sizeX>=24 and p.sizeY>=24 and p.sizeY>=font,context..': final scale shrank header action height: '..name)
+      assert(p.sizeX+1>=textUnits(item.values.button_label or '')*font+8,context..': final scale clips header action caption: '..name)
+      bottom=math.max(bottom,p.posY+p.sizeY)
+    end
+  end
+  for index,name in ipairs(visible) do
+    for previous=1,index-1 do separate(name,visible[previous]) end
+  end
+  for index=1,8 do
+    local name=index==1 and 'Status' or 'Status'..index;local item=w[name]
+    if item.visible then
+      within(name)
+      local p=item.placement;local font=tonumber((item.format or ''):match("fontsize='([%d.]+)'"))
+      assert(font and font>=14 and p.sizeY>=font,context..': status row font is clipped: '..name)
+      assert(p.posY>=bottom,context..': status row overlaps the header or previous row: '..name)
+      bottom=p.posY+p.sizeY
+    end
+  end
+  for _,name in ipairs({'ServiceAlert','ViewAll','ReaderAllChannels','SettingsPanel','WarmSettingsPanel','IceSettingsPanel','ForestSettingsPanel','VioletSettingsPanel','WineSettingsPanel','GraphiteSettingsPanel','ComposePanel','WarmComposePanel','IceComposePanel','ForestComposePanel','VioletComposePanel','WineComposePanel','GraphiteComposePanel','Page'}) do
+    local item=w[name]
+    if item and item.visible then assert(item.placement.posY>=bottom-1,context..': status rows overlap '..name) end
+  end
 end
 local function assertResizeAffordance(available)
   if available==nil then available=dndMode==nil end
@@ -133,7 +186,7 @@ local function assertResizeAffordance(available)
   end
 end
 local function assertReadingBounds()
-  assertResizeAffordance()
+  assertResizeAffordance();assertHeaderBounds('reader')
   local p=mainForm.placement
   for _,name in ipairs({'ReaderPanel','WarmReaderPanel','IceReaderPanel','ForestReaderPanel','VioletReaderPanel','WineReaderPanel','GraphiteReaderPanel'}) do
     local panel=mainForm.children[name]
@@ -141,37 +194,43 @@ local function assertReadingBounds()
     approx(panel.placement.sizeY,p.sizeY,name..' height not synchronized')
   end
   for _,name in ipairs({'ResizeHandle','ResizeGrip','Title','Compose','Clear','Settings','Status','ScrollTop','ScrollBar','Previous','Page','Next','ViewAll','ViewPlayers','ViewSystem','ViewNpc','ViewCombat'}) do within(name) end
-  assert(mainForm.children.Compose.visible and mainForm.children.Settings.visible and not mainForm.children.Clear.visible,'header actions do not match the simplified layout')
-  separate('Compose','Settings');separate('Settings','Compact');separate('DragHandle','Compose')
+  assert(mainForm.children.Compose.visible and mainForm.children.Settings.visible and mainForm.children.Clear.visible,'clear, compose and settings should remain in the header')
+  separate('Clear','Compose');separate('Compose','Settings');separate('Settings','Compact')
+  separate('Title','Clear');separate('DragHandle','Clear');separate('DragHandle','Compose')
   local views={'ViewAll','ViewPlayers','ViewSystem','ViewNpc','ViewCombat'}
   for i,name in ipairs(views) do
     separate(name,'Status');separate(name,'ServiceAlert')
     if i>1 then separate(views[i-1],name) end
     for index=1,12 do separate(name,'Line'..index) end
   end
-  local channels={'ReaderWhisper','ReaderParty','ReaderGuild','ReaderChannels'}
-  local tools={'ReaderUnread','ReaderSearch','ReaderTools'}
+  local tools={'ReaderAllChannels','ReaderParty','ReaderGuild','ReaderWhisper','ReaderSearch','ReaderTools'}
   if mainForm.children.ViewAll.visible then
-    -- Infrequent channel shortcuts live in More rather than consuming an
-    -- always-open row. The common tools sit directly under category tabs.
-    for _,name in ipairs(channels) do assert(not mainForm.children[name].visible,'channel shortcut leaked outside More: '..name) end
+    -- Channel filters remain available beside Search and More. Their real
+    -- readable fonts must fit the row even when the window is narrowed.
+    assert(not mainForm.children.ReaderUnread.visible and not mainForm.children.ReaderChannels.visible,'secondary tools leaked onto the reading surface')
     local category=mainForm.children.ViewAll.placement
     local channelBottom=category.posY+category.sizeY
     local toolY,toolBottom=nil,0
     for index,name in ipairs(tools) do
       local item=mainForm.children[name];local q=item.placement
-      assert(item.visible and q.posY>=channelBottom-1,'resized reader tool overlaps its channel row: '..name);within(name)
+      assert(item.visible and q.posY>=channelBottom-1,'resized reader tool overlaps category tabs: '..name);within(name)
       assert(not toolY or math.abs(q.posY-toolY)<=1,'resized reader tools do not share a row');toolY=q.posY
       if index>1 then local previous=mainForm.children[tools[index-1]].placement;assert(previous.posX+previous.sizeX<=q.posX+1,'resized reader tool order overlaps') end
-      assert(q.sizeX>=24 and q.sizeY>=24 and tonumber(item.textAttributes.fontsize)>=15,'resized reader tool is too small: '..name)
-      for _,channel in ipairs(channels) do separate(name,channel) end
+      local font=item.textAttributes and tonumber(item.textAttributes.fontsize)
+      assert(q.sizeX>=24 and q.sizeY>=24 and font and font>=15,'resized reader tool is too small: '..name)
+      local caption,units,at=item.values.button_label or '',0,1
+      while at<=#caption do
+        local lead=caption:byte(at)
+        if lead>=129 and lead<=254 and at<#caption then units=units+1;at=at+2
+        else units=units+0.5;at=at+1 end
+      end
+      assert(q.sizeX+1>=font*units,'resized channel caption is clipped: '..name)
       for line=1,12 do separate(name,'Line'..line) end
       toolBottom=math.max(toolBottom,q.posY+q.sizeY)
     end
     assert(not mainForm.children.ReaderOpacity.visible,'background setting leaked onto resized reader')
     for line=1,12 do local item=mainForm.children['Line'..line];if item.visible then assert(item.placement.posY>=toolBottom-1,'resized chat starts inside its toolbar') end end
   else
-    for _,name in ipairs(channels) do assert(not mainForm.children[name].visible,'channel shortcut leaked into an overlay: '..name) end
     for _,name in ipairs(tools) do assert(not mainForm.children[name].visible,'reader tool leaked into an overlay: '..name) end
   end
   assert(tonumber((mainForm.children.Title.format or ''):match("fontsize='([%d.]+)'"))>=16,'resized title fell below readable font size')
@@ -510,7 +569,7 @@ end
 -- service explanations get an independent full-width row, never a clipped
 -- side label; wrap without losing a CP936 byte across saved-size reloads.
 local function composerBounds(expected)
-  assertResizeAffordance()
+  assertResizeAffordance();assertHeaderBounds('composer')
   local w=mainForm.children
   local card=w.ComposePanel.placement
   for _,item in ipairs({'ComposeTitle','ComposeInput','ComposeRu','ComposeEn','ComposeTranslate','ComposeCancel','ComposeState','ComposeFooter'}) do within(item,card) end
@@ -674,6 +733,29 @@ for _,viewport in ipairs({{600,320,1},{600,320,2},{480,300,1}}) do
   end
 end
 
+-- Recompute the brand and all header controls after short modal/composer
+-- fitting chooses a second scale. These cases previously cropped the title
+-- below its minimum 16px font, despite the body and buttons fitting the card.
+for _,viewport in ipairs({{420,240},{480,240},{600,300},{1920,240}}) do
+  for _,realScale in ipairs({1,2}) do
+    fresh(viewport[1],viewport[2],realScale)
+    saved.windowWidth=420;saved.windowHeight=viewport[2]
+    CBReturnData.rows={{id='header-card',channel=CHAT_TYPE_PARTY,who='416C696365',orig='68656C6C6F',zh='68656C6C6F',kind='player'}}
+    reload();assertHeaderBounds('short initial header')
+    for _,name in ipairs({'ReaderTools','ReaderSearch','ReaderRow1'}) do
+      click(name);assertOnscreen('short '..name);assertHeaderBounds('short '..name)
+      assert(mainForm.children.ReaderClose.visible,'short card lost its close action: '..name)
+      for _,control in ipairs({'ReaderTitle','ReaderHint','ReaderInput','ReaderApply','ReaderClose','ReaderCopyOriginal','ReaderCopyTranslation','ReaderCopyBoth','ReaderCopyName','ReaderPeer','ReaderFriend','ReaderIgnore','ReaderInvite','ReaderChannels','ReaderLock','ReaderSession'}) do
+        within(control)
+      end
+      click('ReaderClose');assertHeaderBounds('short card close')
+    end
+    click('Compose');assertOnscreen('short composer');composerBounds();assertHeaderBounds('short composer header')
+    click('Compose');assertHeaderBounds('short composer close')
+  end
+end
+print('PASS: final-scale short-card header/title/version/brand/status bounds, readable fonts and action caption fit in 420x240/480x240/600x300/1920x240 dialog and composer views at 1x/2x')
+
 -- Every palette retains the same corner geometry even on small screens while
 -- settings/composer cards temporarily change the frame's physical scale.
 for _,viewport in ipairs({{600,320,1},{480,300,2}}) do
@@ -760,6 +842,160 @@ for _,realScale in ipairs({1,2}) do
   end
 end
 
+
+-- The reported guild advert showed its first row and final two characters,
+-- with the middle row absent in a narrow window. String concatenation alone
+-- cannot catch that: each displayed TextView must own exactly one physical
+-- line, and every CP936 byte must remain reachable through pagination.
+do
+  local screenshot=__SCREENSHOT_TEXT__
+  local prefix=__SCREENSHOT_PREFIX__
+  local function hex(value)
+    return (value:gsub('.',function(character) return string.format('%02X',character:byte()) end))
+  end
+  local function physicalLine(line,context)
+    assert(line.resourceType=='WidgetTextView',context..': body is not a native TextView')
+    local rendered={}
+    for key in (line.format or ''):gmatch("<r name='([^']+)' parsing='no'/>") do
+      local value=line.values[key] or ''
+      assert(type(value)=='string',context..': unexpected nonliteral body value')
+      assert(not value:find('[\r\n]'),context..': a body TextView still depends on an internal replacement newline')
+      local at=1
+      while at<=#value do
+        local lead=value:byte(at)
+        if lead>=129 and lead<=254 then
+          local trail=value:byte(at+1)
+          assert(trail and trail>=64 and trail<=254 and trail~=127,context..': a row splits a CP936 character')
+          at=at+2
+        else
+          assert(lead<128,context..': invalid CP936 body byte');at=at+1
+        end
+      end
+      rendered[#rendered+1]=value
+    end
+    local style=line:GetTextStyle()
+    assert(style.wrapText==false and style.ellipsis==false,context..': native wrapping or ellipsis can hide manual lines')
+    local font=tonumber((line.format or ''):match("fontsize='([%d.]+)'"))
+    local lineStep=font*converter.fullVirtualSizeY/converter.realSizeY
+    assert(line.placement.sizeY+1>=lineStep,context..': body height clips the visible physical line')
+    return table.concat(rendered)
+  end
+  local function collectScreenshot(context)
+    local reachedTop=false
+    for iteration=1,1000 do
+      local before=mainForm.children.Page.values.value;click('Previous')
+      if before==mainForm.children.Page.values.value then reachedTop=true;break end
+    end
+    assert(reachedTop,context..': pagination never reached the first row')
+    local pieces,total,pages,sawRule={},nil,0,false
+    for iteration=1,1000 do
+      assertReadingBounds();assertOnscreen(context)
+      local w=mainForm.children
+      local start,reportedTotal=(w.Page.values.value or ''):match('(%d+)%s*/%s*(%d+)')
+      start,reportedTotal=tonumber(start) or 1,tonumber(reportedTotal)
+      if total then assert(reportedTotal==total,context..': piece count changed while paging') end
+      total=reportedTotal or total
+      local count,previous=0,nil
+      for index=1,12 do
+        local line=w['Line'..index]
+        if line.visible then
+          local value=physicalLine(line,context..' row '..index)
+          assert(value~='',context..': pagination contains a blank body row')
+          local position=start+count
+          if pieces[position] then assert(pieces[position]==value,context..': overlapping pages changed body text')
+          else pieces[position]=value end
+          if previous then
+            assert(line.placement.posY>=previous.posY+previous.sizeY-1,context..': sibling body rows overlap')
+          end
+          previous=line.placement;count=count+1
+          if w['MessageRule'..index] and w['MessageRule'..index].visible then sawRule=true end
+        end
+      end
+      assert(count>0,context..': screenshot fixture has no visible body')
+      total=total or count
+      assert(start>=1 and start+count-1<=total,context..': visible rows leave the page range')
+      pages=pages+1
+      click('Next')
+      local nextStart=tonumber((w.Page.values.value or ''):match('(%d+)%s*/%s*%d+')) or 1
+      if nextStart==start then
+        assert(start+count-1==total,context..': pagination stopped before the final body row')
+        local restored={}
+        for position=1,total do
+          assert(pieces[position],context..': middle body row is unreachable: '..position)
+          restored[#restored+1]=pieces[position]
+        end
+        return table.concat(restored),total,pages,sawRule
+      end
+      assert(nextStart>start,context..': newer navigation moved backwards')
+    end
+    error(context..': screenshot pagination did not terminate')
+  end
+  local function assertCollapsed(context)
+    local w=mainForm.children
+    for index=1,12 do
+      for _,prefix in ipairs({'Line','ReaderRow','MessageRule'}) do
+        local item=w[prefix..index]
+        assert(item and not item:IsVisibleEx(),context..': collapsed strip retained '..prefix..index)
+      end
+    end
+    for _,name in ipairs({'BrandGlyph','BrandSubtitle','ActiveViewTab','ActiveChannelTab',
+      'ViewAll','ViewPlayers','ViewSystem','ViewNpc','ViewCombat',
+      'ReaderAllChannels','ReaderParty','ReaderGuild','ReaderWhisper','ReaderSearch','ReaderTools',
+      'Status','Status2','Status3','Status4','Status5','Status6','Status7','Status8',
+      'Compose','Clear','Settings','ServiceAlert','Page','ScrollTop','ScrollBar','ResizeHandle','ResizeGrip'}) do
+      assert(w[name] and not w[name]:IsVisibleEx(),context..': collapsed strip retained '..name)
+    end
+    for _,theme in ipairs(resizeThemes) do
+      for _,suffix in ipairs({'BrandPanel','FilterPanel','SettingsPanel','ComposePanel','ResizePanel'}) do
+        local item=w[theme[2]..suffix]
+        assert(item and not item:IsVisibleEx(),context..': collapsed strip retained '..theme[2]..suffix)
+      end
+    end
+    assert(w.Title:IsVisibleEx() and w.Compact:IsVisibleEx(),context..': collapse hid its restore control')
+  end
+  local sawWidthReflow=false
+  for _,realScale in ipairs({0.75,1,2}) do
+    for _,baseFont in ipairs({14,22,30}) do
+      local counts={}
+      for _,width in ipairs({420,700,1100}) do
+        local context='screenshot width='..width..' font='..baseFont..' pixel/virtual='..realScale
+        fresh(1920,1080,realScale)
+        saved.fontSize=baseFont;saved.theme='graphite';saved.showOriginal=false
+        saved.showNickname=true;saved.showChannel=true;saved.showTimestamp=false
+        saved.windowWidth=width;saved.windowHeight=360
+        local expected={};CBReturnData.rows={}
+        for index=1,16 do
+          local message=screenshot..(index==1 and '' or (' #'..index))
+          CBReturnData.rows[index]={id='screenshot-'..index,channel=CHAT_TYPE_WORLD,nativeStyle='players_world',
+            who=__SCREENSHOT_NICK_HEX__,orig='',zh=hex(message)}
+          expected[#expected+1]=prefix..message
+        end
+        reload()
+        assert(fontSize('Line1')==expectedFont(baseFont,width),context..': wrong chat font')
+        assert(mainForm.children.Clear.visible,context..': clear action is missing from the header')
+        assert(mainForm.children.Title.values.value:find('v'..__ADDON_VERSION__,1,true),context..': title lost its version')
+        local restored,total,pages,sawRule=collectScreenshot(context)
+        assert(restored==table.concat(expected),context..': screenshot text or Russian nickname lost, duplicated or reordered')
+        assert(pages>1 and sawRule,context..': fixture did not exercise multiple pages and message decorations')
+        counts[width]=total
+        click('Compact');assertCollapsed(context)
+        ticks(3);assertCollapsed(context..' after timer')
+        reload();assertCollapsed(context..' after reload')
+        click('Compact')
+        local after=collectScreenshot(context..' after restore')
+        assert(after==table.concat(expected),context..': restoring the reader changed screenshot text')
+      end
+      -- Reading fonts scale with the frame, so discrete line counts can
+      -- legitimately match. The matrix must still exercise an actual reflow.
+      assert(counts[420]>=counts[700] and counts[700]>=counts[1100],
+        'widening the reader added physical lines to the screenshot message')
+      sawWidthReflow=sawWidthReflow or counts[420]>counts[1100]
+    end
+  end
+  assert(sawWidthReflow,'screenshot matrix never exercised a width-dependent line break')
+end
+print('PASS: screenshot guild advert and Russian nickname at font14/22/30, width420/700/1100 and pixel/virtual0.75/1/2; one physical line per native TextView, exact CP936 pagination, row heights/nonoverlap, top clear/version and compact decoration cleanup across timer/reload/restore')
+
 print('PASS: free corner resize, independent DND IDs, 1x/2x coordinates, live scaled fonts/frame, drop persistence/fresh VM, largest-font narrow/normal navigation and page bounds with a clear corner gap, cancel rollback, min/max and small-screen bounds, lossless CP936 pagination, stable custom height, scaled font presets and composer, seven synchronized theme backdrops/corner targets, theme switches during drag and small-screen cards, unsupported/colliding DND hiding, persistent bottom compose errors, safe service banners in all modes, temporary cards with horizontal/vertical reading-height preservation, safe reload suspension, converter cancellation, removed width shortcut/default recovery and UI-only saved fields')
 '''
 
@@ -767,6 +1003,8 @@ print('PASS: free corner resize, independent DND IDs, 1x/2x coordinates, live sc
 def main():
     chinese = '中文俄语测试' * 40 + 'TRANSLATION_TAIL'
     original = 'Исходное сообщение ' * 12 + 'ORIGINAL_TAIL'
+    screenshot = '阿诺尔隆多公会正在招募任何级别的活跃玩家。有些里程碑可以获得的经验增加+20%。 我们需要黑海人员。'
+    screenshot_nickname = 'Катастрофа'
     with tempfile.TemporaryDirectory(prefix='cb-resize-') as temporary:
         directory = Path(temporary)
         addon = build_package.generate_addon(directory / 'Addon')
@@ -806,6 +1044,10 @@ def main():
             '__ORIGINAL__': fixture.lua_bytes(original.encode('gbk')),
             '__CHINESE_HEX__': fixture.literal(chinese.encode('gbk').hex().upper()),
             '__ORIGINAL_HEX__': fixture.literal(original.encode('gbk').hex().upper()),
+            '__SCREENSHOT_TEXT__': fixture.lua_bytes(screenshot.encode('gbk')),
+            '__SCREENSHOT_PREFIX__': fixture.lua_bytes(('[世界] ' + screenshot_nickname + ': ').encode('gbk')),
+            '__SCREENSHOT_NICK_HEX__': fixture.literal(screenshot_nickname.encode('gbk').hex().upper()),
+            '__ADDON_VERSION__': fixture.literal(build_package.VERSION),
             '__SERVICE_ERROR__': fixture.lua_bytes('API Key 无效，请在助手中检查并更新 Key 后重试。'.encode('gbk')),
             '__SERVICE_ERROR_HEX__': fixture.literal('API Key 无效，请在助手中检查并更新 Key 后重试。'.encode('gbk').hex().upper()),
             '__COMPOSE_ERROR__': fixture.lua_bytes(('免费额度受限，请等待服务额度恢复后重试，或在助手中切换其他翻译服务。' * 5).encode('gbk')),

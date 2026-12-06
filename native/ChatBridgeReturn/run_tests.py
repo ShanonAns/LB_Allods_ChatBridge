@@ -23,6 +23,7 @@ import build_package
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 SUITES = {
+    'lua51': 'test_lua51_preflight.py',
     'runner': 'test_runner.py',
     'cache': 'test_cache.py',
     'diagnostics': 'test_diagnostics.py',

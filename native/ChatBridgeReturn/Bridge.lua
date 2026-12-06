@@ -571,9 +571,9 @@ local function uiTextSize(size,minimum) return uiFont(size,minimum)/layoutScale 
 local function label(name,text,size,color)
   local w=child(name)
   if not w then return false end
-  local minimum=(name=="ReaderTitle" or name=="SettingsTitle" or name=="ComposeTitle") and 18 or name=="Title" and 16 or 14
+  local minimum=(name=="ReaderTitle" or name=="SettingsTitle" or name=="ComposeTitle") and 18 or name=="Title" and 16 or name=="BrandGlyph" and 18 or name=="BrandSubtitle" and 11 or 14
   local font=name:match("^Line%d+$") and scaledFont(size or 14) or uiFont(size or 14,minimum)
-  pcall(function() w:SetTextStyle{multiline=true,wrapText=true,ellipsis=false} end)
+  pcall(function() w:SetTextStyle{multiline=true,wrapText=not (name:match("^Line%d+$") or name:match("^Status%d*$")),ellipsis=false} end)
   w:SetFormat(ws("<header color='"..(color or "0xFFE9E3D5").."' alignx='left' fontsize='"..font.."' shadow='1'><r name='value' parsing='no'/></header>"))
   w:SetVal("value",ws(text));w:Show(true)
   return true
@@ -581,12 +581,25 @@ end
 local function button(name,text,visible)
   local w=child(name)
   if not w then return end
+  local flatTabs={ViewAll=true,ViewPlayers=true,ViewSystem=true,ViewNpc=true,ViewCombat=true,
+    ReaderAllChannels=true,ReaderParty=true,ReaderGuild=true,ReaderWhisper=true,ReaderSearch=true,ReaderTools=true}
+  local flat=flatTabs[name]==true
+  local selected=flat and (readingButtons[name] and settings.view==readingButtons[name]
+    or name=="ReaderAllChannels" and reader.filter=="all"
+    or name=="ReaderParty" and reader.filter=="party"
+    or name=="ReaderGuild" and reader.filter=="guild"
+    or name=="ReaderWhisper" and reader.filter=="whisper"
+    or name=="ReaderSearch" and reader.query~="")
   -- Button:SetVariant is the documented zero-based API. Each palette has
   -- real local normal/hover/pressed layers instead of a text-only tint.
   local variant=0
   for _,theme in ipairs(themeOrder) do if theme.key==settings.theme then variant=theme.variant end end
+  if flat then variant=7+variant end
   pcall(function() w:SetVariant(variant) end)
-  pcall(function() w:SetTextAttributes(false,ws(""),{[ws("fontsize")]=tostring(math.max(15,scaledFont(17))),[ws("color")]=uiColors().buttonText or "0xFFF4E8D9"}) end)
+  local colors=uiColors()
+  local textColor=flat and (selected and colors.accent or colors.muted) or colors.buttonText or "0xFFF4E8D9"
+  local fontSize=flat and math.max(15,scaledFont(15)) or math.max(15,scaledFont(17))
+  pcall(function() w:SetTextAttributes(false,ws(""),{[ws("fontsize")]=tostring(fontSize),[ws("color")]=textColor}) end)
   if text then
     -- SetVariant loads its TextFileRef into button_label. Apply dynamic text
     -- last, so the engine cannot replace selection marks or pending states.
@@ -1425,17 +1438,13 @@ local function highlightSpans(span)
 end
 local function entryPieces(translation,original,columns,color,style,prefix,translationObjects,originalObjects)
   local result,current,used,line={}, {text="",originalText="",runs={},originalRuns={},color=color,style=style},0,1
-  local singleLine=false
+  -- Each physical row owns a TextView. Newlines inside replacement values
+  -- are not reliable native row anchors, even for uncolored plain messages.
+  -- Share the same one-row layout for text and item links so row height,
+  -- pagination and icon positions always describe what the game draws.
   local function newline(original)
-    local field=original and "originalText" or "text"
-    if line==2 or singleLine then
-      current.lines=line;result[#result+1]=current
-      current={text="",originalText="",runs={},originalRuns={},color=color,style=style};line=1
-    else
-      current[field]=current[field].."\n"
-      appendRun(current,"\n",nil,original)
-      line=2
-    end
+    current.lines=1;result[#result+1]=current
+    current={text="",originalText="",runs={},originalRuns={},color=color,style=style};line=1
     used=0
   end
   local sourceSpans={}
@@ -1449,15 +1458,6 @@ local function entryPieces(translation,original,columns,color,style,prefix,trans
   local spans={}
   for _,span in ipairs(sourceSpans) do
     for _,part in ipairs(highlightSpans(span)) do spans[#spans+1]=part end
-  end
-  -- Rich replacement runs and their floating textures must use the SAME
-  -- native row anchor. A newline in a separate replacement value is not a
-  -- glyph-position API: counting it for icon Y can disagree with the text
-  -- renderer once several colored item runs wrap. Put each physical line of
-  -- an icon-bearing entry in its own TextView instead. Ordinary text keeps
-  -- its existing two-line pieces, and both sides retain their item bindings.
-  for _,span in ipairs(spans) do
-    if itemIcons.candidate(span.link) then singleLine=true;break end
   end
   local function separateObjects(span)
     local field=span.original and "originalText" or "text"
@@ -1668,6 +1668,8 @@ local function chatLine(name,piece,size)
     end
     return "<header color='"..piece.color.."' alignx='left' fontsize='"..size.."' shadow='1'>"..translated..original.."</header>"
   end
+  -- Only entryPieces may wrap the message; a second native wrap pass would
+  -- create a row that the reader height and item anchors cannot account for.
   local fixedLines=pcall(itemIcons.setTextStyle,w,true,size)
   w:SetFormat(ws(format(appliedStyle)))
   if appliedStyle and not pcall(function() w:SetClassVal("channel_style",appliedStyle) end) then
@@ -1879,18 +1881,36 @@ local function statusParts()
   local hint=bytes(dragAvailable and "416C74CDCFB6AFB1EACCE2" or "B1EACCE2CDCFB6AFD4DDB2BBBFC9D3C3")
   if resizeAvailable then hint=hint.." | "..bytes("D3D2CFC2BDC7C0ADC9EC") end
   local first,firstRows=composeTextLines(mode.." | "..queueText.." | "..providerLabel,statusWidth,uiTextSize(12))
-  local second=composeTextLines(hint,statusWidth,uiTextSize(12))
-  return compactStatus and firstRows>1 and first or first.."\n"..second,color
+  local second,secondRows=composeTextLines(hint,statusWidth,uiTextSize(12))
+  local showHint=not compactStatus or firstRows<=1
+  return first,firstRows,showHint and second or "",showHint and secondRows or 0,color
 end
 local lastStatusText,lastStatusColor,lastStatusFont=nil,nil,nil
 local function updateStatus()
-  local text,color=statusParts()
-  local font=uiFont(12)
-  if text~=lastStatusText or color~=lastStatusColor or font~=lastStatusFont then
-    label("Status",text,12,color)
-    lastStatusText,lastStatusColor,lastStatusFont=text,color,font
+  local function splitTextLines(value)
+    local lines={}
+    for line in (value.."\n"):gmatch("(.-)\n") do lines[#lines+1]=line end
+    return lines
   end
-  local status=child("Status");if status then status:Show(not settings.compact) end
+  local first,firstRows,hint,hintRows,color=statusParts()
+  local firstLines=splitTextLines(first)
+  local hintLines=hint~="" and splitTextLines(hint) or {}
+  local lines={}
+  for _,line in ipairs(firstLines) do lines[#lines+1]=line end
+  for _,line in ipairs(hintLines) do lines[#lines+1]=line end
+  local text=table.concat(lines,"\n")
+  local font=uiFont(12)
+  local changed=text~=lastStatusText or color~=lastStatusColor or font~=lastStatusFont
+  local names={"Status","Status2","Status3","Status4","Status5","Status6","Status7","Status8"}
+  for index,name in ipairs(names) do
+    local widget=child(name)
+    local value=lines[index]
+    if value and value~="" then
+      if changed then label(name,value,12,color) end
+      if widget then widget:Show(not settings.compact) end
+    elseif widget then widget:Show(false) end
+  end
+  if changed then lastStatusText,lastStatusColor,lastStatusFont=text,color,font end
 end
 -- IDs-only state survives managed reloads without persisting private message text.
 reader={section="LB_Allods_ChatBridgeReader",seen={},seenOrder={},unread={},anchors={},filter="all",channelSet={},dialog=nil,selected=nil,query="",peer=nil,slots={},opacity=1,locked=false,restore=true,inputReady=false,notice="",currentOnly=false,currentSession=""}
@@ -2158,6 +2178,7 @@ function reader.handle(name)
     reader.save();saveSettings();render();return true
   end
   if name=="ReaderWhisper" then reader.reset(reader.filter=="whisper" and "all" or "whisper");return true end
+  if name=="ReaderAllChannels" then reader.reset("all");return true end
   if name=="ReaderChannels" then reader.open("channels");return true end
   if name=="ReaderSearch" then reader.open("search");return true end
   if name=="ReaderTools" then reader.open("tools");return true end
@@ -2198,22 +2219,37 @@ function reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
   local visible=not settingsOpen and not reader.dialog and not settings.compact
   local gap=(compactStatus and 4 or 6)/layoutScale;local rowHeight=math.max(30,30/layoutScale)
   local toolY=58+serviceReserve+rowHeight+gap
-  -- Keep frequent player-channel filters beside Search and More. Clearing stays
-  -- inside More so the main header has less visual weight.
+  -- Keep lightweight channel tabs at the left, with search and More at the right.
   button("ReaderUnread",nil,false)
   button("ReaderChannels",nil,false)
-  button("Clear",nil,false)
-  local tools={"ReaderParty","ReaderGuild","ReaderWhisper","ReaderSearch","ReaderTools"}
-  local unit=(width-24-4*gap)/5;local x=12
-  for _,name in ipairs(tools) do place(child(name),x,toolY,unit,rowHeight);button(name,nil,visible);x=x+unit+gap end
+  local shortcuts={"ReaderAllChannels","ReaderParty","ReaderGuild","ReaderWhisper"}
+  local font=math.max(15,scaledFont(15))/layoutScale
+  local shortcutX,shortcutWidths={},{}
+  local x=12
+  for index,name in ipairs(shortcuts) do
+    local cell=math.max(index==1 and 74 or 58,(font*(index==1 and 4 or 2)+12/layoutScale))
+    shortcutX[index]=x;shortcutWidths[index]=cell
+    place(child(name),x,toolY,cell,rowHeight)
+    button(name,nil,visible);x=x+cell+gap
+  end
+  local utilityWidth=math.max(70,font*2+12/layoutScale)
+  local moreX=width-12-utilityWidth
+  local searchX=moreX-gap-utilityWidth
+  place(child("ReaderSearch"),searchX,toolY,utilityWidth,rowHeight);button("ReaderSearch",nil,visible)
+  place(child("ReaderTools"),moreX,toolY,utilityWidth,rowHeight);button("ReaderTools",nil,visible)
   if visible then
     reader.badge()
-    button("ReaderParty",bytes("B6D3CEE9")..(reader.filter=="party" and " +" or ""),true)
-    button("ReaderGuild",bytes("B9ABBBE1")..(reader.filter=="guild" and " +" or ""),true)
-    button("ReaderWhisper",bytes("CBBDC1C4")..(reader.filter=="whisper" and " +" or ""),true)
-    button("ReaderSearch",reader.query~="" and bytes("5B785D20CBD1CBF7") or bytes("CBD1CBF7"),true)
+    button("ReaderAllChannels",bytes("C8ABB2BFC6B5B5C0"),true)
+    button("ReaderParty",bytes("B6D3CEE9"),true)
+    button("ReaderGuild",bytes("B9ABBBE1"),true)
+    button("ReaderWhisper",bytes("CBBDC1C4"),true)
+    button("ReaderSearch",bytes("CBD1CBF7"),true)
     button("ReaderTools",reader.storageOk==false and bytes("CEB4B1A3B4E6") or bytes("B8FCB6E0"),true)
   end
+  local selectedChannel=reader.filter=="whisper" and 4 or reader.filter=="guild" and 3 or reader.filter=="party" and 2 or 1
+  local activeChannel=child("ActiveChannelTab")
+  place(activeChannel,shortcutX[selectedChannel]+8,toolY+rowHeight-2,shortcutWidths[selectedChannel]-16,2)
+  if activeChannel then activeChannel:Show(visible) end
   for _,theme in ipairs(themeOrder) do local w=child(theme.prefix.."ReaderPanel");if w then pcall(function() w:SetFade(reader.opacity) end) end end
   for _,name in ipairs({"DragHandle","ResizeHandle"}) do local w=child(name);if w then pcall(function() w:SetTransparentInput(reader.locked) end) end end
   local modalNames={"ReaderTitle","ReaderHint","ReaderInput","ReaderApply","ReaderClose","ReaderCopyOriginal","ReaderCopyTranslation","ReaderCopyBoth","ReaderCopyName","ReaderPeer","ReaderFriend","ReaderIgnore","ReaderInvite","ReaderLock","ReaderSession"}
@@ -2250,7 +2286,6 @@ function reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
     action("ReaderChannels",(reader.filter=="custom" and "[+] " or "")..bytes("D7D4B6A8D2E5"))
     action("ReaderLock",reader.locked and bytes("BDE2CBF8B4B0BFDA") or bytes("CBF8B6A8B4B0BFDA"))
     action("ReaderSession",reader.currentOnly and bytes("BDF6B1BEB4CEBBE1BBB0") or bytes("C8ABB2BFBBE1BBB0"))
-    action("Clear",bytes("C7E5C6C1"))
   end
   local shortViewport=height*scale<280
   local gap=(shortViewport and 4 or 8)/scale
@@ -2345,7 +2380,7 @@ local function settingsGeometry(width,reserve,availableHeight,menuVisible)
     g.footerH=(uiFont(11)+3)*px;g.footerY=g.bottomY+g.stride+3*px
     g.bottom=g.footerY+g.footerH+5*px
   end
-  g.menuCols=g.compact and 2 or 1
+  g.menuCols=g.compact and (availableHeight*layoutScale<=280 and 3 or 2) or 1
   g.menuX=g.compact and g.left-4*px or g.controlsX-4
   g.menuY=g.compact and g.rowY-2*px or g.themeY+g.rowH+4*px
   g.menuW=g.compact and width-56+8*px or g.selectWidth+8
@@ -2370,7 +2405,7 @@ render=function()
     or math.min(700,availableWidth)
   -- Work in design units, then scale placement and integer fonts together.
   -- Legacy presets remain unchanged until the player first resizes the frame.
-  layoutScale=customSize and number(actualWidth/700,1,0.65,1.25) or 1
+  layoutScale=(customSize or actualWidth<700) and number(actualWidth/700,1,0.65,1.25) or 1
   local width=actualWidth/layoutScale
   local availableHeight=space.fullVirtualSizeY/layoutScale
   -- One comfortable spacing, independent of preferences saved by older builds.
@@ -2398,11 +2433,41 @@ render=function()
   local statusCapacity=bytes("B5C8B4FDD6FACAD6C1ACBDD3207C20B6D3C1D03AB4A6C0EDD6D020D2D1D3C3333539393939C3EB202F20B4FD35303030CCF520D7EEBEC3333539393939C3EB").." | "..bytes("B5B1C7B0B7ADD2EBA3BA").."Pollinations AI"
   local _,statusRows=composeTextLines(statusCapacity,statusWidth,uiTextSize(12))
   local _,hintRows=composeTextLines(bytes("B1EACCE2CDCFB6AFD4DDB2BBBFC9D3C3207C20D3D2CFC2BDC7C0ADC9EC"),statusWidth,uiTextSize(12))
-  local statusHeight=(compactStatus and math.max(2,statusRows) or statusRows+hintRows)*(uiTextSize(12)+4)+2
   local footerReserve=compactStatus and 34 or 46
-  local statusExtra=math.max(0,statusHeight-22)
-  local headerExtra=math.max(0,5+(uiFont(16,16)+6)/layoutScale-34)
-  local serviceReserve=headerExtra+statusExtra+(serviceText and serviceHeight+10 or 0)
+  -- This geometry is reused after short cards choose their final scale. Fonts
+  -- have physical minimum sizes, so scaling previously calculated boxes again
+  -- would crop the brand and shrink the action targets below those minima.
+  local header={}
+  function header.reflow()
+    local scale=layoutScale
+    local actionFont=math.max(15,scaledFont(17))
+    header.gap=6/scale;header.height=math.max(30,30/scale)
+    header.shortCaption=actualWidth<560
+    header.compactWidth=math.max(76,(2*actionFont+12)/scale)
+    header.settingsWidth=math.max(82,((settingsOpen and not header.shortCaption and 4.8 or 2)*actionFont+12)/scale)
+    header.composeWidth=math.max(header.shortCaption and 80 or 100,((header.shortCaption and 2 or 4)*actionFont+12)/scale)
+    header.clearWidth=math.max(64,(2*actionFont+12)/scale)
+    header.actionsWidth=header.compactWidth+header.settingsWidth+header.composeWidth+header.clearWidth+3*header.gap
+    header.glyphSize=math.max(30,(uiFont(17,18)+4)/scale)
+    header.titleX=math.max(52,12+header.glyphSize+8/scale)
+    header.narrow=width-header.titleX-24-header.actionsWidth<((4+0.7*(#ADDON_VERSION+2))*uiFont(16,16)+2)/scale
+    header.titleHeight=math.max(20,(uiFont(16,16)+4)/scale)
+    header.subtitleY=4+header.titleHeight+2/scale
+    header.subtitleHeight=math.max(14,(uiFont(10,11)+3)/scale)
+    header.subtitleWidth=math.max(132,(8*uiFont(10,11)+6)/scale)
+    header.actionY=header.narrow and header.subtitleY+header.subtitleHeight+4/scale or 4
+    header.statusY=header.narrow and header.actionY+header.height+6/scale or header.subtitleY+header.subtitleHeight+4/scale
+    -- Integer pixel advances prevent separately rounded sibling rows from
+    -- overlapping by one pixel at fractional window scales.
+    header.statusLineHeight=math.ceil(uiFont(12)+4*scale)/scale
+    header.statusHeight=(compactStatus and math.max(2,statusRows) or statusRows+hintRows)*header.statusLineHeight+2
+    header.statusExtra=math.max(0,header.statusHeight-22)
+    header.brandReserve=math.max(0,header.statusY-34)
+    header.extra=math.max(0,5+(uiFont(16,16)+6)/scale-header.statusY)
+    header.reserve=header.brandReserve+header.extra+header.statusExtra+(serviceText and serviceHeight+10 or 0)
+  end
+  header.reflow()
+  local serviceReserve=header.reserve
   local menuVisible=settingsOpen and themeMenuOpen
   local settingsLayout=settingsGeometry(width,serviceReserve,availableHeight,menuVisible)
   local menuBottom=settingsLayout.menuBottom
@@ -2421,7 +2486,9 @@ render=function()
   -- Horizontal glyph advances use the rendered font in virtual design units.
   -- Pixel lineSpacing converts on Y only; using that taller step for X wasted
   -- another fraction of each row on lower device/interface scale ratios.
-  local columns=itemIcons.textColumns(width-54-actionWidth,scaledFont(settings.fontSize)/layoutScale)
+  -- Keep a small pixel margin at the right edge. All widths use the same
+  -- font/coordinate conversion at every size; there is no narrow-only cutoff.
+  local columns=itemIcons.textColumns(width-54-actionWidth-6/layoutScale,scaledFont(settings.fontSize)/layoutScale)
   local rows=data.rows or {}
   local first,last,step=1,#rows,1
   local previousSession,sessionNumber=nil,0
@@ -2533,6 +2600,8 @@ render=function()
     local fit=height/cardMinimumHeight
     layoutScale=layoutScale*fit;width=actualWidth/layoutScale
     height=height/fit
+    header.reflow();serviceReserve=header.reserve
+    contentY=60+serviceReserve+filterReserve
   end
   if settings.compact then
     -- The collapsed strip has its own readable, content-sized geometry.
@@ -2565,40 +2634,57 @@ render=function()
     end
   end
   themedPanels("ReaderPanel",0,0,width,height,true)
-  themedPanels("HeaderPanel",8,2,width-16,settings.compact and 36 or 50+headerExtra,true)
+  themedPanels("HeaderPanel",8,2,width-16,settings.compact and 36 or 56+header.brandReserve+header.extra+header.statusExtra,true)
+  themedPanels("BrandPanel",8,4,header.glyphSize+8,header.glyphSize+2,not settings.compact)
   themedPanels("FilterPanel",8,56+serviceReserve-3,width-16,filterReserve+6,not settings.compact)
-  local compactX=width-84
-  local settingsX=compactX-102
-  local composeX=settingsX-116
-  place(child("DragHandle"),8,4,math.max(1,composeX-14),32)
-  place(child("Compact"),compactX,4,72,30);button("Compact",settings.compact and bytes("D5B9BFAA") or bytes("CAD5C6F0"),true)
+  local headerGap=header.gap
+  local compactWidth,settingsWidth,composeWidth,clearWidth=header.compactWidth,header.settingsWidth,header.composeWidth,header.clearWidth
+  local compactX=width-12-compactWidth
+  local settingsX=compactX-headerGap-settingsWidth
+  local composeX=settingsX-headerGap-composeWidth
+  local clearX=composeX-headerGap-clearWidth
+  place(child("DragHandle"),8,4,math.max(1,(header.narrow and width-20 or clearX-20)),header.titleHeight+header.subtitleHeight+2/layoutScale)
+  place(child("Compact"),compactX,header.actionY,compactWidth,header.height);button("Compact",settings.compact and bytes("D5B9BFAA") or bytes("CAD5C6F0"),true)
   local colors=uiColors()
-  local titleText=bytes("C1C4CCECB7ADD2EB");local titleColor=colors.accent
+  local titleText=bytes("C1C4CCECB7ADD2EB").." v"..ADDON_VERSION;local titleColor=colors.accent
   if settings.compact then titleText,titleColor=reader.compactTitle(#reader.availableUnread()) end
   label("Title",titleText,16,titleColor)
-  place(child("Title"),12,5,math.max(1,composeX-20),math.max(28,22/layoutScale))
+  place(child("Title"),header.titleX,4,math.max(1,(header.narrow and width-12 or clearX-12)-header.titleX),header.titleHeight)
+  label("BrandGlyph",bytes("D2EB"),17,colors.accent)
+  place(child("BrandGlyph"),12,5,header.glyphSize,header.glyphSize)
+  label("BrandSubtitle",bytes("4C4220A1A420414C4C4F4453"),10,colors.muted)
+  place(child("BrandSubtitle"),header.titleX,header.subtitleY,header.subtitleWidth,header.subtitleHeight)
   if settings.compact then
     place(child("DragHandle"),8,4,width-88,32)
     place(child("Title"),12,5,width-100,28)
     place(child("Compact"),width-80,4,72,30)
   end
-  place(child("Compose"),composeX,4,110,30)
-  button("Compose",bytes(compose.open and "CAD5C6F0B7A2D1D4" or "D6D0CEC4B7A2D1D4"),true)
-  place(child("Clear"),width-96,4,84,30)
-  button("Clear",bytes("C7E5C6C1"),false)
-  place(child("Settings"),settingsX,4,96,30)
-  button("Settings",(settingsOpen and "[-] " or "")..bytes("C9E8D6C3"),true)
+  place(child("Compose"),composeX,header.actionY,composeWidth,header.height)
+  button("Compose",bytes(header.shortCaption and (compose.open and "B9D8B1D5" or "B7A2D1D4") or (compose.open and "CAD5C6F0B7A2D1D4" or "D6D0CEC4B7A2D1D4")),true)
+  place(child("Clear"),clearX,header.actionY,clearWidth,header.height)
+  button("Clear",bytes("C7E5C6C1"),not settings.compact and not reader.dialog)
+  place(child("Settings"),settingsX,header.actionY,settingsWidth,header.height)
+  button("Settings",(settingsOpen and not header.shortCaption and "[-] " or "")..bytes("C9E8D6C3"),not settings.compact and not reader.dialog)
   statusWidth=width-24
   updateStatus()
-  place(child("Status"),12,34+headerExtra,width-24,statusHeight)
+  local statusY=header.statusY+header.extra
+  local statusLineHeight=header.statusLineHeight
+  for index,name in ipairs({"Status","Status2","Status3","Status4","Status5","Status6","Status7","Status8"}) do
+    place(child(name),12,statusY+(index-1)*statusLineHeight,width-24,statusLineHeight)
+  end
   label("ServiceAlert",serviceLines,14,data.serviceState=="error" and "0xFFFFB4B4" or "0xFFFFD391")
-  place(child("ServiceAlert"),16,57+statusExtra+headerExtra,width-32,math.max(1,serviceHeight))
+  place(child("ServiceAlert"),16,57+header.brandReserve+header.statusExtra+header.extra,width-32,math.max(1,serviceHeight))
   local alert=child("ServiceAlert");if alert then alert:Show(serviceText~=nil) end
   local filterWidth=math.floor((width-24-4*(#readingViews-1))/#readingViews)
   for index,entry in ipairs(readingViews) do
     place(child(entry.button),12+(index-1)*(filterWidth+4),58+serviceReserve,filterWidth,barRowHeight)
-    button(entry.button,(settings.view==entry.key and "[+] " or "")..bytes(entry.title),not settingsOpen and not reader.dialog)
+    button(entry.button,bytes(entry.title),not settingsOpen and not reader.dialog and not settings.compact)
   end
+  local activeView=child("ActiveViewTab")
+  local activeViewIndex=1
+  for index,entry in ipairs(readingViews) do if settings.view==entry.key then activeViewIndex=index;break end end
+  place(activeView,12+(activeViewIndex-1)*(filterWidth+4)+filterWidth*0.22,58+serviceReserve+barRowHeight-2,filterWidth*0.56,2)
+  if activeView then activeView:Show(not settingsOpen and not reader.dialog and not settings.compact) end
   themedPanels("ComposePanel",8,composeY,width-16,composeCardHeight,compose.open)
   themedPanels("ComposeInputPanel",28,composeY+42,width-56,36,compose.open)
   for _,name in ipairs({"ComposeTitle","ComposeState","ComposeFooter","ComposeInput"}) do
@@ -2699,6 +2785,14 @@ render=function()
     local piece=i<=pageRows and pieces[visibleStart+i-1] or nil
     local pieceHeight=piece and (textLineHeight*(piece.lines or 1)+rowGap) or rowHeight
     place(child("Line"..i),12,lineY,width-54-actionWidth,pieceHeight-2)
+    local rule=child("MessageRule"..i)
+    if rule then
+      place(rule,22,lineY+pieceHeight-1,width-66-actionWidth,1.5)
+      local nextPiece=pieces[visibleStart+i]
+      rule:Show(piece~=nil and piece.readerId~=nil and nextPiece~=nil and nextPiece.readerId~=nil
+        and piece.readerId~=nextPiece.readerId
+        and not settingsOnly and not menuVisible and not settings.compact)
+    end
     local actionName="ReaderRow"..i;local showAction=piece and piece.readerRow and (piece.readerPart or 1)==1 and not settingsOnly and not menuVisible
     reader.slots[i]=showAction and piece.readerRow or nil
     place(child(actionName),width-36-actionWidth,lineY,actionWidth,math.max(24/layoutScale,math.min(28,pieceHeight-2)));button(actionName,"...",showAction)
@@ -2744,11 +2838,12 @@ render=function()
   if settings.compact then
     -- Some game widgets draw beyond a shortened parent frame. Keep only the
     -- title, drag area and restore button visible in compact mode.
-    local hidden={"Status","ServiceAlert","Compose","Clear","Settings","Page","SettingsTitle","SettingsHint",
+    local hidden={"Status","Status2","Status3","Status4","Status5","Status6","Status7","Status8","BrandGlyph","BrandSubtitle","ServiceAlert","Compose","Clear","Settings","Page","SettingsTitle","SettingsHint",
       "FontLabel","FontValue","DisplayLabel","ThemeLabel","SettingsFooter","ComposeTitle","ComposeState",
       "ComposeFooter","ComposeInput","ComposeRu","ComposeEn","ComposeTranslate","ComposeCancel",
       "ReaderTitle","ReaderHint","ReaderInput","ReaderApply","ReaderClose","ReaderUnread","ReaderWhisper",
-      "ReaderParty","ReaderGuild","ReaderChannels","ReaderSearch","ReaderTools","ReaderLock","ReaderSession",
+      "ReaderAllChannels","ReaderParty","ReaderGuild","ReaderChannels","ReaderSearch","ReaderTools","ReaderLock","ReaderSession",
+      "ViewAll","ViewPlayers","ViewSystem","ViewNpc","ViewCombat","ActiveViewTab","ActiveChannelTab",
       "ReaderCopyOriginal","ReaderCopyTranslation","ReaderCopyBoth","ReaderCopyName","ReaderPeer","ReaderFriend",
       "ReaderIgnore","ReaderInvite","Previous","Next","ScrollTop","ScrollBar",
       "ResizeHandle","ResizeGrip","FontDown","FontUp","ProviderNext","Original","Nickname","Timestamp","Channel",
@@ -2760,7 +2855,7 @@ render=function()
       local row=child("ReaderRow"..index);if row then row:Show(false) end
     end
     for _,theme in ipairs(themeOrder) do
-      for _,suffix in ipairs({"FilterPanel","SettingsPanel","ComposePanel","ComposeInputPanel","ResizePanel","ThemeMenuPanel"}) do
+      for _,suffix in ipairs({"FilterPanel","BrandPanel","SettingsPanel","ComposePanel","ComposeInputPanel","ResizePanel","ThemeMenuPanel"}) do
         local panel=child(theme.prefix..suffix);if panel then panel:Show(false) end
       end
     end
@@ -3051,9 +3146,13 @@ local function timer()
   -- Do not interrupt reading, changing settings, or dragging the window.
   if (data.auto or providerControl.request~=nil) and refreshElapsed>=refreshSeconds and (reader.storageOk or (pageStart==nil and (page==nil or page==totalPages))) and not reader.dialog and reader.query=="" and not reader.peer and not settingsOpen and (not compose.open or compose.pendingId~=nil) and not draftAttempt and not drag and not tooltipBinding then refreshElapsed=0;if compose.pendingId then saveCompose() end;refresh() end
 end
-local hoverOk=pcall(common.RegisterEventHandler,itemMouseover,"EVENT_VALUED_OBJECT_MOUSEOVER")
-local clickOk=pcall(common.RegisterEventHandler,itemClicked,"EVENT_VALUED_OBJECT_CLICKED")
-itemEventsAvailable=hoverOk and clickOk
+-- Startup-only temporaries must not remain live in the main chunk. The
+-- game uses Lua 5.1's 200-local limit, which differs from our LuaJIT fixtures.
+do
+  local hoverOk=pcall(common.RegisterEventHandler,itemMouseover,"EVENT_VALUED_OBJECT_MOUSEOVER")
+  local clickOk=pcall(common.RegisterEventHandler,itemClicked,"EVENT_VALUED_OBJECT_CLICKED")
+  itemEventsAvailable=hoverOk and clickOk
+end
 common.RegisterReactionHandler(click,"button_click")
 common.RegisterReactionHandler(function() scrollWheel(1) end,"reader_wheel_up")
 common.RegisterReactionHandler(function() scrollWheel(-1) end,"reader_wheel_down")
@@ -3065,10 +3164,14 @@ common.RegisterReactionHandler(composeChanged,"compose_changed")
 common.RegisterReactionHandler(composeEnter,"compose_enter")
 common.RegisterReactionHandler(function() local w=child("ComposeInput");if w then pcall(function() w:SetFocus(false) end) end end,"compose_escape")
 advEvent.RegisterEventHandler(false,timer,"EVENT_SECOND_TIMER")
-local dragOk=pcall(enableDragging)
-if not dragOk then dragAvailable=false;resizeAvailable=false;log("DISPLAY_DRAG_UNAVAILABLE") end
-local ok=pcall(render)
-if not ok then log("RENDER_FAILED") end
+do
+  local dragOk=pcall(enableDragging)
+  if not dragOk then dragAvailable=false;resizeAvailable=false;log("DISPLAY_DRAG_UNAVAILABLE") end
+end
+do
+  local ok=pcall(render)
+  if not ok then log("RENDER_FAILED") end
+end
 applyDraft()
 -- Managed reload can happen before the fifth second. A load-time receipt is
 -- required so the first clock acknowledgement cannot be starved by reloads.

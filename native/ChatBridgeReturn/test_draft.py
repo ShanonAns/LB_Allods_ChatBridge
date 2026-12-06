@@ -138,9 +138,9 @@ nativeProtected=false;events.EVENT_SECOND_TIMER();ticks();reload()
 assert(fillCount==8 and sendCount==0 and lastDraftLog()=='CBRETURN|DRAFT_APPLIED|'..CBReturnData.draftRevision,'unprotected native input could not finish pending draft')
 
 -- Object text remains data even when its name resembles markup. Long labels
--- retain their distinct colors across the two-line pagination boundary. The
--- reader deliberately inserts one CP936 full-width gap between adjacent
--- object labels, so compare colored label content separately from that UI gap.
+-- retain their distinct colors across physical rows and pagination. The
+-- reader inserts a neutral separator between adjacent object labels, so
+-- compare colored label content separately from that UI-only gap.
 CBReturnData.draftRevision=nil;CBReturnData.draftGbk=nil
 CBReturnData.rowOrder='oldest-first'
 CBReturnData.highlightRevision=1
@@ -156,56 +156,96 @@ local colored,originalColored,originalRendered={}, {}, {}
 local seenItem,seenMedal,seenOriginalItem,seenOriginalMedal=false,false,false,false
 local seenTranslationHighlight,seenOriginalHighlight=false,false
 local translationHighlightCount,originalHighlightCount=0,0
-local function collectPage()
-  for i=1,12 do
-    local line=mainForm.children['Line'..i]
-    if line.visible then
-      assert(not line.format:find('<rs>danger</rs>',1,true),'object label inserted as markup')
-      for color,index in line.format:gmatch("<span color='([^']+)'><r name='part(%d+)' parsing='no'/></span>") do
-        local value=line.values['part'..index]
-        assert(value,'valued object fragment missing')
-        if color=='0xFF00E526' or color=='0xFFFFD778' then colored[#colored+1]=value end
-        seenItem=seenItem or color=='0xFF00E526';seenMedal=seenMedal or color=='0xFFFFD778'
-        if color=='0xFF56D5E4' then
-          assert(value:lower()~='xlfm' and not value:find(__ITEM_LABEL__,1,true),'keyword color overrode object quality color or matched an abbreviation substring')
-          assert(value:lower()=='lfm' or value:lower()=='wtb' or value==__COIN__,'unexpected translation keyword highlight')
-          seenTranslationHighlight=seenTranslationHighlight or value:lower()=='lfm' or value:lower()=='wtb' or value==__COIN__
-          translationHighlightCount=translationHighlightCount+1
+-- The final continuous-scroll viewport can overlap the preceding one. Visit
+-- every physical row once by its page start and slot, while proving that no
+-- middle row is skipped and repeated visible rows retain exactly the same data.
+local function forEachHistoryLine(visit)
+  local reachedTop=false
+  for attempt=1,100 do
+    local before=mainForm.children.Page.values.value
+    reactions.button_click{widget=mainForm.children.Previous}
+    if before==mainForm.children.Page.values.value then reachedTop=true;break end
+  end
+  assert(reachedTop,'colored history never reached its first row')
+  local seen,total={},nil
+  for attempt=1,100 do
+    local caption=mainForm.children.Page.values.value or ''
+    local start,reportedTotal=caption:match('(%d+)%s*/%s*(%d+)')
+    start,reportedTotal=tonumber(start) or 1,tonumber(reportedTotal)
+    local count=0
+    for slot=1,12 do
+      local line=mainForm.children['Line'..slot]
+      if line.visible then
+        local signature={line.format or ''}
+        for key in (line.format or ''):gmatch("<r name='([^']+)' parsing='no'/>") do
+          local value=line.values[key]
+          assert(type(value)=='string','active colored row is missing its literal value')
+          assert(not value:find('[\r\n]'),'colored body still depends on an internal replacement newline')
+          local at=1
+          while at<=#value do
+            local lead=value:byte(at)
+            if lead>=129 and lead<=254 then
+              local trail=value:byte(at+1)
+              assert(trail and trail>=64 and trail<=254 and trail~=127,'colored row splits a CP936 character')
+              at=at+2
+            else assert(lead<128,'invalid CP936 colored row byte');at=at+1 end
+          end
+          signature[#signature+1]=#value..':'..value
         end
-      end
-      for color,index in line.format:gmatch("<span color='([^']+)'><r name='originalPart(%d+)' parsing='no'/></span>") do
-        local value=line.values['originalPart'..index]
-        assert(value,'valued original fragment missing')
-        if color=='0xFF00E526' or color=='0xFFFFD778' then originalColored[#originalColored+1]=value end
-        seenOriginalItem=seenOriginalItem or color=='0xFF00E526';seenOriginalMedal=seenOriginalMedal or color=='0xFFFFD778'
-        if color=='0xFF56D5E4' then
-          assert(value:lower()=='lfm' or value:lower()=='wtb' or value==__COIN__,'unexpected original keyword highlight')
-          seenOriginalHighlight=seenOriginalHighlight or value:lower()=='lfm' or value:lower()=='wtb' or value==__COIN__;originalHighlightCount=originalHighlightCount+1
-        end
-      end
-      for name in line.format:gmatch("<r name='(original[^']*)' parsing='no'/>") do
-        local value=line.values[name]
-        assert(value~=nil,'original value missing')
-        originalRendered[#originalRendered+1]=value
+        local rowIndex=start+count;count=count+1
+        local current=table.concat(signature,'|')
+        if seen[rowIndex] then assert(seen[rowIndex]==current,'overlapping history pages changed a colored row')
+        else seen[rowIndex]=current;visit(line) end
       end
     end
+    assert(count>0,'colored history has no visible physical rows')
+    reportedTotal=reportedTotal or count
+    assert(not total or total==reportedTotal,'colored history size changed while paging');total=reportedTotal
+    assert(start+count-1<=total,'colored viewport escaped its history range')
+    reactions.button_click{widget=mainForm.children.Next}
+    if caption==mainForm.children.Page.values.value then
+      assert(start+count-1==total,'colored history stopped before the last row')
+      for rowIndex=1,total do assert(seen[rowIndex],'colored history skipped physical row '..rowIndex) end
+      return
+    end
+  end
+  error('colored history pagination did not terminate')
+end
+local function collectLine(line)
+  assert(not line.format:find('<rs>danger</rs>',1,true),'object label inserted as markup')
+  for color,index in line.format:gmatch("<span color='([^']+)'><r name='part(%d+)' parsing='no'/></span>") do
+    local value=line.values['part'..index]
+    assert(value,'valued object fragment missing')
+    if color=='0xFF00E526' or color=='0xFFFFD778' then colored[#colored+1]=value end
+    seenItem=seenItem or color=='0xFF00E526';seenMedal=seenMedal or color=='0xFFFFD778'
+    if color=='0xFF56D5E4' then
+      assert(value:lower()~='xlfm' and not value:find(__ITEM_LABEL__,1,true),'keyword color overrode object quality color or matched an abbreviation substring')
+      assert(value:lower()=='lfm' or value:lower()=='wtb' or value==__COIN__,'unexpected translation keyword highlight')
+      seenTranslationHighlight=seenTranslationHighlight or value:lower()=='lfm' or value:lower()=='wtb' or value==__COIN__
+      translationHighlightCount=translationHighlightCount+1
+    end
+  end
+  for color,index in line.format:gmatch("<span color='([^']+)'><r name='originalPart(%d+)' parsing='no'/></span>") do
+    local value=line.values['originalPart'..index]
+    assert(value,'valued original fragment missing')
+    if color=='0xFF00E526' or color=='0xFFFFD778' then originalColored[#originalColored+1]=value end
+    seenOriginalItem=seenOriginalItem or color=='0xFF00E526';seenOriginalMedal=seenOriginalMedal or color=='0xFFFFD778'
+    if color=='0xFF56D5E4' then
+      assert(value:lower()=='lfm' or value:lower()=='wtb' or value==__COIN__,'unexpected original keyword highlight')
+      seenOriginalHighlight=seenOriginalHighlight or value:lower()=='lfm' or value:lower()=='wtb' or value==__COIN__;originalHighlightCount=originalHighlightCount+1
+    end
+  end
+  for name in line.format:gmatch("<r name='(original[^']*)' parsing='no'/>") do
+    local value=line.values[name]
+    assert(value~=nil,'original value missing')
+    originalRendered[#originalRendered+1]=value
   end
 end
 local function statusContains(expected)
   assert(mainForm.children.Status.values.value:find(expected,1,true),'queue state was not rendered')
 end
 statusContains(__QUEUE_PROCESSING__);statusContains(__QUEUE_PENDING__)
-for attempt=1,100 do
-  local before=mainForm.children.Page.values.value
-  reactions.button_click{widget=mainForm.children.Previous}
-  if before==mainForm.children.Page.values.value then break end
-end
-for attempt=1,100 do
-  collectPage()
-  local before=mainForm.children.Page.values.value
-  reactions.button_click{widget=mainForm.children.Next}
-  if before==mainForm.children.Page.values.value then break end
-end
+forEachHistoryLine(collectLine)
 assert(seenItem and seenMedal,'items/achievements did not receive independent colors')
 assert(seenOriginalItem and seenOriginalMedal,'original item/achievement labels did not receive object quality colors')
 assert(seenTranslationHighlight and seenOriginalHighlight,'user keywords were not highlighted in both translation and original')
@@ -216,7 +256,27 @@ local renderedOriginal=' ('..__ORIGINAL__..')'
 renderedOriginal=renderedOriginal:gsub('(%])(%[)','%1 %2')
 assert(table.concat(originalRendered):gsub('\n','')==renderedOriginal,'original parentheses or text were not preserved')
 assert(sendCount==0,'draft test sent player chat')
+local function keywordSignatures()
+  local translated,original={},{}
+  forEachHistoryLine(function(line)
+    for index in line.format:gmatch("<span color='0xFF56D5E4'><r name='part(%d+)' parsing='no'/></span>") do
+      translated[#translated+1]=line.values['part'..index]:lower()
+    end
+    for index in line.format:gmatch("<span color='0xFF56D5E4'><r name='originalPart(%d+)' parsing='no'/></span>") do
+      original[#original+1]=line.values['originalPart'..index]:lower()
+    end
+  end)
+  return table.concat(translated,'|'),table.concat(original,'|')
+end
 local highlightedRows=CBReturnData.rows
+-- ASCII substrings inside longer words, underscores or numbers must not
+-- highlight. The GBK character ending in byte 0x4C followed by "FM" creates
+-- literal LFM bytes at a non-character boundary and must also remain plain.
+CBReturnData.rows={{id='keyword-boundaries',channel=77,who='',orig='',zh=__KEYWORD_BOUNDARIES_HEX__}}
+reload()
+local boundaryTranslation,boundaryOriginal=keywordSignatures()
+assert(boundaryTranslation=='lfm|wtb|'..__COIN__ and boundaryOriginal=='',
+  'ASCII word boundaries or a CP936 trail byte produced a false keyword highlight')
 CBReturnData.rows={{id='nickname-keyword',channel=77,who='575442',orig='',zh='68656C6C6F'}}
 reload()
 local nicknameValues={}
@@ -225,7 +285,9 @@ assert(table.concat(nicknameValues):find('WTB',1,true),'player nickname disappea
 assert(not mainForm.children.Line1.format:find('0xFF56D5E4',1,true),'keyword highlight leaked into player nickname')
 CBReturnData.rows=highlightedRows
 CBReturnData.queueState='waiting';reload();statusContains(__QUEUE_WAITING__)
-assert(mainForm.children.Line1.format:find('0xFF56D5E4',1,true),'highlight settings were lost after a managed-addon reload')
+local reloadedTranslation,reloadedOriginal=keywordSignatures()
+assert(reloadedTranslation=='lfm|'..__COIN__..'|wtb' and reloadedOriginal=='lfm|wtb|'..__COIN__,
+  'highlight colors or keyword boundaries changed across physical rows after a managed-addon reload')
 CBReturnData.queueState='paused';reload();statusContains(__QUEUE_PAUSED__)
 CBReturnData.queueState='idle';CBReturnData.queueCount=0;CBReturnData.oldestWaitSeconds=0;reload();statusContains(__QUEUE_IDLE__)
 -- Newly generated theme panels are optional for old installs, but when present
@@ -266,6 +328,7 @@ def main():
         return f'{start},{item_size},FF00E526;{start + item_size},{medal_size},FFFFD778'
     original = 'LFM ' + linked + ' WTB 金币'
     translated = 'lfm XLFM 金币 ' + linked + ' wTb'
+    keyword_boundaries = 'XLFM LFMA _LFM LFM_ 1LFM LFM1 ' + bytes.fromhex('814C').decode('gbk') + 'FM LFM wTb 金币'
     with tempfile.TemporaryDirectory(prefix='cb-draft-') as directory:
         directory = Path(directory)
         addon = build_package.generate_addon(directory / 'Addon')
@@ -281,6 +344,7 @@ def main():
             '__ORIGINAL_HEX__': fixture.literal(original.encode('gbk').hex().upper()),
             '__LINKED_WITH_KEYWORDS_HEX__': fixture.literal(translated.encode('gbk').hex().upper()),
             '__HIGHLIGHTS_HEX__': fixture.literal('LFM\nWTB\n物品\n金币'.encode('gbk').hex().upper()),
+            '__KEYWORD_BOUNDARIES_HEX__': fixture.literal(keyword_boundaries.encode('gbk').hex().upper()),
             '__ITEM_LABEL__': fixture.lua_bytes('物品'.encode('gbk')),
             '__COIN__': fixture.lua_bytes('金币'.encode('gbk')),
             '__QUEUE_PROCESSING__': fixture.lua_bytes('队列:处理中'.encode('gbk')),

@@ -55,8 +55,29 @@ local function fresh(rows,options)
   load()
 end
 local function text()
-  local values={};for i=1,12 do local line=w['Line'..i];if line.visible then values[#values+1]=line.values.value or '' end end
+  local values={}
+  for i=1,12 do
+    local line=w['Line'..i]
+    if line.visible then
+      local value=line.values.value or ''
+      assert(not value:find('\n',1,true),'reader TextView contains multiple physical lines')
+      assert(not line.wrap and not line.ellipsis,'reader line relies on native wrapping or ellipsis')
+      values[#values+1]=value
+    end
+  end
   return table.concat(values,' ')
+end
+local function flatSelected(name,selected,underline)
+  local item=w[name];local caption=item.values.button_label or ''
+  local accent=(w.Title.format or ''):match("color='([^']+)'")
+  assert(not caption:find('[+]',1,true),'flat tab retained a selection prefix: '..name)
+  assert(item.variant==w.Compose.variant+7,'tab does not use the flat theme variant: '..name)
+  assert((item.textAttributes.color==accent)==selected,'flat-tab selected color differs: '..name)
+  if selected and underline and item.visible then
+    local p,q=item.placement,w[underline].placement
+    assert(w[underline].visible and q.posX>=p.posX and q.posX+q.sizeX<=p.posX+p.sizeX
+      and q.posY>=p.posY and q.posY+q.sizeY<=p.posY+p.sizeY+1,'selected underline is outside its tab: '..name)
+  end
 end
 local function firstText() for i=1,12 do if w['Line'..i].visible then return w['Line'..i].values.value or '' end end end
 local function openMessage()
@@ -276,10 +297,16 @@ fresh({row(3,'party'),inbound,outbound,row(4,'guild',CHAT_TYPE_GUILD)},{auto=tru
 click('ReaderWhisper')
 assert(text():find('Alice',1,true) and text():find('Bob',1,true) and text():find('->',1,true),'private direction/counterpart lost')
 assert(not text():find('translated-3',1,true),'private tab leaked normal player messages')
-assert(w.ReaderParty.visible and w.ReaderGuild.visible and w.ReaderWhisper.visible and not w.ReaderUnread.visible,'common channel filters or removed latest shortcut are in the wrong place')
-click('ReaderTools');assert(not w.ReaderParty.visible and not w.ReaderGuild.visible and not w.ReaderWhisper.visible and w.ReaderChannels.visible and w.Clear.visible and not w.ReaderAll,'More did not keep only infrequent actions')
+assert(w.ReaderAllChannels.visible and w.ReaderParty.visible and w.ReaderGuild.visible and w.ReaderWhisper.visible and not w.ReaderUnread.visible,'common channel filters or removed latest shortcut are in the wrong place')
+click('ReaderTools');assert(not w.ReaderAllChannels.visible and not w.ReaderParty.visible and not w.ReaderGuild.visible and not w.ReaderWhisper.visible and w.ReaderChannels.visible and not w.Clear.visible and not w.ReaderAll,'More did not keep only infrequent actions')
 click('ReaderClose');click('ReaderParty');assert(text():find('translated-3',1,true) and not text():find('translated-4',1,true),'party shortcut did not select the party view')
 click('ReaderGuild');assert(text():find('translated-4',1,true) and not text():find('translated-3',1,true),'guild shortcut did not select the guild view')
+for _,name in ipairs({'ReaderWhisper','ReaderParty','ReaderGuild'}) do
+  click(name);click('ReaderAllChannels')
+  assert(state().filter=='all' and avatarConfigs.LB_Allods_ChatBridgeDisplay.view=='players','All channels did not restore the complete player view from '..name)
+  for id=1,4 do assert(text():find('translated-'..id,1,true),'All channels did not restore retained channel row '..id) end
+  flatSelected('ReaderAllChannels',true,'ActiveChannelTab')
+end
 click('ViewPlayers')
 click('ReaderChannels');w.ReaderInput:SetText(tostring(CHAT_TYPE_PARTY)..','..tostring(CHAT_TYPE_GUILD));click('ReaderApply')
 assert(state().filter=='custom' and text():find('translated-3',1,true) and text():find('translated-4',1,true) and not text():find('translated-1',1,true),'custom combination not applied')
@@ -302,15 +329,15 @@ do
   local function shortcut(name,filter)
     click(name)
     assert(avatarConfigs.LB_Allods_ChatBridgeDisplay.view=='players' and state().filter==filter,'shortcut did not select Players: '..name)
-    assert(w.ViewPlayers.values.button_label:sub(1,4)=='[+] ','Players is not selected for a channel shortcut')
-    assert(w[name].values.button_label:find('+',1,true),'channel shortcut selection is missing from the primary bar: '..name)
+    flatSelected('ViewPlayers',true,'ActiveViewTab')
+    flatSelected(name,true,'ActiveChannelTab')
   end
-  shortcut('ReaderWhisper','whisper');click('ViewPlayers')
+  shortcut('ReaderAllChannels','all');shortcut('ReaderWhisper','whisper');click('ViewPlayers')
   assert(state().filter=='all' and text():find('translated-3',1,true) and text():find('translated-8',1,true),'Players did not reset its active channel filter')
   for _,entry in ipairs({{'ViewAll','NPCROW'},{'ViewSystem','SYSTEMROW'},{'ViewNpc','NPCROW'},{'ViewCombat','COMBATROW'}}) do
     shortcut('ReaderWhisper','whisper');click(entry[1])
     assert(state().filter=='all' and text():find(entry[2],1,true),'category retained a hidden private filter: '..entry[1])
-    assert(w.ReaderWhisper.values.button_label==__CHANNEL_PRIVATE__,'non-player category retained channel selection highlight')
+    assert(w.ReaderWhisper.values.button_label==__CHANNEL_PRIVATE__,'non-player category changed the private caption');flatSelected('ReaderWhisper',false)
   end
   click('ViewAll');assert(not text():find('COMBATROW',1,true),'combat leaked into Comprehensive')
   click('ReaderChannels');w.ReaderInput:SetText(tostring(CHAT_TYPE_WHISPER));click('ReaderApply');click('ViewSystem')
@@ -362,7 +389,7 @@ click('ReaderInvite');assert(#socialCalls==3,'outgoing unknown counterpart shard
 -- Background opacity belongs to settings and never fades text. More keeps
 -- only reading tools, with unlocking reachable after the frame is locked.
 fresh({row(1)});assert(not w.ReaderOpacity.visible,'background control leaked onto the reader')
-click('ReaderTools');assert(not w.ReaderOpacity.visible and not w.ReaderAll and w.ReaderChannels.visible and w.Clear.visible and not w.ReaderParty.visible and not w.ReaderGuild.visible and not w.ReaderWhisper.visible,'More did not contain only less-used controls')
+click('ReaderTools');assert(not w.ReaderOpacity.visible and not w.ReaderAll and w.ReaderChannels.visible and not w.Clear.visible and not w.ReaderAllChannels.visible and not w.ReaderParty.visible and not w.ReaderGuild.visible and not w.ReaderWhisper.visible,'More did not contain only less-used controls')
 click('ReaderClose');click('Settings');assert(w.ReaderOpacity.visible,'background control is absent from settings')
 click('ReaderOpacity');assert(math.abs(w.ReaderPanel.fade-.8)<.001 and w.Line1.fade==nil,'opacity faded text or ignored background')
 assert(w.ReaderOpacity.visible and w.SettingsTitle.visible,'background setting closed its settings card')
@@ -561,7 +588,7 @@ local function channelBounds()
   assert(w.ViewAll.visible and not w.ReaderOpacity.visible,'main reader lost categories or leaked background control')
   assert(uiFont('Title')>=16 and uiFont('Status')>=14,'narrow reader header/status text is too small')
   local categoryBottom=w.ViewAll.placement.posY+w.ViewAll.placement.sizeY
-  local tools={'ReaderParty','ReaderGuild','ReaderWhisper','ReaderSearch','ReaderTools'};local toolY,toolBottom=nil,0
+  local tools={'ReaderAllChannels','ReaderParty','ReaderGuild','ReaderWhisper','ReaderSearch','ReaderTools'};local toolY,toolBottom=nil,0
   for index,name in ipairs(tools) do
     local item=w[name];local p=item.placement;assert(item.visible and p.posY>=categoryBottom,'reader tools overlap the category row: '..name)
     assert(not toolY or math.abs(p.posY-toolY)<=1,'reader tools do not share their own row');toolY=p.posY
@@ -572,7 +599,7 @@ local function channelBounds()
   for index=1,12 do local line=w['Line'..index];if line.visible then assert(line.placement.posY>=toolBottom,'chat text overlaps the reader tool row') end end
 end
 fresh({row(1),row(2),row(3)});avatarConfigs.LB_Allods_ChatBridgeDisplay.windowWidth=420;load()
-channelBounds();assert(not w.ReaderAll,'duplicate all-channel shortcut returned')
+channelBounds();assert(not w.ReaderAll and w.ReaderAllChannels.visible,'all-channel shortcut is missing or duplicated')
 click('ReaderTools');modalBounds()
 local channelCard=w.SettingsPanel.placement
 local captions={__CHANNEL_PRIVATE__,__CHANNEL_PARTY__,__CHANNEL_GUILD__,__CHANNEL_CUSTOM__}
@@ -582,10 +609,10 @@ for _,name in ipairs({'ReaderChannels'}) do
   assert((item.values.button_label or ''):find(captions[4],1,true) and tonumber(item.textAttributes.fontsize)>=15,'More channel action label is missing or too small: '..name)
 end
 click('ReaderClose');channelBounds()
-for _,name in ipairs({'ReaderWhisper','ReaderParty','ReaderGuild','ViewPlayers'}) do click(name);channelBounds() end
+for _,name in ipairs({'ReaderWhisper','ReaderParty','ReaderGuild','ReaderAllChannels','ViewPlayers'}) do click(name);channelBounds() end
 click('ReaderChannels');modalBounds();assert(uiFont('ReaderTitle')>=18 and uiFont('ReaderHint')>=14,'custom-channel title/help is too small');click('ReaderClose')
 click('Settings');assert(w.ReaderOpacity.visible and uiFont('SettingsTitle')>=18 and uiFont('SettingsFooter')>=14,'settings background control/title/help is absent or too small');modalBounds();click('Settings')
-click('ReaderTools');assert(w.ReaderLock.visible and w.ReaderSession.visible and w.ReaderChannels.visible and w.Clear.visible and not w.ReaderOpacity.visible and not w.ReaderAll and not w.ReaderParty.visible and not w.ReaderGuild.visible and not w.ReaderWhisper.visible,'More did not show only less-used controls');modalBounds();click('ReaderClose')
+click('ReaderTools');assert(w.ReaderLock.visible and w.ReaderSession.visible and w.ReaderChannels.visible and not w.Clear.visible and not w.ReaderOpacity.visible and not w.ReaderAll and not w.ReaderAllChannels.visible and not w.ReaderParty.visible and not w.ReaderGuild.visible and not w.ReaderWhisper.visible,'More did not show only less-used controls');modalBounds();click('ReaderClose')
 openMessage();assert(not w.ViewAll.visible,'category tabs leaked into message card');modalBounds()
 click('ReaderCopyBoth');modalBounds()
 assert(avatarConfigs.LB_Allods_ChatBridgeDisplay.theme=='graphite','legacy native theme fixture did not migrate to the current graphite theme')
