@@ -1204,6 +1204,12 @@ function itemIcons.queue(widget,run,prefix,physicalLine,size,key,signature,style
     -- the horizontal delta include text that is above the item link.
     local linePrefix=prefix:match(".*\n(.*)$") or prefix
     slot.measure:SetVal("value",ws(linePrefix..itemIcons.marker))
+    -- Keep this widget in the layout tree for native INTERNAL sizing, but
+    -- suppress its entire raster (including shadows and channel_style text)
+    -- before Show(true). SetFade is the official Widget opacity API. The
+    -- probe still follows the same Show/Reposition measurement path.
+    queueStep="measure_fade"
+    slot.measure:SetFade(0)
     queueStep="measure_show"
     slot.measure:Show(true)
     queueStep="measure_reposition"
@@ -1222,6 +1228,8 @@ function itemIcons.queue(widget,run,prefix,physicalLine,size,key,signature,style
     end
     queueStep="base_value"
     base:SetVal("value",ws(itemIcons.marker))
+    queueStep="base_fade"
+    base:SetFade(0)
     queueStep="base_show"
     base:Show(true)
     queueStep="base_reposition"
@@ -1853,17 +1861,27 @@ local compactStatus=false
 local function statusParts()
   local age=statusAgeMs()
   local fresh=age~=nil and age<=statusLeaseSeconds*1000
+  -- Mirror the actual managed-reload gates below. Only an active translation
+  -- session that is stale and genuinely blocked by UI work should be described
+  -- as temporarily deferred. In particular, capture=false stays "not started",
+  -- and stored history pages do not block reloads when storage is available.
+  local interactionPaused=(data.auto==true or providerControl.request~=nil) and data.capture==true and data.assistantConnected==true
+    and (not reader.storageOk and (pageStart~=nil or (page~=nil and page~=totalPages))
+      or reader.dialog~=nil or reader.query~="" or reader.peer~=nil or settingsOpen
+      or (compose.open and compose.pendingId==nil) or draftAttempt or drag~=nil or tooltipBinding~=nil)
   local running=fresh and data.capture==true and data.assistantConnected==true
-  local mode=not fresh and bytes("C1ACBDD3CEB4C8B7C8CF")
+  local mode=not fresh and interactionPaused and bytes("BDE7C3E6B2D9D7F7D6D0")
+    or not fresh and bytes("C1ACBDD3CEB4C8B7C8CF")
     or data.capture~=true and bytes("CEB4BFAAC6F4B7ADD2EB")
     or not running and bytes("B5C8B4FDD6FACAD6C1ACBDD3") or bytes("D7D4B6AFB7ADD2EBD6D0")
-  local color=running and "0xFF72D5A4" or "0xFFFF8787"
+  local color=(not fresh and interactionPaused) and "0xFFFFB45C" or running and "0xFF72D5A4" or "0xFFFF8787"
   if saveFailed then mode=bytes("C9E8D6C3B1A3B4E6CAA7B0DC");color="0xFFFFB45C" end
   local state=data.queueState
   if state~="idle" and state~="waiting" and state~="processing" and state~="paused" then state=data.capture and "idle" or "paused" end
   local labels={idle="B6D3C1D03ABFD5CFD0",waiting="B6D3C1D03AB4FDB4A6C0ED",processing="B6D3C1D03AB4A6C0EDD6D0",paused="B6D3C1D03AD2D1D4DDCDA3"}
   local queueText=bytes(labels[state])
-  if not fresh then queueText=bytes("B6D3C1D03AD7B4CCACB4FDCBA2D0C2")
+  if not fresh and interactionPaused then queueText=bytes("B6D3C1D03AD7B4CCACCDACB2BDD4DDBBBA")
+  elseif not fresh then queueText=bytes("B6D3C1D03AD7B4CCACB4FDCBA2D0C2")
   elseif data.capture~=true then queueText=bytes(labels.paused)
   else
     local count=math.floor(number(data.queueCount,0,0,5000))
@@ -2868,8 +2886,13 @@ render=function()
   log("RENDER|"..tostring(data.revision).."|"..tostring(#(data.rows or {})))
 end
 local busy=false
-local function refresh()
+local function refresh(manual)
   if busy then return end
+  if manual then providerControl.reloadAttempts=0 end
+  providerControl.reloadAttempts=(providerControl.reloadAttempts or 0)+1
+  providerControl.refreshRetryPending=false
+  providerControl.reloadElapsed=0
+  refreshElapsed=0
   clearItemBindings()
   busy=true
   local ok=pcall(function()
@@ -2980,7 +3003,7 @@ local function click(p)
     settings.theme=themeButtons[name];themeMenuOpen=false;saveSettings();render();return
   end
   themeMenuOpen=false
-  if name=="Refresh" then refresh();return end
+  if name=="Refresh" then refresh(true);return end
   if name=="Clear" then
     reader.dialog=nil
     for index,row in ipairs(data.rows or {}) do
@@ -3126,6 +3149,15 @@ local function timer()
   if CBReturnCaptureTick then CBReturnCaptureTick() end
   applyDraft()
   ticks=ticks+1;refreshElapsed=refreshElapsed+1
+  -- StateReloadManagedAddon may be accepted without the engine completing a
+  -- reload. Release the guard and allow one bounded retry rather than
+  -- permanently blocking state/provider synchronization.
+  if busy then providerControl.reloadElapsed=(providerControl.reloadElapsed or 0)+1
+  else providerControl.reloadElapsed=0 end
+  if busy and providerControl.reloadElapsed>=math.max(10,refreshSeconds*4) then
+    busy=false;providerControl.reloadElapsed=0;log("REFRESH_RETRY|reload_not_observed")
+    if (providerControl.reloadAttempts or 0)<2 then providerControl.refreshRetryPending=true end
+  end
   if providerControl.request then
     providerControl.request.elapsed=(providerControl.request.elapsed or 0)+1
     settings.providerRequestElapsed=providerControl.request.elapsed
@@ -3144,7 +3176,8 @@ local function timer()
   end
   if ticks%5==0 then heartbeat() end
   -- Do not interrupt reading, changing settings, or dragging the window.
-  if (data.auto or providerControl.request~=nil) and refreshElapsed>=refreshSeconds and (reader.storageOk or (pageStart==nil and (page==nil or page==totalPages))) and not reader.dialog and reader.query=="" and not reader.peer and not settingsOpen and (not compose.open or compose.pendingId~=nil) and not draftAttempt and not drag and not tooltipBinding then refreshElapsed=0;if compose.pendingId then saveCompose() end;refresh() end
+  local refreshDue=providerControl.refreshRetryPending or ((data.auto or providerControl.request~=nil) and (providerControl.reloadAttempts or 0)<2)
+  if refreshDue and refreshElapsed>=refreshSeconds and (reader.storageOk or (pageStart==nil and (page==nil or page==totalPages))) and not reader.dialog and reader.query=="" and not reader.peer and not settingsOpen and (not compose.open or compose.pendingId~=nil) and not draftAttempt and not drag and not tooltipBinding then refreshElapsed=0;if compose.pendingId then saveCompose() end;refresh() end
 end
 -- Startup-only temporaries must not remain live in the main chunk. The
 -- game uses Lua 5.1's 200-local limit, which differs from our LuaJIT fixtures.

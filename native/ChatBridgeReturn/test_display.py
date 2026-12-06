@@ -1062,6 +1062,34 @@ tick(15);inactive(__STATUS_UNCONFIRMED__)
 fresh();clockMs=clockMs+20000;tick();inactive(__STATUS_UNCONFIRMED__)
 clockMs=clockMs-20000;tick();inactive(__STATUS_UNCONFIRMED__)
 fresh();tick(16);inactive(__STATUS_UNCONFIRMED__)
+-- Expired data while an interaction intentionally defers managed reload is a
+-- synchronization delay, not proof that the companion is disconnected.
+fresh{fields={auto=true}};click('Settings');local reloadsBefore=reloads;tick(16,1000)
+expect(__STATUS_INTERACTION_PAUSED__);expect(__STATUS_QUEUE_SYNC_PAUSED__)
+assert(reloads==reloadsBefore,'open settings did not defer background reload')
+local pausedColor=(mainForm.children.Status.format or ''):match("color='0xFF(%x%x%x%x%x%x)'")
+assert(pausedColor=='FFB45C','deferred status was presented as a connection failure')
+click('Settings');tick(3,1000)
+assert(reloads==reloadsBefore+1,'closing settings did not resume status synchronization')
+CBReturnData.revision='status-interaction-recovered';CBReturnData.publishedAtMs=clockMs
+assert(loadfile(__BRIDGE__))();active()
+-- A stopped translator remains stopped, even when a settings panel is open.
+fresh{fields={auto=true,capture=false}};click('Settings')
+inactive(__STATUS_NOT_STARTED__);absent(__STATUS_INTERACTION_PAUSED__)
+local stoppedColor=(mainForm.children.Status.format or ''):match("color='0xFF(%x%x%x%x%x%x)'")
+assert(stoppedColor~='FFB45C','a known stopped state was colored as a synchronization delay')
+-- If an engine accepts the reload call but does not perform one, clear the
+-- busy latch and retry once; later attempts require a manual refresh.
+fresh();reloadsBefore=reloads;click('Refresh');assert(reloads==reloadsBefore+1,'manual refresh was not requested')
+tick(12,1000);assert(reloads==reloadsBefore+2,'silent managed-reload failure left the UI permanently busy')
+local retryLogged=false;for _,line in ipairs(logs) do if line=='CBRETURN|REFRESH_RETRY|reload_not_observed' then retryLogged=true end end
+assert(retryLogged,'managed-reload watchdog failure was not diagnosed')
+-- Automatic refresh also needs a per-instance cap. An engine that ignores every
+-- request must not be hammered indefinitely; an explicit click opens a new budget.
+fresh{fields={auto=true}};reloadsBefore=reloads;tick(100,1000)
+assert(reloads==reloadsBefore+2,'silent automatic reload failure exceeded or missed its bounded retry budget')
+tick(30,1000);assert(reloads==reloadsBefore+2,'automatic reload continued after retry budget exhaustion')
+click('Refresh');assert(reloads==reloadsBefore+3,'manual refresh did not restart the exhausted retry budget')
 clockMs=clockMs+16000;assert(loadfile(__BRIDGE__))();inactive(__STATUS_UNCONFIRMED__)
 CBReturnData.publishedAtMs=clockMs;CBReturnData.revision='status-new-heartbeat'
 assert(loadfile(__BRIDGE__))();active()
@@ -1989,6 +2017,7 @@ def main():
         status_values = {
             '__STATUS_ACTIVE__': '自动翻译中', '__STATUS_NOT_STARTED__': '未开启翻译',
             '__STATUS_WAIT_CONNECTION__': '等待助手连接', '__STATUS_UNCONFIRMED__': '连接未确认',
+            '__STATUS_INTERACTION_PAUSED__': '界面操作中', '__STATUS_QUEUE_SYNC_PAUSED__': '状态同步暂缓',
             '__STATUS_QUEUE_STALE__': '队列:状态待刷新', '__STATUS_QUEUE_IDLE__': '队列:空闲',
             '__STATUS_OLDEST__': '最久', '__STATUS_USED__': '已用', '__STATUS_SECONDS__': '秒',
             '__STATUS_TITLE__': '标题', '__STATUS_RESIZE__': '右下角拉伸',

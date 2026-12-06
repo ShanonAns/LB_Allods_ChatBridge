@@ -217,6 +217,10 @@ public sealed class ChatBuffer {
         row.translationState=state;QueueDisplay(row);
     }
     public List<Row> ReadyRows() {return new List<Row>(ready);}
+    public void RemoveReadyRows(ISet<string> ids) {
+        if(ids==null||ids.Count==0||ready.Count==0)return;
+        int count=ready.Count;while(count-->0) {Row row=ready.Dequeue();if(row==null||!ids.Contains(row.id))ready.Enqueue(row);}
+    }
     public void CompleteReady(int count) {while(count-->0&&ready.Count>0) {Row row=ready.Dequeue();if(String.IsNullOrEmpty(row.id))Displayed++;else if(displayedIds.Add(row.id)) {Displayed++;displayedOrder.Enqueue(row.id);if(displayedOrder.Count>2048)displayedIds.Remove(displayedOrder.Dequeue());}}}
     public void RetainOriginal(Row row) {QueueOriginal(row);}
     public bool Observe(CaptureEvent item,bool enabled) {
@@ -261,6 +265,32 @@ public sealed class ChatBuffer {
         if(row.attempts>=2) {Failed++;MarkTranslationState(row,"failed");return;}
         if(pending.Count>=Capacity) {Failed++;Dropped++;MarkTranslationState(row,"dropped");return;}
         row.attempts++;Retries++;if(row.queuedUtc==DateTime.MinValue)row.queuedUtc=DateTime.UtcNow;pending.AddFirst(row);
+    }
+    public int RecoverPersistedRows(IList<Row> persisted,Predicate<Row> allowed,DateTime nowUtc) {
+        if(persisted==null||allowed==null||Capacity<1||pending.Count>=Capacity)return 0;
+        var queuedIds=new HashSet<string>(StringComparer.Ordinal);foreach(Row queued in pending)if(queued!=null&&!String.IsNullOrEmpty(queued.id))queuedIds.Add(queued.id);
+        var candidates=new List<Row>();var seen=new HashSet<string>(StringComparer.Ordinal);
+        foreach(Row row in persisted) {
+            if(row==null||String.IsNullOrEmpty(row.id)||!System.Text.RegularExpressions.Regex.IsMatch(row.id,@"\A[A-Za-z0-9_-]{1,96}\z")||!seen.Add(row.id)||queuedIds.Contains(row.id))continue;
+            if(row.translationState!="failed"&&row.translationState!="paused"&&row.translationState!="dropped")continue;
+            if(!AcceptsChannel(row.channel)||IsOriginalOnly(row)||!allowed(row))continue;
+            candidates.Add(row);
+        }
+        candidates.Sort(delegate(Row left,Row right) {int byOrder=left.order.CompareTo(right.order);return byOrder!=0?byOrder:String.CompareOrdinal(left.id,right.id);});
+        int added=0;var recoveredIds=new HashSet<string>(StringComparer.Ordinal);
+        foreach(Row persistedRow in candidates) {
+            if(pending.Count>=Capacity)break;
+            // Upgrade the durable snapshot before queueing. The caller publishes this
+            // same list, so the row-state merge cannot let a stale failed/paused
+            // snapshot overwrite its explicit recovery to pending.
+            persistedRow.translationState="pending";persistedRow.chinese=persistedRow.original;persistedRow.translatedObjects=persistedRow.objects;persistedRow.automatic=true;
+            var row=persistedRow.Clone();row.attempts=0;row.queuedUtc=nowUtc;
+            var node=pending.First;while(node!=null&&node.Value.order<=row.order)node=node.Next;
+            if(node==null)pending.AddLast(row);else pending.AddBefore(node,row);
+            queuedIds.Add(row.id);recoveredIds.Add(row.id);added++;
+        }
+        RemoveReadyRows(recoveredIds);
+        return added;
     }
     public void ClearQueue() {int originals=0;foreach(Row row in ready)if(row.translationState=="original")originals++;Paused+=pending.Count+originals;pending.Clear();ready.Clear();}
     public void Trim() {while(pending.Count>Capacity) {Row row=pending.Last.Value;pending.RemoveLast();Dropped++;MarkTranslationState(row,"dropped");}}
@@ -444,6 +474,30 @@ public static class TransportTests {
         var full=new ChatBuffer{Capacity=1};full.Observe(Payload("full:1",2,"queued"),true);full.Retry(new Row{original="retry"});
         Check(full.Count==1&&full.Dropped==1&&full.Failed==1,"retry overflow invisible");
     }
+    static void RecoverPersistedRows() {
+        const string objectText="【物品：恢复测试装备】";var span=new ChatObjectSpan{Start=6,Length=objectText.Length,Color="FF2080FF",ItemId=314159,CapturedWorldMs=1796083200123L,CapturedPlayMs=1796083199000L,HasInteractionMetadata=true};
+        string original="Hello "+objectText+" x3",objectMetadata=ChatObjects.Encode(original,new[]{span});
+        var persisted=new List<Row>{
+            new Row{id="recover-failed",order=10,channel=77,who="Sender",original=original,chinese=original,objects=objectMetadata,translatedObjects=objectMetadata,translationState="failed",sourceId="recover-source",session="recover-session",capturedAtMs=1796083200123L},
+            new Row{id="recover-paused",order=20,channel=-2,who="Sender",original="Please wait for recovery.",chinese="Please wait for recovery.",translationState="paused"},
+            new Row{id="recover-drop",order=30,channel=3021,who="Sender",original="A dropped party message.",chinese="A dropped party message.",translationState="dropped"},
+            new Row{id="recover-ready",order=40,channel=77,who="Sender",original="Already translated.",chinese="已完成。",translationState="ready"},
+            new Row{id="recover-local",order=50,channel=77,who="Sender",original="队伍已经集结。",chinese="队伍已经集结。",translationState="failed"},
+            new Row{id="recover-pending",order=60,channel=77,who="Sender",original="Not a persisted retry state.",chinese="Not a persisted retry state.",translationState="pending"}
+        };
+        var buffer=new ChatBuffer{Capacity=2};DateTime now=new DateTime(2026,12,6,12,0,0,DateTimeKind.Utc);
+        var staleDisplay=new ChatBuffer{Capacity=1};staleDisplay.MarkTranslationState(persisted[0].Clone(),"failed");
+        Check(staleDisplay.ReadyCount==1&&staleDisplay.RecoverPersistedRows(new List<Row>{persisted[0].Clone()},delegate(Row row) {return true;},now)==1&&staleDisplay.ReadyCount==0,"recovery left a stale terminal display snapshot that could overwrite pending state");
+        int added=buffer.RecoverPersistedRows(persisted,delegate(Row row) {return true;},now);
+        Check(added==2&&buffer.Count==2,"bounded persisted recovery did not fill exactly the available slots");
+        Check(persisted[0].translationState=="pending"&&persisted[1].translationState=="pending"&&persisted[2].translationState=="dropped"&&persisted[3].translationState=="ready"&&persisted[4].translationState=="failed"&&persisted[5].translationState=="pending","recovery changed excluded/terminal states or failed to publish pending state");
+        Row first=buffer.Take(),second=buffer.Take();Check(first.id=="recover-failed"&&second.id=="recover-paused"&&first.order==10&&second.order==20,"recovery changed stable message identity/order or queued outside capture order");
+        var restoredObjects=ChatObjects.Read(first.original,first.objects);Check(first.objects==objectMetadata&&first.chinese==first.original&&first.translatedObjects==first.objects&&first.sourceId=="recover-source"&&first.session=="recover-session"&&first.capturedAtMs==1796083200123L&&restoredObjects.Count==1&&restoredObjects[0].ItemId==314159&&restoredObjects[0].Color=="FF2080FF"&&restoredObjects[0].CapturedWorldMs==span.CapturedWorldMs,"recovery changed stable ID payload, order metadata, or item-link metadata");
+        Check(buffer.RecoverPersistedRows(persisted,delegate(Row row) {return true;},now)==1&&buffer.Count==1&&persisted[2].translationState=="pending","recovery did not refill one newly available slot from the persisted drop state");
+        Check(buffer.RecoverPersistedRows(persisted,delegate(Row row) {return true;},now)==0&&buffer.Count==1,"repeated recovery queued the same message twice");
+        Row third=buffer.Take();Check(third.id=="recover-drop"&&third.order==30&&buffer.Take()==null,"bounded refill reordered or duplicated recovered history");
+        Console.WriteLine("PASS: bounded persisted failed/paused/drop requeue, ordered stable IDs, exact rich-item metadata, excluded ready/local/pending rows and duplicate-safe refill");
+    }
     static void Languages() {
         foreach(string local in new[]{"纯中文消息。","123 ×3","https://example.com/path?lang=en","www.example.com/hello","<header name='English'>123</header>","こんにちは","안녕하세요","γειά σου","مرحبا","Привіт друзі","hello і","café français","cafe\u0301","Hello こんにちは","Привет Україна","勇士 こんにちは"}) {
             Check(TranslationLanguage.IncomingSource(local)==null,"unsupported script/data entered incoming provider: "+local);
@@ -525,7 +579,7 @@ public static class TransportTests {
         } finally {Directory.Delete(directory,true);}
     }
     public static void Run() {
-        Protocol();TimestampedProtocol();IdentifiedAndImmediate();NativeStyleProtocol();AllPlayerChannels();ComposeProtocol();Buffer();SegmentsAndRetries();Languages();OriginalDisplay();Tail();
+        Protocol();TimestampedProtocol();IdentifiedAndImmediate();NativeStyleProtocol();AllPlayerChannels();ComposeProtocol();Buffer();SegmentsAndRetries();RecoverPersistedRows();Languages();OriginalDisplay();Tail();
         Console.WriteLine("PASS: protocol current/legacy, negative/unknown channels, malformed hex, event id dedupe, repeated text, 3000-message continuity, Chinese original display/mixed-language, player translation scope and original-only categories, overflow/filter/pause counters, lossless UTF16 segmentation, retry limit, partial/truncated/replaced log files");
     }
 }

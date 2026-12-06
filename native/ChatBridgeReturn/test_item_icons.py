@@ -55,7 +55,7 @@ local function textWidth(value,size)
   return width
 end
 local function extend(widget,metricContract)
-  local setVal,setFormat,setStyle=widget.SetVal,widget.SetFormat,widget.SetTextStyle
+  local setVal,setFormat,setStyle,setFade=widget.SetVal,widget.SetFormat,widget.SetTextStyle,widget.SetFade
   local show=widget.Show
   local getSmart,reposition=widget.GetSmartPlacementPlain,widget.Reposition
   widget._fixtureIconMetric=metricContract==true or widget:GetWidgetDesc().name=='ItemIconMetric'
@@ -63,10 +63,44 @@ local function extend(widget,metricContract)
     assert(widget[name]==nil,'fixture invented an unsupported TextView method: '..name)
   end
   function widget:SetVal(name,value) self.textFrame=frameNumber;return setVal(self,name,value) end
-  function widget:SetFormat(value) self.textFrame=frameNumber;return setFormat(self,value) end
+  function widget:SetFade(value)
+    assert(type(value)=='number' and value>=0 and value<=1,'fixture accepted an invalid Widget:SetFade value')
+    self.fadeWrites=(self.fadeWrites or 0)+1
+    self.fade=value
+    return setFade(self,value)
+  end
+  function widget:GetFade() return self.fade==nil and 1 or self.fade end
+  function widget:ProbeRasterAlpha()
+    if not self.visible or not self._fixtureIconMetric then return 0 end
+    local format=self.format or ''
+    local colour=tonumber(format:match("color='0x(%x%x)%x%x%x%x%x%x'") or 'FF',16)
+    -- This is deliberately the adverse, valid style case, not an assumption
+    -- that a transparent outer header suppresses its nested CSS colour.
+    if self.classValues and self.classValues.channel_style then colour=255 end
+    local shadow=format:find("shadow='1'",1,true) and 255 or 0
+    return math.max(colour,shadow)/255*self:GetFade()
+  end
   function widget:Show(value)
+    -- A queued icon probe is deliberately rendered with channel_style and a
+    -- shadow in the format.  It must already be fully faded before Show(true)
+    -- so the native frame can measure it without painting at the title origin.
+    if value==true and self._fixtureIconMetric and self._fixtureQueuedProbe then
+      assert(self:GetFade()==0,'queued measurement probe became visible before SetFade(0)')
+      assert(self.format and self.format:find("color='0x00FFFFFF'",1,true),
+        'queued probe lost its transparent header colour')
+      assert(self.format:find("shadow='1'",1,true),
+        'queued probe lost its shadow contract')
+      if self._fixtureQueuedStyled then
+        assert(self.format:find("<rs class='channel_style'>",1,true),
+          'styled queued probe lost its channel_style wrapper')
+      end
+    end
     if not value then self.hideWrites=(self.hideWrites or 0)+1 end
-    return show(self,value)
+    local result=show(self,value)
+    if value==true and self._fixtureIconMetric and self._fixtureQueuedProbe then
+      assert(self:ProbeRasterAlpha()==0,'styled/shadowed measurement probe could paint over the title')
+    end
+    return result
   end
   function widget:SetTextStyle(value)
     local result=setStyle(self,value)
@@ -75,6 +109,16 @@ local function extend(widget,metricContract)
     -- fixture invalidates bindings, forcing style BEFORE format/value/link.
     self.values={};self.classValues={};self.format=nil
     return result
+  end
+  -- Mark only the production queue format (the independent metric fixtures use
+  -- shadow='0' and remain valid layout-only probes without the fade assertion).
+  local rawSetFormat=setFormat
+  function widget:SetFormat(value)
+    self._fixtureQueuedProbe=self._fixtureIconMetric and type(value)=='string'
+      and value:find("shadow='1'",1,true)~=nil
+    self._fixtureQueuedStyled=self._fixtureQueuedProbe and value:find("<rs class='channel_style'>",1,true)~=nil or false
+    self.textFrame=frameNumber
+    return rawSetFormat(self,value)
   end
   local function contentSize(self)
     local size=tonumber((self.format or ''):match("fontsize='(%d+)'"))
@@ -87,6 +131,7 @@ local function extend(widget,metricContract)
   local function measured(self)
     assert(inFrame and frameNumber>(self.textFrame or -1),'measurement used same-frame or hidden text')
     assert(self.visible,'measurement widget was hidden before rendering')
+    if self._fixtureQueuedProbe then assert(self:ProbeRasterAlpha()==0,'measurement frame can paint an unfaded probe') end
     rectReads=rectReads+1
     if self.failMetric then error('fixture native text metrics unavailable') end
     if self.badMetric then return {sizeX=self.badMetric,sizeY=20} end
@@ -499,6 +544,55 @@ do
     'deferred frame diagnostics did not confirm both icons were positioned')
   assert(row.objects and not row.icon and not row.texture,'texture leaked into persistent message data')
 end
+-- A managed refresh repeats the native measurement probe at the panel origin.
+-- Exercise the exact risky combination: a CSS channel class can override the
+-- transparent header colour, while header shadow remains enabled. The probe's
+-- own Widget fade must be zero BEFORE Show(true), including every refresh.
+do
+  -- Prove that this fixture would detect the reported visual hazard even when
+  -- the old outer colour-based transparency assertion was satisfied. Do not
+  -- depend on changing the row's channel class or disabling its shadow.
+  local risky=widget('AdverseMetric',{},nil,nil,{kind='WidgetTextView',visible=true})
+  extend(risky,true)
+  risky:SetFormat("<header color='0x00FFFFFF' fontsize='22' shadow='1'><rs class='channel_style'><r name='value' parsing='no'/></rs></header>")
+  risky:SetClassVal('channel_style','LogColorBlue');risky:SetVal('value','probe')
+  assert(risky:ProbeRasterAlpha()>0,'fixture incorrectly treats a transparent outer header as sufficient')
+  risky:SetFade(0)
+  assert(risky:ProbeRasterAlpha()==0 and risky.visible,'Widget fade hid layout participation or left text/shadow raster visible')
+  local nested=widget('NestedMetric',{},nil,nil,{kind='WidgetTextView',visible=true})
+  extend(nested,true);risky:AddChild(nested)
+  assert(nested:GetFade()==1,'fixture incorrectly inherits a parent Widget fade into its children')
+
+  local row=itemRow(4101,'Sword')
+  fresh({row},{auto=true})
+  CBReturnData.refreshSeconds=3;reload()
+  assert(w.Line1.classValues.channel_style=='LogColorBlue','fixture did not create a channel-styled chat row')
+  local function assertInvisibleProbe()
+    local styled=0
+    for index=1,768 do
+      local probe=w['ItemIconMeasure'..index]
+      if probe and probe.visible then
+        assert(probe:GetFade()==0,'visible measurement probe retained nonzero opacity across managed refresh')
+        assert(probe.format and probe.format:find("color='0x00FFFFFF'",1,true)
+          and probe.format:find("shadow='1'",1,true)
+          and probe.format:find("<rs class='channel_style'>",1,true),
+          'refresh probe did not cover transparent header, shadow and channel_style layering')
+        styled=styled+1
+      end
+    end
+    assert(styled>0,'refresh fixture did not expose any styled visible measurement probe')
+    local base=w.ItemIconMetric
+    assert(base and base:GetFade()==0 and base.format and base.format:find("shadow='1'",1,true)
+      and base.format:find("<rs class='channel_style'>",1,true),
+      'shared measurement probe was not faded before its styled/shadowed Show(true)')
+  end
+  assertInvisibleProbe()
+  frames();noProbes()
+  for iteration=1,3 do
+    for tick=1,3 do events.EVENT_SECOND_TIMER() end
+    reload();assertInvisibleProbe();frames();noProbes()
+  end
+end
 -- Multiple independent item instances, ordinary rerenders and managed Lua
 -- reloads must reuse uniquely named children without losing either template.
 do
@@ -878,12 +972,14 @@ do
     {'measure_placement','ItemIconMeasure1','SetPlacementPlain'},
     {'measure_format','ItemIconMeasure1','SetFormat'},
     {'measure_value','ItemIconMeasure1','SetVal'},
+    {'measure_fade','ItemIconMeasure1','SetFade'},
     {'measure_style','ItemIconMeasure1','SetTextStyle'},
     {'measure_show','ItemIconMeasure1','Show','show'},
     {'measure_reposition','ItemIconMeasure1','Reposition'},
     {'base_placement','ItemIconMetric','SetPlacementPlain'},
     {'base_format','ItemIconMetric','SetFormat'},
     {'base_value','ItemIconMetric','SetVal'},
+    {'base_fade','ItemIconMetric','SetFade'},
     {'base_style','ItemIconMetric','SetTextStyle'},
     {'base_show','ItemIconMetric','Show','show'},
     {'base_reposition','ItemIconMetric','Reposition'},
