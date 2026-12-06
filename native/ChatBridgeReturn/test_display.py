@@ -96,8 +96,8 @@ local function assertSelected(names,selected,marker)
   end
 end
 assert(w.Compose.variantResets and w.Settings.variantResets,'button fixtures did not apply static variant labels')
-assert(w.Title.values.value==__TITLE__,'display title must include the installed addon version')
-assert(w.Title.placement.posX+w.Title.placement.sizeX<=w.Compose.placement.posX,'versioned title overlaps compose button')
+assert(w.Title.values.value==__TITLE__,'display title must use the short localized label')
+assert(w.Title.placement.posX+w.Title.placement.sizeX<=w.Compose.placement.posX,'title overlaps compose button')
 assert(w.Line1.format:find("fontsize='22'",1,true),'default readable font missing')
 assert(w.Line1.multiline and not w.Line1.wrap,'native auto-wrap can move text away from the explicitly wrapped item icons')
 assert(logs[1]=='CBRETURN|CHANNEL_COLORS|13','runtime color availability diagnostic missing or incorrect')
@@ -135,7 +135,8 @@ local function collect()
 end
 assert(collect()=='Player: '..__CHINESE__..' ('..__ORIGINAL__..')','inline translation/original lost, duplicated or split at a CP936 byte')
 assert(w.Line1.format:find("<span color=",1,true) and w.Line1.format:find("parsing='no'",1,true),'safe inline valued-text formatting missing')
-assert(w.Clear.visible and w.Clear.placement.posX>=w.DragHandle.placement.posX+w.DragHandle.placement.sizeX,'clear missing or drag area overlaps reading controls')
+assert(not w.Clear.visible,'clear action should stay inside More instead of the main header')
+click('ReaderTools');assert(w.Clear.visible and w.ReaderChannels.visible,'More is missing the clear and channel actions');click('ReaderClose')
 assert(not w.SettingsPanel.visible and not w.FontLabel.visible,'settings card or labels leaked into reading mode')
 local collapsed=copy(mainForm.placement)
 local collapsedLine=copy(w.Line1.placement)
@@ -754,8 +755,8 @@ for i=1,12 do assert(not w['Line'..i].visible,'low-screen card overlaps reading 
 assert(not w.Page.visible and not w.Previous.visible and not w.Next.visible,'low-screen pagination overlaps settings card')
 click('Settings')
 assert(not activeSettingsPanel.visible and w.Line1.visible and w.Line1.placement.posY>=w.Status.placement.posY+w.Status.placement.sizeY and mainForm.placement.sizeY<=320,'low-screen reading did not resume below the wrapped status')
-assert(w.Title.values.value==__TITLE__ and w.Title.placement.sizeX>0,'narrow-screen title lost its version')
-assert(w.Title.placement.posX+w.Title.placement.sizeX<=w.Compose.placement.posX,'narrow-screen versioned title overlaps compose button')
+assert(w.Title.values.value==__TITLE__ and w.Title.placement.sizeX>0,'narrow-screen title lost its localized label')
+assert(w.Title.placement.posX+w.Title.placement.sizeX<=w.Compose.placement.posX,'narrow-screen title overlaps compose button')
 print('PASS: chronological chat and legacy order, persistent clear with new same-text records, safe bracketed inline originals, native ChatLog CSS/default/custom colors with lazy constants and denied-access fallbacks, player-configurable font/nickname/seven transparent themes with a collapsible dropdown, fixed comfortable spacing, persistent settings and migration, mixed chronological player/system/NPC views with optional routine and separate combat, removed combat opt-in migration, explicit person-message action, display-only passthrough, compact transparent reading, low-screen layout, transparent compact UI, Alt-only official scaled drag/drop/cancel/persistence, remote font revision, category-scoped clear without source-history mutation, lossless CP936 pagination, configurable 2..60s safe auto-refresh')
 '''
 
@@ -1856,7 +1857,7 @@ def main():
         text = HARNESS.replace('__FORM__', widget_expression(addon / 'MainForm.(WidgetForm).xdb'))
         bridge = (addon / 'Bridge.lua').read_text(encoding='ascii')
         assert '__ADDON_VERSION__' not in bridge, 'unexpanded build version in generated Lua'
-        values = {'__TITLE__': fixture.literal('LB_Allods_ChatBridge v' + build_package.VERSION),
+        values = {'__TITLE__': fixture.lua_bytes('聊天翻译'.encode('gbk')),
                   '__BRIDGE__': fixture.literal((addon / 'Bridge.lua').as_posix()),
                   '__CHINESE__': fixture.lua_bytes(chinese.encode('gbk')),
                   '__ORIGINAL__': fixture.lua_bytes(original.encode('gbk')),

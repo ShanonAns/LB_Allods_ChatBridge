@@ -141,8 +141,8 @@ local function assertReadingBounds()
     approx(panel.placement.sizeY,p.sizeY,name..' height not synchronized')
   end
   for _,name in ipairs({'ResizeHandle','ResizeGrip','Title','Compose','Clear','Settings','Status','ScrollTop','ScrollBar','Previous','Page','Next','ViewAll','ViewPlayers','ViewSystem','ViewNpc','ViewCombat'}) do within(name) end
-  for _,name in ipairs({'Compose','Clear','Settings'}) do assert(mainForm.children[name].visible,'header command hidden: '..name) end
-  separate('Compose','Clear');separate('Clear','Settings');separate('DragHandle','Compose')
+  assert(mainForm.children.Compose.visible and mainForm.children.Settings.visible and not mainForm.children.Clear.visible,'header actions do not match the simplified layout')
+  separate('Compose','Settings');separate('Settings','Compact');separate('DragHandle','Compose')
   local views={'ViewAll','ViewPlayers','ViewSystem','ViewNpc','ViewCombat'}
   for i,name in ipairs(views) do
     separate(name,'Status');separate(name,'ServiceAlert')

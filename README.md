@@ -1,8 +1,8 @@
 # LB_Allods_ChatBridge
 
-**巫师之怒玩家聊天翻译助手 · 1.4.0**
+**巫师之怒玩家聊天翻译助手 · 1.4.1**
 
-> 队伍、公会和私聊筛选可从常用栏快速切换；滚动操作更简洁，物品排列更整齐。
+> 界面更清楚，收起面板可查看未读消息；当前翻译服务显示在状态栏。
 
 > 首次安装或升级请先退出旧助手和游戏，再打开新版 EXE 点击“开始翻译”，安装完成后进入游戏。只替换或打开 EXE 不会更新游戏插件。
 
@@ -16,7 +16,7 @@
 
 ## 下载与安装
 
-正式版 v1.3.6 安装包：[EXE](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/latest/download/LB_Allods_ChatBridge-v1.3.6.exe) · [ZIP](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/latest/download/LB_Allods_ChatBridge-v1.3.6.zip) · [所有版本](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases)。v1.4.0 当前为源码候选版本；公开安装包仍以版本下载页为准。
+正式版 v1.3.6 安装包：[EXE](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/latest/download/LB_Allods_ChatBridge-v1.3.6.exe) · [ZIP](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/latest/download/LB_Allods_ChatBridge-v1.3.6.zip) · [所有版本](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases)。v1.4.1 当前为源码候选版本；公开安装包仍以版本下载页为准。
 
 运行环境：Windows，需安装 .NET Framework 4.5 或更高版本。详细的图形化使用帮助已放在 EXE 内，无需另外下载使用说明 TXT。
 
@@ -168,6 +168,7 @@ MyMemory 长消息每段按自身内容选择俄语／英语源语言，已成�
 
 ## 更新记录
 
+- **v1.4.1：**界面布局更清楚，收起面板显示未读数，状态栏显示当前翻译服务。
 - **v1.4.0：**队伍、公会和私聊筛选可从常用栏快速切换；滚动操作更简洁，物品排列更整齐。
 - **v1.3.0–v1.3.20：**改进聊天显示、物品图标和翻译服务。
 - **v1.2.0–v1.2.9：**增加消息分类、未读提醒和物品图标。
@@ -183,11 +184,11 @@ MyMemory 长消息每段按自身内容选择俄语／英语源语言，已成�
 python native/ChatBridgeReturn/build_package.py
 ```
 
-当前版本 1.4.0 的构建产物为：
-- `build/LB_Allods_ChatBridge-v1.4.0/LB_Allods_ChatBridge-v1.4.0.exe`
-- `build/LB_Allods_ChatBridge-v1.4.0.zip`
+当前版本 1.4.1 的构建产物为：
+- `build/LB_Allods_ChatBridge-v1.4.1/LB_Allods_ChatBridge-v1.4.1.exe`
+- `build/LB_Allods_ChatBridge-v1.4.1.zip`
 
-构建清单记录公开输入和产物的 SHA256；历史构建与验证报告按版本保存在 `build/`，只代表各自代码快照。构建产物不提交到源码分支，玩家安装包从版本发布页下载。v1.4.0 的 EXE、程序集和游戏插件版本保持一致；公开安装包尚未发布。
+构建清单记录公开输入和产物的 SHA256；历史构建与验证报告按版本保存在 `build/`，只代表各自代码快照。构建产物不提交到源码分支，玩家安装包从版本发布页下载。v1.4.0 构建与源码仍保存在历史版本中；v1.4.1 的 EXE、程序集和游戏插件版本保持一致，公开安装包尚未发布。
 
 ## 离线验证
 

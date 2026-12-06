@@ -1875,9 +1875,10 @@ local function statusParts()
       queueText=queueText..(state=="processing" and (" / "..bytes("B4FD")) or " ")..tostring(count)..bytes("CCF520D7EEBEC3")..tostring(waiting)..bytes("C3EB")
     end
   end
+  local providerLabel=bytes("B5B1C7B0B7ADD2EBA3BA")..(providerNames[settings.provider] or providerNames.mymemory)
   local hint=bytes(dragAvailable and "416C74CDCFB6AFB1EACCE2" or "B1EACCE2CDCFB6AFD4DDB2BBBFC9D3C3")
   if resizeAvailable then hint=hint.." | "..bytes("D3D2CFC2BDC7C0ADC9EC") end
-  local first,firstRows=composeTextLines(mode.." | "..queueText,statusWidth,uiTextSize(12))
+  local first,firstRows=composeTextLines(mode.." | "..queueText.." | "..providerLabel,statusWidth,uiTextSize(12))
   local second=composeTextLines(hint,statusWidth,uiTextSize(12))
   return compactStatus and firstRows>1 and first or first.."\n"..second,color
 end
@@ -2197,11 +2198,11 @@ function reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
   local visible=not settingsOpen and not reader.dialog and not settings.compact
   local gap=(compactStatus and 4 or 6)/layoutScale;local rowHeight=math.max(30,30/layoutScale)
   local toolY=58+serviceReserve+rowHeight+gap
-  -- Keep frequent player-channel filters beside Search and More. The explicit
-  -- unread-jump button is redundant with the bottom-right scroll controls;
-  -- the unread count remains visible in the footer and compact title.
+  -- Keep frequent player-channel filters beside Search and More. Clearing stays
+  -- inside More so the main header has less visual weight.
   button("ReaderUnread",nil,false)
   button("ReaderChannels",nil,false)
+  button("Clear",nil,false)
   local tools={"ReaderParty","ReaderGuild","ReaderWhisper","ReaderSearch","ReaderTools"}
   local unit=(width-24-4*gap)/5;local x=12
   for _,name in ipairs(tools) do place(child(name),x,toolY,unit,rowHeight);button(name,nil,visible);x=x+unit+gap end
@@ -2211,7 +2212,7 @@ function reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
     button("ReaderGuild",bytes("B9ABBBE1")..(reader.filter=="guild" and " +" or ""),true)
     button("ReaderWhisper",bytes("CBBDC1C4")..(reader.filter=="whisper" and " +" or ""),true)
     button("ReaderSearch",reader.query~="" and bytes("5B785D20CBD1CBF7") or bytes("CBD1CBF7"),true)
-    button("ReaderTools",reader.storageOk==false and bytes("CEB4B1A3B4E6") or reader.locked and bytes("D2D1CBF8B6A8") or bytes("B8FCB6E0"),true)
+    button("ReaderTools",reader.storageOk==false and bytes("CEB4B1A3B4E6") or bytes("B8FCB6E0"),true)
   end
   for _,theme in ipairs(themeOrder) do local w=child(theme.prefix.."ReaderPanel");if w then pcall(function() w:SetFade(reader.opacity) end) end end
   for _,name in ipairs({"DragHandle","ResizeHandle"}) do local w=child(name);if w then pcall(function() w:SetTransparentInput(reader.locked) end) end end
@@ -2222,7 +2223,7 @@ function reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
   local statusPlacement=child("Status"):GetPlacementPlain()
   local y=math.max(68+serviceReserve,(statusPlacement.posY+statusPlacement.sizeY+10)/scale)
   themedPanels("SettingsPanel",8,y-8/scale,width-16,height-y-4/scale,true)
-  local titles={message=bytes("CFFBCFA2B2D9D7F7"),copy=bytes("B8B4D6C6CEC4B1BE"),search=bytes("CBD1CBF7B1A3C1F4B5C4C1C4CCEC"),channels=bytes("D7D4B6A8D2E5C6B5B5C0D7E9BACF"),tools=bytes("D4C4B6C1B9A4BEDF"),medal=bytes("B3C9BECDCFEAC7E9")}
+  local titles={message=bytes("CFFBCFA2B2D9D7F7"),copy=bytes("B8B4D6C6CEC4B1BE"),search=bytes("CBD1CBF7B1A3C1F4B5C4C1C4CCEC"),channels=bytes("D7D4B6A8D2E5C6B5B5C0D7E9BACF"),tools=bytes("B8FCB6E0"),medal=bytes("B3C9BECDCFEAC7E9")}
   local titleHeight=(uiFont(17,18)+6)/scale
   label("ReaderTitle",titles[reader.dialog] or "",17,colors.accent);place(child("ReaderTitle"),28,y,width-56,titleHeight)
   local hint=reader.notice~="" and reader.notice or reader.storageOk==false and bytes("BDC7C9ABC6ABBAC3B1A3B4E6CAA7B0DCA3ACB1BEB4CEC9E8D6C3BDF6D4DAC4DAB4E6D6D0B1A3C1F4") or reader.dialog=="message" and bytes("B8B4D6C6BBF2B2E9BFB4B4CBC8CBCFFBCFA2A3BBBAC3D3D1A1A2C6C1B1CEA1A2D7E9B6D3BDF6D6A7B3D6BFC9C8B7C8CFB5C4CDACB7FEBDC7C9AB")
@@ -2249,11 +2250,12 @@ function reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
     action("ReaderChannels",(reader.filter=="custom" and "[+] " or "")..bytes("D7D4B6A8D2E5"))
     action("ReaderLock",reader.locked and bytes("BDE2CBF8B4B0BFDA") or bytes("CBF8B6A8B4B0BFDA"))
     action("ReaderSession",reader.currentOnly and bytes("BDF6B1BEB4CEBBE1BBB0") or bytes("C8ABB2BFBBE1BBB0"))
+    action("Clear",bytes("C7E5C6C1"))
   end
   local shortViewport=height*scale<280
   local gap=(shortViewport and 4 or 8)/scale
   local controlHeight=(shortViewport and 24 or 30)/scale
-  local cols=reader.dialog=="message" and height*scale<360 and 4 or 3
+  local cols=reader.dialog=="tools" and 2 or reader.dialog=="message" and height*scale<360 and 4 or 3
   local rows=math.ceil(#actions/cols)
   local closeInset=(shortViewport and 8 or 12)/scale
   local closeY=height-closeInset-controlHeight
@@ -2393,7 +2395,8 @@ render=function()
   compactStatus=space.fullVirtualSizeY<420
   -- Timing and the complete movement/resize hint use separate rows. Reserve
   -- for the longest bounded values so ticking never relays out the reader.
-  local _,statusRows=composeTextLines(bytes("B5C8B4FDD6FACAD6C1ACBDD3207C20B6D3C1D03AB4A6C0EDD6D020D2D1D3C3333539393939C3EB202F20B4FD35303030CCF520D7EEBEC3333539393939C3EB"),statusWidth,uiTextSize(12))
+  local statusCapacity=bytes("B5C8B4FDD6FACAD6C1ACBDD3207C20B6D3C1D03AB4A6C0EDD6D020D2D1D3C3333539393939C3EB202F20B4FD35303030CCF520D7EEBEC3333539393939C3EB").." | "..bytes("B5B1C7B0B7ADD2EBA3BA").."Pollinations AI"
+  local _,statusRows=composeTextLines(statusCapacity,statusWidth,uiTextSize(12))
   local _,hintRows=composeTextLines(bytes("B1EACCE2CDCFB6AFD4DDB2BBBFC9D3C3207C20D3D2CFC2BDC7C0ADC9EC"),statusWidth,uiTextSize(12))
   local statusHeight=(compactStatus and math.max(2,statusRows) or statusRows+hintRows)*(uiTextSize(12)+4)+2
   local footerReserve=compactStatus and 34 or 46
@@ -2564,23 +2567,26 @@ render=function()
   themedPanels("ReaderPanel",0,0,width,height,true)
   themedPanels("HeaderPanel",8,2,width-16,settings.compact and 36 or 50+headerExtra,true)
   themedPanels("FilterPanel",8,56+serviceReserve-3,width-16,filterReserve+6,not settings.compact)
-  place(child("DragHandle"),8,4,width-390,32)
-  place(child("Compact"),width-390,4,72,30);button("Compact",settings.compact and bytes("D5B9BFAA") or bytes("CAD5C6F0"),true)
+  local compactX=width-84
+  local settingsX=compactX-102
+  local composeX=settingsX-116
+  place(child("DragHandle"),8,4,math.max(1,composeX-14),32)
+  place(child("Compact"),compactX,4,72,30);button("Compact",settings.compact and bytes("D5B9BFAA") or bytes("CAD5C6F0"),true)
   local colors=uiColors()
-  local titleText="LB_Allods_ChatBridge v"..ADDON_VERSION;local titleColor=colors.accent
+  local titleText=bytes("C1C4CCECB7ADD2EB");local titleColor=colors.accent
   if settings.compact then titleText,titleColor=reader.compactTitle(#reader.availableUnread()) end
   label("Title",titleText,16,titleColor)
-  place(child("Title"),12,5,width-404,math.max(28,22/layoutScale))
+  place(child("Title"),12,5,math.max(1,composeX-20),math.max(28,22/layoutScale))
   if settings.compact then
     place(child("DragHandle"),8,4,width-88,32)
     place(child("Title"),12,5,width-100,28)
     place(child("Compact"),width-80,4,72,30)
   end
-  place(child("Compose"),width-310,4,112,30)
-  button("Compose",(compose.open and "[-] " or "")..bytes(compose.open and "CAD5C6F0B7A2D1D4" or "D6D0CEC4B7A2D1D4"),true)
-  place(child("Clear"),width-190,4,88,30)
-  button("Clear",bytes("C7E5C6C1"),true)
-  place(child("Settings"),width-96,4,88,30)
+  place(child("Compose"),composeX,4,110,30)
+  button("Compose",bytes(compose.open and "CAD5C6F0B7A2D1D4" or "D6D0CEC4B7A2D1D4"),true)
+  place(child("Clear"),width-96,4,84,30)
+  button("Clear",bytes("C7E5C6C1"),false)
+  place(child("Settings"),settingsX,4,96,30)
   button("Settings",(settingsOpen and "[-] " or "")..bytes("C9E8D6C3"),true)
   statusWidth=width-24
   updateStatus()
@@ -2881,6 +2887,7 @@ local function click(p)
   themeMenuOpen=false
   if name=="Refresh" then refresh();return end
   if name=="Clear" then
+    reader.dialog=nil
     for index,row in ipairs(data.rows or {}) do
       if include(tonumber(row.channel) or -1) and reader.matches(row) then
         local id=rowId(row,index)

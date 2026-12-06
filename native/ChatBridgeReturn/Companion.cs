@@ -208,15 +208,17 @@ public sealed partial class App : Form {
         var links=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true,Margin=Padding.Empty};
         links.Controls.Add(ProjectLink("版本下载与完整记录 ↗",Distribution.ProjectUrl+"/releases","打开已发布版本下载与更新记录"));links.Controls.Add(ProjectLink("反馈问题与建议 ↗",Distribution.ProjectUrl+"/issues","打开项目问题反馈"));project.Controls.Add(links);
         var changes=Card(body,"本次更新 · "+Distribution.Version);
-          changes.Controls.Add(Muted("队伍、公会和私聊筛选现可从常用栏快速切换，滚动操作更简洁。"));
-          changes.Controls.Add(Muted("优化物品排列，一行可显示更多物品。"));
+          changes.Controls.Add(Muted("界面布局更清楚，常用频道筛选更直观。"));
+          changes.Controls.Add(Muted("收起面板显示未读数量，状态栏显示当前翻译服务。"));
         aboutHistory=Expandable(body,"历史更新记录");
         string[] versions={
+            "1.4.0 · 聊天筛选与物品显示",
             "1.3.0–1.3.20 · 聊天与物品",
             "1.2.0–1.2.9 · 阅读与图标",
             "0.9.5–1.1.1 · 翻译与交流",
         };
         string[] notes={
+            "增加常用频道筛选，调整聊天记录和物品显示。",
             "改进聊天显示、物品图标和翻译服务切换。",
             "增加消息分类、未读提醒和物品图标。",
             "完善游戏内翻译、中文发言和常用设置。",
