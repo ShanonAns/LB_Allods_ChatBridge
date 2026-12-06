@@ -25,7 +25,7 @@ CHAT_TYPE_WORLD=3087;CHAT_TYPE_CROSS_WORLD=3089;CHAT_TYPE_GUILD_OFFICER=3091
 CHAT_TYPE_EMOTE=3093;CHAT_TYPE_NOTICE=3095
 CHAT_TYPE_CUSTOM_UNKNOWN=3099
 KBF_ALT=2
-local saved,saveFails=nil,false
+local saved,saveFails={theme='native',displayVersion=5},false
 local globalConfigs,globalReads,globalWrites,avatarDisplays,avatarSections={},{},{},{},{}
 local avatarKey='fixture-avatar'
 local avatarReadFails,avatarWriteFalse=false,false
@@ -87,18 +87,19 @@ local w=mainForm.children
 local function bodyValue(line)
   return (line.values.value or ''):gsub('^%[[^%]]+%] ','',1)
 end
-local function assertSelected(names,selected)
+local function assertSelected(names,selected,marker)
+  marker=marker or __SELECTED__
   for _,name in ipairs(names) do
     local text=w[name].values.button_label or ''
-    assert((text:sub(1,4)==__SELECTED__)==(name==selected),'selected marker differs: '..name)
-    assert(not text:sub(5):find(__SELECTED__,1,true),'selected marker repeated: '..name)
+    assert((text:sub(1,#marker)==marker)==(name==selected),'selected marker differs: '..name)
+    assert(not text:sub(#marker+1):find(marker,1,true),'selected marker repeated: '..name)
   end
 end
 assert(w.Compose.variantResets and w.Settings.variantResets,'button fixtures did not apply static variant labels')
 assert(w.Title.values.value==__TITLE__,'display title must include the installed addon version')
 assert(w.Title.placement.posX+w.Title.placement.sizeX<=w.Compose.placement.posX,'versioned title overlaps compose button')
 assert(w.Line1.format:find("fontsize='22'",1,true),'default readable font missing')
-assert(w.Line1.multiline and w.Line1.wrap,'multiline/wrap disabled')
+assert(w.Line1.multiline and not w.Line1.wrap,'native auto-wrap can move text away from the explicitly wrapped item icons')
 assert(logs[1]=='CBRETURN|CHANNEL_COLORS|13','runtime color availability diagnostic missing or incorrect')
 local longFixtureRows=CBReturnData.rows
 CBReturnData.rows={{id='compact-default',who='',orig='',zh='74657874'}}
@@ -106,7 +107,7 @@ assert(loadfile(__BRIDGE__))()
 assert(mainForm.placement.sizeX==700 and mainForm.placement.sizeY<360,'default short-chat window not compact')
 assert(not w.Previous.visible and not w.Next.visible and not w.ScrollBar.visible,'navigation controls should stay hidden while all chat history fits')
 CBReturnData.rows=longFixtureRows;assert(loadfile(__BRIDGE__))()
-for _,name in ipairs({'FontDown','FontUp','Original','Nickname','Timestamp','Channel','ThemeSelect','ThemeNative','ThemeWarm','ThemeIce','ThemeForest','ThemeViolet','ThemeWine','ThemeGraphite','Restore','Refresh'}) do
+for _,name in ipairs({'FontDown','FontUp','ProviderNext','Original','Nickname','Timestamp','Channel','ThemeSelect','ThemeNative','ThemeWarm','ThemeIce','ThemeForest','ThemeViolet','ThemeWine','ThemeGraphite','Restore','Refresh'}) do
   assert(not w[name].visible,'setting button leaked onto reading surface: '..name)
 end
 local function displayed(line)
@@ -149,14 +150,15 @@ for _,name in ipairs(themeButtons) do assert(not w[name].visible,'closed dropdow
 assert(not w.ThemeMenuPanel.visible,'closed theme dropdown leaked its backdrop')
 assert(w.SettingsFooter.values.value:find(__SAVED_LABEL__,1,true),'save hint garbled')
 local card=w.SettingsPanel.placement
-local cardNames={'SettingsTitle','SettingsHint','FontLabel','FontValue','DisplayLabel','ThemeLabel','SettingsFooter','FontDown','FontUp','Original','Nickname','Timestamp','Channel','ThemeSelect','Restore','Refresh'}
+local cardNames={'SettingsTitle','SettingsHint','FontLabel','FontValue','DisplayLabel','ThemeLabel','SettingsFooter','FontDown','FontUp','ProviderNext','Original','Nickname','Timestamp','Channel','ThemeSelect','Restore','Refresh'}
 for _,name in ipairs(cardNames) do
   local p=w[name].placement
   assert(p.posX>=card.posX and p.posY>=card.posY and p.posX+p.sizeX<=card.posX+card.sizeX and p.posY+p.sizeY<=card.posY+card.sizeY,'setting escapes its card: '..name)
 end
 assert(card.posY>w.DragHandle.placement.posY+w.DragHandle.placement.sizeY,'settings backdrop covers drag handle')
 assert(w.Line1.placement.posY>=card.posY+card.sizeY,'reading overlaps settings backdrop')
-assert(w.Original.placement.posY>=w.FontUp.placement.posY+w.FontUp.placement.sizeY and w.Nickname.placement.posY==w.Original.placement.posY and w.Timestamp.placement.posY>=w.Original.placement.posY+w.Original.placement.sizeY and w.Channel.placement.posY==w.Timestamp.placement.posY and w.ThemeSelect.placement.posY>=w.Timestamp.placement.posY+w.Timestamp.placement.sizeY,'settings card is not grouped into font, display and theme rows')
+assert(w.ProviderNext.visible and w.ProviderNext.placement.posY>=w.FontUp.placement.posY+w.FontUp.placement.sizeY and w.DisplayLabel.placement.posY>=w.ProviderNext.placement.posY+w.ProviderNext.placement.sizeY and w.Original.placement.posY>=w.ProviderNext.placement.posY+w.ProviderNext.placement.sizeY and w.Nickname.placement.posY==w.Original.placement.posY and w.Timestamp.placement.posY>=w.Original.placement.posY+w.Original.placement.sizeY and w.Channel.placement.posY==w.Timestamp.placement.posY and w.ThemeSelect.placement.posY>=w.Timestamp.placement.posY+w.Timestamp.placement.sizeY,'settings card is not grouped into font, display and theme rows')
+assert(w.ProviderNext.values.button_label:find(__CURRENT_MYMEMORY__,1,true),'provider control does not identify the current translation service')
 for _,name in ipairs({'DensityLabel','DensitySpacious','DensityCompact','ChannelLabel','ChannelPage','Channel1','Channel2','Channel3','Channel4','Channel5','Channel6','ChannelPrev','ChannelNext','Width','ChannelAll','ChannelPlayers','ChannelNpc'}) do
   assert(not w[name],'removed setting is still generated: '..name)
 end
@@ -232,7 +234,7 @@ local themes={
  {'forest','Forest','ThemeForest','0xFF85DCB4',3},
  {'violet','Violet','ThemeViolet','0xFFD0ADF2',4},
  {'wine','Wine','ThemeWine','0xFFDEADBF',5},
- {'graphite','Graphite','ThemeGraphite','0xFFBCCDE3',6},
+ {'graphite','Graphite','ThemeGraphite','0xFF8BC6FF',6},
 }
 local function assertTheme(selected,settingsVisible)
   assert(saved.theme==selected[1],'theme selection not saved: '..selected[1])
@@ -247,7 +249,7 @@ local function assertTheme(selected,settingsVisible)
     assert(not w[theme[3]].visible,'collapsed theme choice visibility differs: '..theme[3])
     assert(w[theme[3]].variant==selected[5],'theme choice did not adopt selected skin: '..theme[3])
   end
-  for _,name in ipairs({'Compose','Clear','Settings','FontDown','FontUp','Original','Nickname','Timestamp','Channel','ThemeSelect','Restore','Refresh'}) do
+  for _,name in ipairs({'Compose','Clear','Settings','FontDown','FontUp','ProviderNext','Original','Nickname','Timestamp','Channel','ThemeSelect','Restore','Refresh'}) do
     assert(w[name].variant==selected[5],'button retained previous theme skin: '..name)
   end
   if settingsVisible then assert(w.ThemeSelect.visible,'theme selector disappeared') end
@@ -262,7 +264,7 @@ selectTheme('ThemeIce');assert(saved.theme=='ice' and w.Line1.format:find("heade
 selectTheme('ThemeNative');assert(saved.theme=='native' and w.Line1.classValues.channel_style=='LogColorBlue' and w.Title.format:find("color='0xFFE6D3A0'",1,true) and w.Line1.format:find("color='0xFFAAA79F'",1,true),'native channel colors were not restored')
 assert(loadfile(__BRIDGE__))();assert(saved.theme=='native' and saved.showNickname,'player appearance choices did not persist on reload');click('Settings')
 for key in pairs(saved) do
-  assert(key=='fontSize' or key=='showOriginal' or key=='showNickname' or key=='showTimestamp' or key=='showChannel' or key=='theme' or key=='displayVersion' or key=='partX' or key=='partY' or key=='remoteRevision' or key=='inlineVersion' or key=='clearedIds' or key=='windowWidth' or key=='windowHeight' or key=='view' or key=='viewVersion' or key=='showRoutine','unexpected private setting')
+  assert(key=='fontSize' or key=='showOriginal' or key=='showNickname' or key=='showTimestamp' or key=='showChannel' or key=='theme' or key=='displayVersion' or key=='partX' or key=='partY' or key=='remoteRevision' or key=='inlineVersion' or key=='clearedIds' or key=='windowWidth' or key=='windowHeight' or key=='view' or key=='viewVersion' or key=='showRoutine' or key=='compact' or key=='provider' or key=='providerCycleCursor' or key=='providerRequested' or key=='providerRequestRevision' or key=='providerRequestStartedAtMs' or key=='providerNotice','unexpected private setting')
 end
 -- Mixed reading uses one immutable chronological source list. The default
 -- comprehensive view retains conversations/important notices without loot/XP
@@ -356,7 +358,7 @@ assert(collect()=='AAABBBWARNDAILYLOOTCCCFRIENDUNKNOWNSHOUTERROR','temporary cat
 saved.channel='npc';saved.fontSize=22;saved.density='compact';saved.densityVersion=2;saved.wide=true;saved.hiddenChannels={[999]=true};saved.pendingChannels={[999]=true};saved.partX=0.08;saved.partY=0.16
 saved.view=nil;saved.viewVersion=nil;saved.showRoutine=nil;saved.showCombat=nil
 assert(loadfile(__BRIDGE__))()
-assert(saved.channel==nil and saved.hiddenChannels==nil and saved.pendingChannels==nil and saved.fontSize==22 and saved.wide==nil and saved.partX==0.08 and saved.partY==0.16 and saved.theme=='native' and saved.showNickname and saved.density==nil and saved.displayVersion==3 and mainForm.placement.sizeX==700,'removed density/width/filter preferences were not migrated')
+assert(saved.channel==nil and saved.hiddenChannels==nil and saved.pendingChannels==nil and saved.fontSize==22 and saved.wide==nil and saved.partX==0.08 and saved.partY==0.16 and saved.theme=='native' and saved.showNickname and saved.density==nil and saved.displayVersion==5 and mainForm.placement.sizeX==700,'removed density/width/filter preferences were not migrated')
 assert(saved.view=='all' and saved.viewVersion==1 and saved.showRoutine==false and saved.showCombat==nil and collect()==defaultMixed,'new mixed reading defaults were not migrated independently of old NPC preferences')
 assert(w.Line1.format:find("fontsize='22'",1,true),'migrated font not applied')
 saved.view='invalid-view';assert(loadfile(__BRIDGE__))()
@@ -582,9 +584,9 @@ click('Clear')
 assert(bodyValue(w.Line1)==__WAITING__ and not w.Line2.visible,'clear did not hide current rows immediately')
 assert(#saved.clearedIds==2 and #CBReturnData.rows==2,'clear changed source history or did not save row IDs')
 assert(saved.clearedIds[1]=='new' and saved.clearedIds[2]=='old','clear stored something other than stable IDs')
-assertSelected({'Clear'},'Clear')
-events.EVENT_SECOND_TIMER();assertSelected({'Clear'},'Clear')
-events.EVENT_SECOND_TIMER();assertSelected({'Clear'},nil)
+assertSelected({'Clear'},'Clear',__ACTION__)
+events.EVENT_SECOND_TIMER();assertSelected({'Clear'},'Clear',__ACTION__)
+events.EVENT_SECOND_TIMER();assertSelected({'Clear'},nil,__ACTION__)
 assert(bodyValue(w.Line1)==__WAITING__,'cleared rows returned when confirmation expired')
 assert(loadfile(__BRIDGE__))()
 assert(bodyValue(w.Line1)==__WAITING__ and not w.Line2.visible,'cleared rows returned after self reload')
@@ -592,12 +594,12 @@ CBReturnData.rowOrder='oldest-first';CBReturnData.rows[#CBReturnData.rows+1]={id
 assert(loadfile(__BRIDGE__))()
 assert(bodyValue(w.Line1)=='new' and not w.Line2.visible,'new same-text row was hidden after clearing')
 click('Settings');click('Restore')
-assert(#saved.clearedIds==2 and bodyValue(w.Line1)=='new' and saved.theme=='native' and saved.showNickname and saved.density~='compact','restore defaults undid clear or did not reset appearance')
-assertSelected({'Restore'},'Restore')
-events.EVENT_SECOND_TIMER();assertSelected({'Restore'},'Restore')
-events.EVENT_SECOND_TIMER();assertSelected({'Restore'},nil)
+assert(#saved.clearedIds==2 and bodyValue(w.Line1)=='new' and saved.theme=='graphite' and saved.showNickname and saved.density~='compact','restore defaults undid clear or did not reset appearance')
+assertSelected({'Restore'},'Restore',__ACTION__)
+events.EVENT_SECOND_TIMER();assertSelected({'Restore'},'Restore',__ACTION__)
+events.EVENT_SECOND_TIMER();assertSelected({'Restore'},nil,__ACTION__)
 assert(w.FontValue.values.value==tostring(saved.fontSize),'font display is synchronized')
-click('ThemeSelect');assertSelected(themeButtons,'ThemeNative');click('ThemeSelect')
+click('ThemeSelect');assertSelected(themeButtons,'ThemeGraphite');click('ThemeSelect')
 assert(bodyValue(w.Line1)=='new','restore confirmation expiry changed current chat')
 click('Settings')
 -- The one-time inline migration enables originals while preserving later
@@ -681,7 +683,7 @@ local failure=false
 for _,entry in ipairs(logs) do if entry:find('DISPLAY_SAVE_FAILED',1,true) then failure=true end end
 assert(failure,'save failure not logged')
 saveFails=false;click('Restore')
-assert(saved.fontSize==22 and saved.showOriginal and saved.wide==nil and saved.channel==nil and saved.displayVersion==3,'one-click defaults failed')
+assert(saved.fontSize==22 and saved.showOriginal and saved.wide==nil and saved.channel==nil and saved.displayVersion==5 and saved.theme=='graphite','one-click defaults failed')
 for i=1,5 do events.EVENT_SECOND_TIMER() end
 local heartbeat=false
 for _,entry in ipairs(logs) do if entry=='CBRETURN|HEARTBEAT|fixture|0|0' then heartbeat=true end end
@@ -720,7 +722,9 @@ do
     if name=='LB_Allods_ChatBridgeReader' then error('fixture anchor save unavailable') end
     return nativeAvatarWrite(name,value)
   end
-  CBReturnData.rows={{channel=77,who='',zh=__CHINESE_HEX__,orig=''}}
+  -- Keep this fixture longer than the current page budget at every font
+  -- selected above; the assertion below must exercise a genuinely historical page.
+  CBReturnData.rows={{channel=77,who='',zh=__CHINESE_HEX__..__CHINESE_HEX__,orig=''}}
   assert(loadfile(__BRIDGE__))();click('Previous')
   for i=1,10 do events.EVENT_SECOND_TIMER() end
   assert(reloads==3,'automatic reload interrupted history with an unsaved anchor')
@@ -740,13 +744,16 @@ events.EVENT_SECOND_TIMER();assert(reloads==6,'maximum sixty-second interval mis
 -- after closing the card without losing the current source rows.
 converter.fullVirtualSizeX=600;converter.fullVirtualSizeY=320
 assert(loadfile(__BRIDGE__))();click('Settings')
-assert(w.SettingsPanel.visible and mainForm.placement.sizeY<=320 and mainForm.placement.posY+mainForm.placement.sizeY<=320,'low-screen settings escaped screen')
+local activeSettingsPanel=w[(saved.theme=='graphite' and 'Graphite' or saved.theme=='native' and '' or saved.theme:sub(1,1):upper()..saved.theme:sub(2))..'SettingsPanel']
+assert(activeSettingsPanel and activeSettingsPanel.visible,'low-screen settings card is hidden')
+assert(mainForm.placement.sizeY<=320,'low-screen settings increased window beyond the screen')
+assert(mainForm.placement.posY+mainForm.placement.sizeY<=320,'low-screen settings moved below the screen')
 local restoreChoice=w.Restore.placement;local refreshChoice=w.Refresh.placement
 assert(restoreChoice.posX+restoreChoice.sizeX<=refreshChoice.posX,'narrow settings restore control overlaps refresh')
 for i=1,12 do assert(not w['Line'..i].visible,'low-screen card overlaps reading rows') end
 assert(not w.Page.visible and not w.Previous.visible and not w.Next.visible,'low-screen pagination overlaps settings card')
 click('Settings')
-assert(not w.SettingsPanel.visible and w.Line1.visible and w.Line1.placement.posY>=w.Status.placement.posY+w.Status.placement.sizeY and mainForm.placement.sizeY<=320,'low-screen reading did not resume below the wrapped status')
+assert(not activeSettingsPanel.visible and w.Line1.visible and w.Line1.placement.posY>=w.Status.placement.posY+w.Status.placement.sizeY and mainForm.placement.sizeY<=320,'low-screen reading did not resume below the wrapped status')
 assert(w.Title.values.value==__TITLE__ and w.Title.placement.sizeX>0,'narrow-screen title lost its version')
 assert(w.Title.placement.posX+w.Title.placement.sizeX<=w.Compose.placement.posX,'narrow-screen versioned title overlaps compose button')
 print('PASS: chronological chat and legacy order, persistent clear with new same-text records, safe bracketed inline originals, native ChatLog CSS/default/custom colors with lazy constants and denied-access fallbacks, player-configurable font/nickname/seven transparent themes with a collapsible dropdown, fixed comfortable spacing, persistent settings and migration, mixed chronological player/system/NPC views with optional routine and separate combat, removed combat opt-in migration, explicit person-message action, display-only passthrough, compact transparent reading, low-screen layout, transparent compact UI, Alt-only official scaled drag/drop/cancel/persistence, remote font revision, category-scoped clear without source-history mutation, lossless CP936 pagination, configurable 2..60s safe auto-refresh')
@@ -759,7 +766,7 @@ local function click(name) reactions.button_click{widget=mainForm.children[name]
 local function fresh(width,height,total,realScale,font)
   avatarSections={}
   saved={fontSize=font or 22,showOriginal=false,showNickname=false,showChannel=false,theme='native',
-    inlineVersion=1,displayVersion=3,windowWidth=width,windowHeight=height,partX=0.02,partY=0.12}
+    inlineVersion=1,displayVersion=5,windowWidth=width,windowHeight=height,partX=0.02,partY=0.12}
   CBReturnComposeMemory=nil
   converter={fullVirtualSizeX=1920,fullVirtualSizeY=1080,realSizeX=1920*(realScale or 1),realSizeY=1080*(realScale or 1)}
   local rows={};for index=1,total do rows[index]={id='scroll-'..index,channel=77,who='',orig='',zh=hex('message-'..index)} end
@@ -836,8 +843,7 @@ local function geometry()
     if q.sizeY>1 then assert(t.sizeY<q.sizeY,'scrollable history has no thumb travel') end
     local w=mainForm.children
     assert(w.ScrollTop.placement.posY+w.ScrollTop.placement.sizeY<=p.posY+1,'top arrow overlaps track')
-    assert(p.posY+p.sizeY<=w.ScrollLatest.placement.posY+1,'track overlaps latest arrow')
-    assert(w.ScrollLatest.placement.posY+w.ScrollLatest.placement.sizeY<=w.Page.placement.posY+1,'latest arrow overlaps footer')
+    assert(p.posY+p.sizeY<=w.Page.placement.posY+1,'track overlaps footer')
     local first,total=viewport();assert(total==80,'scroll fixture unexpectedly reflowed short messages')
     assert(slider.stepsCount>=1 and slider:GetPos()==first-1,'native slider position and visible rows differ')
     local pageRows=total-slider.stepsCount
@@ -869,7 +875,7 @@ for _,realScale in ipairs({1,2}) do
       dragTo(math.floor(slider.stepsCount/2));local middle=viewport();assert(middle==slider:GetPos()+1,'middle drag did not update visible rows');geometry()
       click('Previous');dragTo(2);assert(viewport()==3,'previous-page navigation blocked slider drag')
       click('Next');dragTo(1);assert(viewport()==2,'next-page navigation blocked slider drag')
-      click('ScrollLatest');assert(slider:GetPos()==slider.stepsCount,'latest button failed to sync thumb');geometry()
+      dragTo(slider.stepsCount);assert(viewport()==slider:GetPos()+1,'scrollbar drag to the end failed to show latest rows');geometry()
       before=renderCount();reactions.reader_wheel_down();assert(renderCount()==before,'bottom wheel boundary rerendered')
       click('Settings');local bar=controls();geometry()
       if bar:IsVisibleEx() then
@@ -913,7 +919,7 @@ for _,total in ipairs({0,1,2}) do
   fresh(700,390,total);local bar,slider,thumb=controls()
   assert(not bar:IsVisibleEx() and not slider:IsVisibleEx() and not thumb:IsVisibleEx(),'fitting chat exposed scrollbar templates')
 end
-print('PASS: native scrollbar hierarchy, inherited visibility, partial placements and BOTH stretching, right edge geometry across 1x/2x and 420..875px, font22/30 footer bounds with a clear newer-button/corner gap, proportional thumbs including short tracks, wheel/drag/page transitions, top/latest limits, settings/composer bounds, stale reactions and bounded synchronous/asynchronous echoes')
+print('PASS: native scrollbar hierarchy, inherited visibility, partial placements and BOTH stretching, right edge geometry across 1x/2x and 420..875px, font22/30 footer bounds with a clear newer-button/corner gap, proportional thumbs including short tracks, wheel/drag/page transitions, top/end limits, settings/composer bounds, stale reactions and bounded synchronous/asynchronous echoes')
 '''
 
 
@@ -940,7 +946,7 @@ end
 local function inactive(value) expect(value);absent(__STATUS_ACTIVE__);red() end
 local function fresh(options)
   options=options or {};sequence=sequence+1;clockMs=1796083200000;avatarSections={}
-  saved={fontSize=22,showOriginal=false,showNickname=false,showChannel=false,theme='native',inlineVersion=1,displayVersion=3,
+  saved={fontSize=22,showOriginal=false,showNickname=false,showChannel=false,theme='native',inlineVersion=1,displayVersion=5,
     windowWidth=options.width or 700,windowHeight=options.height or 390,partX=0.02,partY=0.12}
   CBReturnComposeMemory=nil;mainForm=__FORM__
   common.GetLocalDateTimeMs=function() return clockMs end
@@ -1200,7 +1206,7 @@ local function reload()
 end
 local function fresh(rows,options)
   options=options or {};sequence=sequence+1;avatarSections={}
-  saved={fontSize=22,showOriginal=options.original==true,showNickname=false,theme='native',displayVersion=3,
+  saved={fontSize=22,showOriginal=options.original==true,showNickname=false,theme='native',displayVersion=5,
     inlineVersion=1,clearedIds={},partX=0.02,partY=0.12}
   converter={fullVirtualSizeX=1920,fullVirtualSizeY=1080,realSizeX=3840,realSizeY=2160}
   CBReturnData={revision='items-'..sequence,capture=true,auto=options.auto==true,refreshSeconds=2,rowOrder='oldest-first',rows=rows}
@@ -1408,15 +1414,14 @@ do
 end
 do
   -- Exact equipment paging can leave only one item on the final automatic
-  -- page. Keep room for both arrows and the native track in that small frame.
+  -- page. Keep room for the top arrow and native track in that small frame.
   local rows={};for index=1,13 do rows[index]=itemRow(4101,'Sword');rows[index].id='single-last-'..index end
   fresh(rows);button('Previous');button('Next')
   assert((w.Page.values.value or ''):match('13/13$') and w.Line1.visible and not w.Line2.visible,'single-row item final page was not exercised')
   local bar=w.ScrollBar;local track=bar:GetChildUnchecked('__Slider');local thumb=track:GetChildUnchecked('__Button')
   assert(bar:IsVisibleEx() and track:IsVisibleEx(),'single-row final page lost scrollbar')
   assert(w.ScrollTop.placement.posY+w.ScrollTop.placement.sizeY<=bar.placement.posY+1,'single-row page top arrow overlaps track')
-  assert(bar.placement.posY+bar.placement.sizeY<=w.ScrollLatest.placement.posY+1,'single-row page track overlaps latest arrow')
-  assert(w.ScrollLatest.placement.posY+w.ScrollLatest.placement.sizeY<=w.Page.placement.posY+1,'single-row page latest arrow overlaps footer')
+  assert(bar.placement.posY+bar.placement.sizeY<=w.Page.placement.posY+1,'single-row page track overlaps footer')
   assert(thumb.placement.sizeY<track.placement.sizeY,'single-row page has no thumb travel')
 end
 
@@ -1539,6 +1544,40 @@ assert(not globalWrites[DISPLAY],'avatar save failure attempted global display p
 userMods.GetAvatarConfigSection=nativeGet;userMods.SetAvatarConfigSection=nativeSet;reload()
 assert(saved.fontSize==30 and #saved.clearedIds==0 and secondSaved.fontSize==24,'avatar failure tests corrupted either role')
 print('PASS: independent avatar DISPLAY state, first-read-only legacy appearance migration without clear/private/highlight state, role-isolated clear IDs, throwing/false/unavailable save reporting and no global fallback after read/write failures')
+'''
+
+
+THEME_MIGRATION_HARNESS = r'''
+local function reload() assert(loadfile(__BRIDGE__))() end
+local function click(name) reactions.button_click{widget=mainForm.children[name]} end
+local function assertThemeMenu(selected)
+  local w=mainForm.children
+  if not w.SettingsTitle.visible then click('Settings') end
+  click('ThemeSelect')
+  local names={'ThemeNative','ThemeWarm','ThemeIce','ThemeForest','ThemeViolet','ThemeWine','ThemeGraphite'}
+  for _,name in ipairs(names) do
+    local text=w[name].values.button_label or ''
+    assert((text:sub(1,4)=='[+] ')==(name==selected),'theme selection differs: '..name)
+  end
+  click('ThemeSelect')
+end
+local w=mainForm.children
+-- New installs use graphite. Existing v1.3 native-theme records are migrated,
+-- while an explicitly versioned native preference remains untouched.
+saved=nil
+CBReturnData={revision='theme-default',rowOrder='oldest-first',rows={}}
+reload()
+assert(w.Title.format:find("color='0xFF8BC6FF'",1,true),'new-install default theme is not graphite')
+assertThemeMenu('ThemeGraphite')
+saved={theme='native',displayVersion=3}
+reload()
+assert(saved.theme=='graphite' and saved.displayVersion==5,'legacy native appearance was not migrated to graphite')
+assertThemeMenu('ThemeGraphite')
+saved={theme='native',displayVersion=5,inlineVersion=1,showNickname=true,showTimestamp=false,showChannel=true,viewVersion=1,view='all',showRoutine=false}
+reload()
+assert(saved.theme=='native' and w.Title.format:find("color='0xFFE6D3A0'",1,true),'explicit current native theme was not preserved')
+assertThemeMenu('ThemeNative')
+print('PASS: graphite default and legacy-theme migration, preserving an explicitly versioned native theme')
 '''
 
 
@@ -1741,7 +1780,7 @@ checkLine(w.Line1,'spouse missing whisper constant',nil,'0xFFF5F1E7')
 saved.view='system';saved.showOriginal=false
 for _,theme in ipairs({'native','warm','ice','forest','violet','wine','graphite'}) do
   saved.theme=theme;row(-10100,'system_progress_destiny',string.rep('word ',500))
-  reactions.button_click{widget=w.ScrollLatest}
+  local bar=w.ScrollBar;local slider=bar:GetChildUnchecked('__Slider');slider:SetPos(slider.stepsCount);reactions.reader_scroll_changed{widget=slider}
   local pages=0
   for iteration=1,100 do
     pages=pages+1
@@ -1831,7 +1870,9 @@ def main():
                   '__LATIN_WRAP_HEX__': fixture.literal(('Hello friends welcome to the next dungeon party! ' * 9).encode('gbk').hex().upper()),
                   '__MIXED_WRAP__': fixture.lua_bytes(('中文【物品：星辉法杖】 （全角１） Привет Ёжик WWW αβγ ' * 25).encode('gbk')),
                   '__WAITING__': fixture.lua_bytes('暂无此类消息'.encode('gbk')),
-                  '__SELECTED__': fixture.literal('[x] '),
+                  '__SELECTED__': fixture.literal('[+] '),
+                  '__ACTION__': fixture.literal('[x] '),
+                  '__CURRENT_MYMEMORY__': fixture.lua_bytes('当前翻译：MyMemory'.encode('gbk')),
                   '__EXPANDED__': fixture.literal('[-] '),
                   '__ROUTINE_LABEL__': fixture.lua_bytes('综合显示日常'.encode('gbk')),
                   '__PEER_LABEL__': fixture.lua_bytes('查看此人消息'.encode('gbk')),
@@ -1849,13 +1890,21 @@ def main():
         color_test = directory / 'display_native_colors.lua'
         color_test.write_text(color_text, encoding='ascii')
         subprocess.run([str(fixture.COMPILER), str(color_test)], check=True)
-        avatar_text = HARNESS.split("CBReturnData={revision='fixture'", 1)[0] + AVATAR_HARNESS
+        harness_prefix = HARNESS.split("CBReturnData={revision='fixture'", 1)[0]
+        avatar_text = harness_prefix + 'saved=nil\n' + AVATAR_HARNESS
         avatar_text = avatar_text.replace('__FORM__', widget_expression(addon / 'MainForm.(WidgetForm).xdb'))
         for key, value in values.items():
             avatar_text = avatar_text.replace(key, value)
         avatar_test = directory / 'display_avatar.lua'
         avatar_test.write_text(avatar_text, encoding='ascii')
         subprocess.run([str(fixture.COMPILER), str(avatar_test)], check=True)
+        theme_text = harness_prefix + THEME_MIGRATION_HARNESS
+        theme_text = theme_text.replace('__FORM__', widget_expression(addon / 'MainForm.(WidgetForm).xdb'))
+        for key, value in values.items():
+            theme_text = theme_text.replace(key, value)
+        theme_test = directory / 'display_theme_migration.lua'
+        theme_test.write_text(theme_text, encoding='ascii')
+        subprocess.run([str(fixture.COMPILER), str(theme_test)], check=True)
         item_text = HARNESS.split("CBReturnData={revision='fixture'", 1)[0] + ITEM_HARNESS
         item_text = item_text.replace('__FORM__', widget_expression(addon / 'MainForm.(WidgetForm).xdb'))
         for key, value in values.items():
@@ -1954,7 +2003,7 @@ def main():
                 assert ref.tag not in ('sourceFile', 'sourceFileCRC'), 'editor-only texture reference bundled'
         assert "shadow='1'" in (addon / 'ButtonFormat.txt').read_text(encoding='utf-16')
         modern_format = (addon / 'ModernButtonFormat.txt').read_text(encoding='utf-16')
-        assert "shadow='0'" in modern_format and "color='0xFF2A1D24'" in modern_format, 'pastel theme buttons lost their clear dark labels'
+        assert "shadow='0'" in modern_format and "color='0xFF172A3A'" in modern_format, 'pastel theme buttons lost their clear dark labels'
     print('PASS: framed reader and settings backdrops, seven locally embedded button skins, explicit stacking, generated XDB references and ASCII-only Lua. Lua fixture only; live-game visuals remain to confirm.')
 
 

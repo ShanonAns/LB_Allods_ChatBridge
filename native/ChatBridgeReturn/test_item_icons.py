@@ -56,6 +56,7 @@ local function textWidth(value,size)
 end
 local function extend(widget,metricContract)
   local setVal,setFormat,setStyle=widget.SetVal,widget.SetFormat,widget.SetTextStyle
+  local show=widget.Show
   local getSmart,reposition=widget.GetSmartPlacementPlain,widget.Reposition
   widget._fixtureIconMetric=metricContract==true or widget:GetWidgetDesc().name=='ItemIconMetric'
   for _,name in ipairs({'SetMultiline','SetWrapText','SetEllipsis','SetLinespacing','SetAlignY'}) do
@@ -63,6 +64,10 @@ local function extend(widget,metricContract)
   end
   function widget:SetVal(name,value) self.textFrame=frameNumber;return setVal(self,name,value) end
   function widget:SetFormat(value) self.textFrame=frameNumber;return setFormat(self,value) end
+  function widget:Show(value)
+    if not value then self.hideWrites=(self.hideWrites or 0)+1 end
+    return show(self,value)
+  end
   function widget:SetTextStyle(value)
     local result=setStyle(self,value)
     self.textFrame=frameNumber;self.styleRebuilds=(self.styleRebuilds or 0)+1
@@ -116,6 +121,7 @@ local function extend(widget,metricContract)
     assert(self.resourceType=='WidgetPanel','texture assigned to a nontexture template')
     assert(value==nil or (type(value)=='table' and value.fixtureTexture),'nonnative texture transported to UI')
     if self.failTexture then error('fixture texture unavailable') end
+    self.textureWrites=(self.textureWrites or 0)+1
     self.texture=value
   end
 end
@@ -281,16 +287,18 @@ local function frames()
     count=count+1;assert(count<200,'frame handler did not retire')
     frameNumber=frameNumber+1;rectReads=0;frameItemReads=0;inFrame=true
     frameHandler(frameContext,16,frameNumber*16)
-    inFrame=false;assert(rectReads<=2,'unbounded icon measurements per frame')
-    assert(frameItemReads<=1,'more than one native item revalidated per frame')
+    -- One shared base measurement plus at most eight visible-item probes.
+    -- Keep the native-query budget independent of total pending icon count.
+    inFrame=false;assert(rectReads<=9,'unbounded icon measurements per frame')
+    assert(frameItemReads<=8,'more than eight native items revalidated per frame')
   end
   return count
 end
 local function icons()
   local result={}
   for index=1,768 do
-    local icon=w['ItemIcon'..index];if not icon then break end
-    if icon.visible then result[#result+1]=icon end
+    local icon=w['ItemIcon'..index]
+    if icon and icon.visible then result[#result+1]=icon end
   end
   return result
 end
@@ -301,6 +309,62 @@ local function renderedLine(line)
     parts[#parts+1]=type(value)=='table' and value:GetText() or value or ''
   end
   return table.concat(parts)
+end
+local function rowIconGaps(line)
+  local count=0
+  for key in (line.format or ''):gmatch("<r name='([^']+)' parsing='no'/>") do
+    local value=line.values[key]
+    if type(value)=='table' and value.fixtureLink and value:GetText()==gapText then count=count+1 end
+  end
+  return count
+end
+local function assertVisibleLineWidths()
+  for index=1,12 do
+    local line=w['Line'..index]
+    if line.visible then
+      local size=tonumber((line.format or ''):match("fontsize='(%d+)'"))
+      local actual=textWidth(renderedLine(line),size)
+      assert(actual<=line.placement.sizeX+0.75,
+        'estimated wrapping let actual text exceed the native row width: '..actual..'/'..line.placement.sizeX)
+    end
+  end
+end
+-- Do not equate concatenating replacement strings with the game's glyph
+-- layout. In particular an isolated rich-run newline can be normalized as
+-- whitespace. Icon-bearing rows must no longer depend on that behavior:
+-- each native row has one physical line, and its gaps share its own origin.
+local function assertRowAnchors()
+  local found,matched=0,{}
+  for index=1,12 do
+    local line=w['Line'..index]
+    if line.visible then
+      local size=tonumber((line.format or ''):match("fontsize='(%d+)'"))
+      local prefix=''
+      for key in (line.format or ''):gmatch("<r name='([^']+)' parsing='no'/>") do
+        local value=line.values[key]
+        local text=type(value)=='table' and value:GetText() or value or ''
+        if type(value)=='table' and value.fixtureLink and text==gapText then
+          assert(not renderedLine(line):find('\n',1,true),
+            'multi-item rich text still relies on an internal replacement newline')
+          local step=size*converter.fullVirtualSizeY/converter.realSizeY
+          local gap=math.max(1,math.floor(math.min(size,step)*0.06+0.5))
+          local x=line.placement.posX+math.floor(textWidth(prefix,size)+gap+0.5)
+          local aligned
+          for _,icon in ipairs(icons()) do
+            local p=icon.placement
+            local y=line.placement.posY+math.floor((step-p.sizeY)/2+0.5)
+            if not matched[icon] and math.abs(p.posX-x)<=0.6 and math.abs(p.posY-y)<=0.6 then
+              aligned=icon;break
+            end
+          end
+          assert(aligned,'item icon does not share its actual native text row anchor')
+          matched[aligned]=true;found=found+1
+        end
+        prefix=prefix..text:gsub('\n',' ')
+      end
+    end
+  end
+  assert(found==#icons(),'visible item icons and native row reserves disagree')
 end
 local function noProbes()
   assertTemplates()
@@ -320,6 +384,77 @@ local function native(id,name,available)
 end
 nativeItems={};worldMs,playMs=1000000,500000
 native(4101,'Sword');native(4102,'[Sword]');native(4103,cjkName)
+-- The earlier sparse layout had no two-item cap, but its width budget wrapped
+-- short links well before the native row was full. At the normal reader width
+-- and font, four two-glyph names plus the channel prefix must remain together.
+-- The native icon gap stays fullwidth; only the separator BETWEEN links is a
+-- normal space. Preserve every link, label and stack-like suffix verbatim.
+do
+  native(4801,cjkName)
+  local object=itemOpening..'['..cjkName..']'..itemClosing
+  local source,objects={},{}
+  for index=1,4 do
+    source[#source+1]=object
+    objects[#objects+1]=record((index-1)*#object+1,#object,4801)
+  end
+  local body=table.concat(source)
+  fresh({{id='four-short-items',channel=CHAT_TYPE_PARTY,who='',orig='',zh=encoded(body),
+    translatedObjects=table.concat(objects,';')}})
+  saved.windowWidth=700;saved.windowHeight=900;saved.fontSize=22;saved.showChannel=true
+  reload();frames()
+  assert(rowIconGaps(w.Line1)==4,
+    'four short item links did not fit on the default-size first row with channel prefix: '..renderedLine(w.Line1))
+  local visible=renderedLine(w.Line1)
+  local separators,position=0,1
+  while true do
+    local found=visible:find('] [',position,true)
+    if not found then break end
+    separators=separators+1;position=found+3
+  end
+  assert(separators==4,'adjacent item links do not use compact single-space separators: '..visible)
+  local plainVisible=visible:gsub(gapText,'')
+  assert(select(2,plainVisible:gsub('%['..cjkName..'%]',''))==4
+    and select(2,visible:gsub('%['..gapText,' '))==4,
+    'four-item row lost item labels or native icon links')
+  assertRowAnchors();assertVisibleLineWidths();noProbes()
+
+  -- Six CJK glyphs still pack three at 22px when no channel prefix consumes
+  -- the row. Long names must wrap as whole item links, not clip or orphan icons.
+  local longName=string.rep(cjkName,3);native(4802,longName)
+  local longObject=itemOpening..'['..longName..']'..itemClosing
+  source,objects={},{}
+  for index=1,3 do
+    source[#source+1]=longObject
+    objects[#objects+1]=record((index-1)*#longObject+1,#longObject,4802)
+  end
+  fresh({{id='three-long-items',channel=CHAT_TYPE_PARTY,who='',orig='',zh=encoded(table.concat(source)),
+    translatedObjects=table.concat(objects,';')}})
+  saved.windowWidth=700;saved.windowHeight=900;saved.fontSize=22;saved.showChannel=false
+  reload();frames()
+  assert(rowIconGaps(w.Line1)==3,'three long item links did not fit one row without channel prefix')
+  local longVisible=renderedLine(w.Line1):gsub(gapText,'')
+  assert(select(2,longVisible:gsub(longName,''))==3,'long item names were clipped, split or duplicated')
+  assertVisibleLineWidths();assertRowAnchors();noProbes()
+
+  -- Smaller type should expose more usable room without changing the saved
+  -- row width or losing any of the eight linked labels.
+  local compactRows={};objects={}
+  for index=1,8 do
+    compactRows[#compactRows+1]=object
+    objects[#objects+1]=record((index-1)*#object+1,#object,4801)
+  end
+  local compactText=table.concat(compactRows)
+  fresh({{id='font-density',channel=CHAT_TYPE_PARTY,who='',orig='',zh=encoded(compactText),
+    translatedObjects=table.concat(objects,';')}})
+  saved.windowWidth=700;saved.windowHeight=900;saved.fontSize=14;saved.showChannel=false
+  reload();frames();local smallFontGaps=rowIconGaps(w.Line1)
+  assert(smallFontGaps==8,'smaller reading font did not allow all eight short links on one row')
+  assertRowAnchors();assertVisibleLineWidths();noProbes()
+  saved.fontSize=22;reload();frames();local regularFontGaps=rowIconGaps(w.Line1)
+  assertRowAnchors();assertVisibleLineWidths();noProbes()
+  assert(regularFontGaps<smallFontGaps and regularFontGaps>=4,
+    'row density did not respond to the selected font size')
+end
 do
   local row=itemRow(4101,'Sword');row.orig=row.orig..encoded(' x4');row.zh=row.zh..encoded(' x4')
   local beforeTextRects,beforeSmart=textRectReads,smartMetricReads
@@ -329,10 +464,10 @@ do
   assert(frames()>=2 and #icons()==2,'bilingual item icons were not produced')
   assert(math.abs(icons()[1].placement.posX-icons()[2].placement.posX)>22,
     'different translated/original prefixes collapsed to the same right-edge X')
-  assert(textRectReads==beforeTextRects and smartMetricReads>=beforeSmart+4,
+  assert(textRectReads==beforeTextRects and smartMetricReads>=beforeSmart+3,
     'icon X still relies on a fixed-block GetTextRect instead of actual smart dimensions')
   local lineStyle=w.Line1:GetTextStyle()
-  assert(lineStyle.multiline and lineStyle.wrapText and not lineStyle.ellipsis
+  assert(lineStyle.multiline and not lineStyle.wrapText and not lineStyle.ellipsis
     and lineStyle.lineSpacing==22,'native fixed-line text style was not applied')
   local body='sell [Sword] x4'
   assert(w.Line1.values.value:sub(-#body)==body,'icon changed message name or quantity: '..encoded(w.Line1.values.value))
@@ -458,6 +593,140 @@ do
   assert(list[2].placement.posX>list[1].placement.posX+list[1].placement.sizeX,
     'adjacent item prefixes did not produce independent X positions')
 end
+-- Reproduce the reported transition from two inline items to several wrapped
+-- colored objects. Different item widths and both language sides must keep
+-- every texture on the row containing its actual link, at all supported
+-- reader sizes. A third item cannot silently acquire its own counted newline.
+do
+  for index,name in ipairs({'Sword',cjkName..cjkName,'Potion of restoration',cjkName..' M'}) do
+    native(4900+index,name)
+  end
+  for _,count in ipairs({1,2,3,8,20}) do
+    for _,width in ipairs({420,700,1100}) do
+      for _,font in ipairs({14,22,30}) do
+        local body,objects,labels={},{},{};local offset=1
+        for index=1,count do
+          local id=4900+(index-1)%4+1
+          local name=({'Sword',cjkName..cjkName,'Potion of restoration',cjkName..' M'})[(index-1)%4+1]
+          local object=itemOpening..'['..name..']'..itemClosing
+          body[#body+1]=object;objects[#objects+1]=record(offset,#object,id)
+          labels[#labels+1]='['..name..']'
+          offset=offset+#object
+        end
+        local text=table.concat(body)
+        local row={id='multi-row-anchor',channel=CHAT_TYPE_SAY,who='',orig=encoded('buy '..text),
+          zh=encoded(text),translatedObjects=table.concat(objects,';')}
+        local originalObjects={}
+        for _,value in ipairs(objects) do
+          originalObjects[#originalObjects+1]=value:gsub('^(%d+)',function(first) return tonumber(first)+4 end)
+        end
+        row.objects=table.concat(originalObjects,';')
+        fresh({row},{original=true});saved.windowWidth=width;saved.windowHeight=900;saved.fontSize=font
+        reload();frames();assert(#icons()>0,'multi-item fixture rendered no native textures')
+        local pages,seenPieces=0,{}
+        repeat
+          pages=pages+1;assert(pages<80,'multi-item pagination did not terminate')
+          assertRowAnchors();assertVisibleLineWidths()
+          local first=tonumber((w.Page.values.value or ''):match('(%d+)/%d+$')) or 1
+          for index=1,12 do
+            local line=w['Line'..index]
+            if line.visible then
+              local gaps=0
+              for key in (line.format or ''):gmatch("<r name='([^']+)' parsing='no'/>") do
+                local value=line.values[key]
+                if type(value)=='table' and value.fixtureLink and value:GetText()==gapText then gaps=gaps+1 end
+              end
+              seenPieces[first+index-1]={text=renderedLine(line),gaps=gaps}
+            end
+          end
+          local before=w.Page.values.value;button('Previous');frames()
+          if before==w.Page.values.value then break end
+        until false
+        local allText,totalGaps={},0
+        local last=0;for part in pairs(seenPieces) do last=math.max(last,part) end
+        for part=1,last do
+          assert(seenPieces[part],'multi-item paging skipped a physical row')
+          allText[#allText+1]=seenPieces[part].text;totalGaps=totalGaps+seenPieces[part].gaps
+        end
+        local actual=table.concat(allText):gsub('^%[[^%]]+%] ','',1):gsub(gapText,''):gsub('%s+','')
+        local expected=(table.concat(labels)..' (buy '..table.concat(labels)..')'):gsub('%s+','')
+        assert(actual==expected and totalGaps==2*count,'multi-item paging lost text, item links, or an original/translation side')
+        noProbes()
+      end
+    end
+  end
+end
+-- Repeated three-second managed refreshes retain ALL visible native textures
+-- of a stable many-item row, including before its bounded probe batches finish.
+do
+  local oldGlobal=Global;Global=function(name,value) _G[name]=value end
+  local object=itemOpening..'[Sword]'..itemClosing;local objects={}
+  for index=1,20 do objects[#objects+1]=record((index-1)*#object+1,#object,4101) end
+  local row={id='stable-many-icons',session=encoded('g-500000-1-1'),channel=77,who='',orig='',
+    zh=encoded(string.rep(object,20)),translatedObjects=table.concat(objects,';')}
+  fresh({row},{auto=true});CBReturnData.refreshSeconds=3;saved.windowHeight=900;reload();frames()
+  local stable={}
+  for _,icon in ipairs(icons()) do stable[icon]={texture=icon.texture,binds=icon.textureWrites,hides=icon.hideWrites} end
+  assert(#icons()>8,'refresh fixture did not exercise multiple frame batches')
+  for iteration=1,3 do
+    for tick=1,3 do events.EVENT_SECOND_TIMER() end
+    reload()
+    for icon,before in pairs(stable) do
+      assert(icon.visible and icon.texture==before.texture and icon.textureWrites==before.binds
+        and icon.hideWrites==before.hides,'three-second refresh hid or rebound an existing item texture')
+    end
+    frames();assertRowAnchors()
+    for icon,before in pairs(stable) do
+      assert(icon.visible and icon.textureWrites==before.binds and icon.hideWrites==before.hides,
+        'finished refresh batches flashed a retained item texture')
+    end
+  end
+  Global=oldGlobal
+end
+-- Persist a middle part of one long item message, then append/refresh. Reading
+-- must remain on that part and count the new source once, not once per item.
+do
+  local oldGlobal=Global;Global=function(name,value) _G[name]=value end
+  local name=string.rep(cjkName,4)
+  local object=itemOpening..'['..name..']'..itemClosing;local objects={}
+  native(4999,name)
+  for index=1,32 do objects[#objects+1]=record((index-1)*#object+1,#object,4999) end
+  local row={id='anchored-item-message',sourceId=encoded('capture:items'),channel=77,who='',orig='',
+    zh=encoded(string.rep(object,32)),translatedObjects=table.concat(objects,';')}
+  fresh({row},{auto=true});saved.windowWidth=420;saved.windowHeight=430;saved.fontSize=30
+  reload();frames();assert(w.Previous.visible,'item-anchor fixture did not span pages')
+  button('Previous');frames()
+  local state=avatarSections[avatarKey].LB_Allods_ChatBridgeReader
+  local anchor=copy(state.anchors['all:all']);local before=renderedLine(w.Line1)
+  assert(not anchor.latest and anchor.id==row.id and anchor.part>1,
+    'fixture did not retain a middle item-message part: '..tostring(anchor.latest)..'/'..tostring(anchor.id)..'/'..tostring(anchor.part)..'/'..tostring(w.Page.values.value))
+  CBReturnCaptureObserver{id='capture:new-after-items',channel=CHAT_TYPE_PARTY,kind='player',direction='in'}
+  CBReturnData.rows[#CBReturnData.rows+1]={id='new-after-items',sourceId=encoded('capture:new-after-items'),
+    channel=CHAT_TYPE_PARTY,who='',orig='',zh=encoded('new message')}
+  reload();frames()
+  state=avatarSections[avatarKey].LB_Allods_ChatBridgeReader
+  local after=state.anchors['all:all']
+  assert(renderedLine(w.Line1)==before and after.id==anchor.id and after.part==anchor.part,
+    'append/reload moved the middle part of a multi-item message: '..tostring(anchor.id)..'/'..tostring(anchor.part)..' -> '..tostring(after.id)..'/'..tostring(after.part)..' textSame='..tostring(renderedLine(w.Line1)==before))
+  assert(#state.unread==1 and state.unread[1].id=='capture:new-after-items',
+    'multi-item parts changed source-based unread counts')
+  assertRowAnchors();noProbes()
+  Global=oldGlobal
+end
+-- An item-heavy visible message must span bounded callback batches rather
+-- than performing every native item/text query in one expensive frame.
+do
+  local object=itemOpening..'[Sword]'..itemClosing
+  local objects={}
+  for index=1,20 do objects[#objects+1]=record((index-1)*#object+1,#object,4101) end
+  fresh({{id='many-visible-icons',channel=77,who='',orig='',
+    zh=encoded(string.rep(object,20)),translatedObjects=table.concat(objects,';')}})
+  saved.windowHeight=900;reload()
+  local callbacks=frames()
+  assert(#icons()>8,'batch fixture did not expose enough visible item instances')
+  assert(callbacks>=3,'item-heavy row did not defer native work across bounded frames')
+  noProbes()
+end
 -- Only visible rows may enter the native image API; one identity is shared
 -- across distinct capture timestamps during the same render.
 do
@@ -471,42 +740,61 @@ do
   for index=1,80 do local row=itemRow(4101,'Sword',999900+index,499900+index);row.id='shared-'..index;rows[#rows+1]=row end
   imageReads={};fresh(rows);assert(imageReads[4101]==1,'same identity queried once per captured message instead of per render');frames()
 end
--- An original item deliberately begins on the second physical line.
+-- An original item deliberately begins on the next independently anchored row.
 do
-  local row=itemRow(4101,'Sword');row.zh=encoded(string.rep('X',24));row.translatedObjects=nil
+  -- At 700px/22px font, 38 plain glyphs leave enough room for translated
+  -- continuation but force the appended original item onto its own row.
+  local row=itemRow(4101,'Sword');row.zh=encoded(string.rep('X',38));row.translatedObjects=nil
   fresh({row},{original=true});frames()
-  assert(#icons()==1 and w.Line1.values.original:find('\n',1,true),'fixture did not put the original icon on the second line')
-  local icon=icons()[1];local size=22
-  assert(icon.placement.posY==w.Line1.placement.posY+size+math.floor((size-icon.placement.sizeY)/2),'second-line icon ignored fixed line spacing')
+  assert(#icons()==1 and w.Line2.visible and renderedLine(w.Line2):find(gapText,1,true),
+    'fixture did not put the original icon on its own native row')
+  local icon=icons()[1]
+  local step=22*converter.fullVirtualSizeY/converter.realSizeY
+  assert(icon.placement.posY==w.Line2.placement.posY+math.floor((step-icon.placement.sizeY)/2+0.5),
+    'original-row icon ignored fixed pixel line spacing')
+  assertRowAnchors()
 end
--- Smart placement dimensions stay virtual when display pixels scale. The
--- original item starts on the second physical line in all three converters.
+-- INTERNAL smart X remains virtual, but SDK lineSpacing is in real pixels.
+-- Put an item on each of the first and second native rows: only
+-- the Y line step must convert with the device pixel ratio. The DEFAULT-Y
+-- probe's generous measuring container must never become the glyph height.
 do
-  local referenceX,referenceY,referenceSize
-  for _,realScale in ipairs({1,1.25,2}) do
-    local row=itemRow(4101,'Sword');row.zh=encoded(string.rep('X',24));row.translatedObjects=nil
-    fresh({row},{original=true})
-    converter={fullVirtualSizeX=1920,fullVirtualSizeY=1080,
-      realSizeX=1920*realScale,realSizeY=1080*realScale}
-    reload();frames();assertTemplates()
-    assert(#icons()==1 and w.Line1.values.original:find('\n',1,true),
-      'scale regression lost the bilingual second-line item')
-    local icon=icons()[1];local p=icon:GetPlacementPlain();local rowPlacement=w.Line1:GetPlacementPlain()
-    local x,y=p.posX-rowPlacement.posX,p.posY-rowPlacement.posY
-    local expected=textWidth(w.ItemIconMeasure1.values.value,22)-22+1
-    assert(math.abs(x-expected)<=0.6,'virtual text advance was incorrectly converted as physical pixels')
-    assert(y==22+math.floor((22-p.sizeY)/2),'scaled original icon moved off its physical text line')
-    if referenceX then
-      assert(x==referenceX and y==referenceY and p.sizeX==referenceSize,
-        'real display scaling changed smart virtual icon placement')
-    else referenceX,referenceY,referenceSize=x,y,p.sizeX end
-    noProbes()
+  for _,realScale in ipairs({0.75,1,1.25,2}) do
+    for _,physicalLine in ipairs({1,2}) do
+      local object=itemOpening..'[Sword]'..itemClosing
+      -- Chat source newlines are intentionally sanitized. Force the second
+      -- physical line through the renderer's real conservative wrap budget.
+      local textEm=22
+      local columns=(700-54-24)/(textEm*0.61)
+      local prefix=physicalLine==1 and 'buy ' or string.rep(' ',math.floor(columns/0.55))
+      local row={id='pixel-line-'..physicalLine,channel=77,who='',orig='',
+        zh=encoded(prefix..object),translatedObjects=record(#prefix+1,#object,4101)}
+      fresh({row})
+      converter={fullVirtualSizeX=1920,fullVirtualSizeY=1080,
+        realSizeX=1920*realScale,realSizeY=1080*realScale}
+      reload();frames();assertTemplates()
+      assert(#icons()==1,'scale regression lost a wrapped-line item')
+      local line=w['Line'..physicalLine]
+      assert(line.visible and renderedLine(line):find(gapText,1,true),
+        'scale fixture did not put its item on the intended native row')
+      local icon=icons()[1];local p=icon:GetPlacementPlain();local rowPlacement=line:GetPlacementPlain()
+      local x,y=p.posX-rowPlacement.posX,p.posY-rowPlacement.posY
+      local step=22/realScale
+      local gap=math.max(1,math.floor(math.min(22,step)*0.06+0.5))
+      local expected=textWidth(w.ItemIconMeasure1.values.value,22)-22+gap
+      assert(math.abs(x-expected)<=0.6,'virtual text advance was incorrectly converted as physical pixels')
+      local expectedY=math.floor((step-p.sizeY)/2+0.5)
+      assert(y==expectedY,'pixel line spacing used as virtual coordinates, or probe container used as glyph height')
+      assert(p.sizeY<=step+0.5,'icon escaped the physical pixel line height')
+      assertRowAnchors()
+      noProbes()
+    end
   end
 end
 -- A just-too-wide ASCII name must not move away from its icon as a word.
 do
-  local columns=math.max(24,math.floor((700-54-24)/(22*0.61)))
-  for _,length in ipairs({columns-3,columns-2,columns-1,columns}) do
+  local columns=(700-54-24)/(22*0.61)
+  for _,length in ipairs({math.floor(columns)-3,math.floor(columns)-2,math.floor(columns)-1,math.floor(columns)}) do
     local name=string.rep('a',length);native(4700,name);fresh({(itemRow(4700,name))},{original=true});frames()
     for index=1,12 do
       local line=w['Line'..index];local awaiting=false
@@ -566,14 +854,26 @@ do
   end
   fresh({(itemRow(4101,'Sword'))});w.ItemIconMeasure1.failMetric=true;frames();assert(#icons()==0,'throwing metrics painted an icon');noProbes();events.EVENT_SECOND_TIMER();assert(iconLogs[#iconLogs]:find('|processed=1|visible=0|metric=0|hidden=0|identity=0|bounds=0|errors=1',1,true),'frame diagnostic missed a native text-metric exception');w.ItemIconMeasure1.failMetric=nil
   w.ItemIcon1.failTexture=true;fresh({(itemRow(4101,'Sword'))});frames();assert(#icons()==0 and #visibleLinks()==1,'texture assignment failure retained a gap or lost the item');noProbes();w.ItemIcon1.failTexture=nil
-  local create,oldIcon=mainForm.CreateChildByDesc,w.ItemIcon1;w.ItemIcon1=nil
-  mainForm.CreateChildByDesc=function() error('fixture create denied') end
-  fresh({(itemRow(4101,'Sword'))});frames();assert(#icons()==0 and #visibleLinks()==1,'widget creation failure lost safe text');noProbes();mainForm.CreateChildByDesc=create;w.ItemIcon1=oldIcon
+  -- Remove every cached clone so this genuinely reaches allocate()->index 1
+  -- instead of reusing a later pooled widget and accidentally skipping the
+  -- injected failure. Keep the native references to restore them afterward.
+  local savedChildren={}
+  for index=1,768 do
+    for _,name in ipairs({'ItemIcon'..index,'ItemIconMeasure'..index}) do
+      if w[name] then savedChildren[name]=w[name];w[name]=nil end
+    end
+  end
+  local create,createCalls=mainForm.CreateChildByDesc,0
+  mainForm.CreateChildByDesc=function(...) createCalls=createCalls+1;error('fixture create denied') end
+  fresh({(itemRow(4101,'Sword'))});frames()
+  assert(createCalls>0,'widget-creation denial fixture never reached CreateChildByDesc')
+  assert(#icons()==0 and #visibleLinks()==1,'widget creation failure lost safe text')
+  noProbes();mainForm.CreateChildByDesc=create
+  for name,widget in pairs(savedChildren) do w[name]=widget end
   -- Match the real client's queue=0 report by making each of its separate
   -- renderer calls fail in turn. Diagnostics identify only the fixed step;
   -- the item label and native tooltip link must remain usable.
   local failures={
-    {'icon_hide','ItemIcon1','Show','hide'},
     {'texture','ItemIcon1','SetBackgroundTexture'},
     {'measure_placement','ItemIconMeasure1','SetPlacementPlain'},
     {'measure_format','ItemIconMeasure1','SetFormat'},
@@ -629,13 +929,26 @@ do
     local diagnostic=table.concat(iconLogs,'\n',before+1)
     assert(diagnostic:find('ICON_PIPE|'..step,1,true),'missing privacy-safe style failure diagnostic: '..targetName)
     local displayed=renderedLine(w.Line1)
-    assert(displayed:find('[Sword]',1,true) and not displayed:find(gapText,1,true),
-      'style failure damaged the readable fallback: '..targetName)
-    assert(#icons()==0 and #visibleLinks()==2,'style failure lost links or drew misaligned icons: '..targetName)
-    frames();noProbes()
+    local healthySidePending=targetName=='ItemIconMeasure1'
+    assert(displayed:find('[Sword]',1,true),'style failure lost the literal item name: '..targetName)
+    if healthySidePending then
+      local gaps=select(2,displayed:gsub(gapText,''))
+      assert(gaps==1 and frameHandler,
+        'one failed measurement retained its own gap or the other side lost its pending icon: '..targetName)
+      assert(#icons()==0 and #visibleLinks()==3,
+        'measurement fallback lost the readable item or healthy side interaction: '..targetName)
+      frames()
+      assert(#icons()==1,'healthy original/translated side did not finish its independent icon measurement')
+    else
+      assert(not displayed:find(gapText,1,true),'style failure left an empty icon slot: '..targetName)
+      assert(#icons()==0 and #visibleLinks()==2,'style failure lost links or drew misaligned icons: '..targetName)
+      frames()
+      assert(#icons()==0,'failed shared/native style unexpectedly drew an icon: '..targetName)
+    end
+    noProbes()
   end
   for _,missing in ipairs({false,true}) do
-    styleFailure('Line1','layout=0|step=text_style',missing)
+    styleFailure('Line1','layout=0|step=legacy_style',missing)
     styleFailure('ItemIconMeasure1','queue=0|step=measure_style|n=1',missing)
     styleFailure('ItemIconMetric','queue=0|step=base_style|n=1',missing)
   end
@@ -656,7 +969,7 @@ do
   end
   Global=oldGlobal
 end
-print('PASS: DEFAULT GetTextRect block-width regression, resource-only INTERNAL sizing and actual virtual GetSmartPlacementPlain measurements; distinct-prefix X, bilingual second-line position and pixel scale1/1.25/2 invariance; official third-argument clone naming, creation-time parent indexing and unguarded SetName regression; first/multiple/repeated/reloaded clone/template identities preserved; official partial SetTextStyle-only API, no invented setters, style-rebuild rebinding and missing/denied style fallbacks; inline native item textures, prior-frame proportional measurements, bounded retiring frame work, original/translation IDs and tooltip hit regions, native bracket placement, screenshot personal pickup stacks and plain money rows, quality/name/quantity preservation, adjacent instances, font14/22/30 x width420/700/875/1400, wrapping/paging/settings/clear, missing/denied API and stale identity fallbacks. Offline contracts only; real game raster/font/hover validation remains required.')
+print('PASS: multi-item native-row anchors for 1/2/3/8/20 objects, bilingual names, font14/22/30 x width420/700/1100 and all pages; retained textures across three-second refresh batches; DEFAULT GetTextRect block-width regression, resource-only INTERNAL sizing and actual virtual GetSmartPlacementPlain measurements; distinct-prefix X and independent-row Y with pixel/virtual ratios0.75/1/1.25/2 and DEFAULT-Y probe height regression; official third-argument clone naming, creation-time parent indexing and unguarded SetName regression; first/multiple/repeated/reloaded clone/template identities preserved; official partial SetTextStyle-only API, no invented setters, style-rebuild rebinding and missing/denied style fallbacks; inline native item textures, prior-frame proportional measurements, eight-item native-query batch budget and retirement, original/translation IDs and tooltip hit regions, native bracket placement, screenshot personal pickup stacks and plain money rows, quality/name/quantity preservation, adjacent instances, font14/22/30 x width420/700/875/1400, wrapping/paging/settings/clear, missing/denied API and stale identity fallbacks. Offline contracts only; real game raster/font/hover validation remains required.')
 '''
 
 def run(addon, directory, base_harness, item_harness):
@@ -677,6 +990,26 @@ def run(addon, directory, base_harness, item_harness):
     target.write_text(case_text(addon), encoding='ascii')
     subprocess.run([str(fixture.COMPILER), str(target)], check=True)
 
+    # Restoring the former two-physical-lines-per-rich-widget path must fail
+    # the reported multi-item case even when every native metric is valid.
+    with tempfile.TemporaryDirectory(prefix='cb-multi-row-', dir=directory) as legacy_dir:
+        legacy = Path(legacy_dir) / 'Addon'
+        shutil.copytree(addon, legacy)
+        bridge = legacy / 'Bridge.lua'
+        source = bridge.read_text(encoding='utf-8')
+        anchor = 'if itemIcons.candidate(span.link) then singleLine=true;break end'
+        assert source.count(anchor) == 1, 'multi-item row mutation target changed'
+        bridge.write_text(source.replace(anchor,
+            'if itemIcons.candidate(span.link) then singleLine=false;break end', 1), encoding='utf-8')
+        negative = Path(legacy_dir) / 'legacy_multi_row.lua'
+        negative.write_text(case_text(legacy), encoding='ascii')
+        result = subprocess.run([str(fixture.COMPILER), str(negative)],
+            capture_output=True, text=True, encoding='utf-8', errors='replace')
+        output = result.stdout + result.stderr
+        assert result.returncode != 0, 'old multi-item replacement-newline layout incorrectly passed'
+        assert 'multi-item rich text still relies on an internal replacement newline' in output, output
+        print('PASS: legacy multi-item internal-newline placement rejected by actual native-row checks')
+
     # Portable negative regression: restore just 1.3.2's defective assumptions
     # in a temporary generated addon. No local release/backup tree is needed.
     # Different prefixes now share fixed blocks and therefore the same X;
@@ -689,7 +1022,8 @@ def run(addon, directory, base_harness, item_harness):
         assert source.count('slot.measure:SetPlacementPlain({') == 1
         assert source.count('base:SetPlacementPlain({') == 1
         assert 'GetSmartPlacementPlain' in source
-        source = source.replace('GetSmartPlacementPlain', 'GetTextRect')
+        source = source.replace('slot.measure:GetSmartPlacementPlain()', 'slot.measure:GetTextRect()')
+        source = source.replace('base:GetSmartPlacementPlain()', 'base:GetTextRect()')
         source = source.replace('slot.measure:SetPlacementPlain({',
             'slot.measure:SetPlacementPlain({sizeX=widget:GetPlacementPlain().sizeX+size*2,', 1)
         source = source.replace('base:SetPlacementPlain({',
@@ -708,8 +1042,30 @@ def run(addon, directory, base_harness, item_harness):
             capture_output=True, text=True, encoding='utf-8', errors='replace')
         output = result.stdout + result.stderr
         assert result.returncode != 0, 'legacy fixed-block width mutation incorrectly passed'
-        assert 'different translated/original prefixes collapsed to the same right-edge X' in output, output
+        assert ('different translated/original prefixes collapsed to the same right-edge X' in output
+                or 'item icon does not share its actual native text row anchor' in output), output
         print('PASS: portable 1.3.2 fixed-block/GetTextRect mutation rejected for equal right-edge X across distinct prefixes')
+
+    # Prove the tests do not merely assume square/native 1:1 displays. Restore
+    # the incorrect pixel-as-virtual line step without touching native X, and
+    # require the real wrapped/original second-line fixture to reject it.
+    with tempfile.TemporaryDirectory(prefix='cb-pixel-line-', dir=directory) as pixel_dir:
+        legacy = Path(pixel_dir) / 'Addon'
+        shutil.copytree(addon, legacy)
+        bridge = legacy / 'Bridge.lua'
+        source = bridge.read_text(encoding='utf-8')
+        anchor = 'local lineStep=itemIcons.lineStep(record.size,converter)'
+        assert source.count(anchor) == 1, 'pixel-line mutation target changed'
+        bridge.write_text(source.replace(anchor, 'local lineStep=record.size', 1), encoding='utf-8')
+        negative = Path(pixel_dir) / 'legacy_pixel_line.lua'
+        negative.write_text(case_text(legacy), encoding='ascii')
+        result = subprocess.run([str(fixture.COMPILER), str(negative)],
+            capture_output=True, text=True, encoding='utf-8', errors='replace')
+        output = result.stdout + result.stderr
+        assert result.returncode != 0, 'pixel-as-virtual line step incorrectly passed'
+        assert ('original-row icon ignored fixed pixel line spacing' in output
+                or 'item icon does not share its actual native text row anchor' in output), output
+        print('PASS: pixel-as-virtual Y mutation rejected on independently anchored native rows')
 
 if __name__ == '__main__':
     import test_display

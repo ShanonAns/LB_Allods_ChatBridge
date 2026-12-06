@@ -22,9 +22,9 @@ public sealed partial class App : Form {
     readonly CheckBox capture=new CheckBox(),auto=new CheckBox();
     readonly NumericUpDown fontSize=new NumericUpDown(),refreshSeconds=new NumericUpDown();
     readonly ContentTabs tabs=new ContentTabs();readonly ComboBox candidates=new ComboBox();
-    readonly SoftButton[] navigation=new SoftButton[4];readonly SoftButton background=new SoftButton();
+    readonly NavigationButton[] navigation=new NavigationButton[4];readonly SoftButton background=new SoftButton();
     AppLifetime lifetime;SoftCard runtimeDetails;SoftButton detailsToggle;TableLayoutPanel aboutHistory;LinkLabel projectLink;readonly Label aboutVersion=new Label();
-    readonly Label homeState=new Label(),homeDetail=new Label(),finderHint=new Label(),keyState=new Label(),numbers=new Label(),legacyHint=new Label(),draftState=new Label();readonly LinkLabel deepSeekLink=new LinkLabel();
+    readonly Label homeState=new Label(),homeDetail=new Label(),finderHint=new Label(),keyState=new Label(),numbers=new Label(),legacyHint=new Label(),homeServiceAlert=new Label(),draftState=new Label();readonly LinkLabel deepSeekLink=new LinkLabel();
     readonly Label homeService=new Label(),homeGame=new Label();readonly Icon appIcon=Branding.CreateIcon();
     readonly List<Row> rows=new List<Row>();readonly HashSet<string> activeRevisions=new HashSet<string>();readonly Queue<string> revisionOrder=new Queue<string>();
     readonly ChatBuffer buffer=new ChatBuffer();readonly LogTail tail=new LogTail();readonly Timer timer=new Timer();
@@ -36,9 +36,11 @@ public sealed partial class App : Form {
     GameDraft pendingDraft;string pendingDraftRoot,draftCleanupRoot,draftCleanupMessage;DateTime pendingDraftExpiresUtc;bool drafting;
     ComposeRequest queuedCompose,activeCompose;ComposeStatus composeStatus;string composeStatusRoot,pendingDraftComposeId,previewLanguage="ru";bool composePublishPending;
     ServiceStatus serviceStatus;string serviceStatusRoot;bool servicePublishPending;
+    sealed class PendingProviderSwitch {public string Root,Revision,Provider;public int Epoch;}
+    PendingProviderSwitch pendingGameProviderSwitch;
     readonly HashSet<string> composeSeen=new HashSet<string>();readonly Queue<string> composeSeenOrder=new Queue<string>();
     bool busy,reading,initializing=true,closing,reflowing,discovering,gameReady,migratedLegacy;
-    int captureEpoch;long settingsRevision,channelRevision,highlightRevision;int lastPublishedQueueDepth=-1;string lastPublishedQueueState;bool queueStatusPublishPending,lastPublishedAssistantConnected;DateTime activeAutomaticStartedUtc=DateTime.MinValue;DateTime nextQueueAgePublishUtc=DateTime.MinValue;DateTime next=DateTime.MinValue,lastWarning=DateTime.MinValue,lastGameSeenUtc=DateTime.MinValue;Row activeAutomaticRow;bool channelStatePublishPending;
+    int captureEpoch;long settingsRevision,channelRevision,highlightRevision;string gameProviderAckRevision;int lastPublishedQueueDepth=-1;string lastPublishedQueueState;bool queueStatusPublishPending,lastPublishedAssistantConnected;DateTime activeAutomaticStartedUtc=DateTime.MinValue;DateTime nextQueueAgePublishUtc=DateTime.MinValue;DateTime next=DateTime.MinValue,lastWarning=DateTime.MinValue,lastGameSeenUtc=DateTime.MinValue;Row activeAutomaticRow;bool channelStatePublishPending;
     string currentRoot,rememberedRoot,publishedRevision,confirmedRevision,lastFailure;
     long gameClockSampleMs;DateTime gameClockSampleReceivedUtc=DateTime.MinValue;string gameClockSampleRoot,gameClockSampleRevision;int gameClockSampleEpoch=-1;
     public App(string initialRoot=null,bool startCapture=false,bool fixture=false) {
@@ -49,8 +51,8 @@ public sealed partial class App : Form {
         Text="LB_Allods_ChatBridge · 巫师之怒聊天翻译 "+Distribution.Version;Icon=appIcon;AutoScaleMode=AutoScaleMode.Dpi;
         float initialFont=12;
         Font=new Font("Microsoft YaHei UI",initialFont);BackColor=Theme.Canvas;ForeColor=Theme.Ink;
-        Rectangle work=Screen.PrimaryScreen.WorkingArea;ClientSize=new Size(Math.Min(760,Math.Max(320,work.Width-40)),Math.Min(650,Math.Max(280,work.Height-64)));
-        MinimumSize=new Size(Math.Min(620,work.Width),Math.Min(510,work.Height));StartPosition=FormStartPosition.CenterScreen;
+        Rectangle work=Screen.PrimaryScreen.WorkingArea;ClientSize=new Size(Math.Min(980,Math.Max(720,work.Width-40)),Math.Min(760,Math.Max(560,work.Height-64)));
+        MinimumSize=new Size(Math.Min(720,work.Width),Math.Min(560,work.Height));StartPosition=FormStartPosition.CenterScreen;
         BuildShell();
         key.UseSystemPasswordChar=true;key.AccessibleName="DeepSeek 密钥";key.Text=DeepSeekSettings.ReadKey(credentialsFile);rememberKey.Text="在这台电脑加密记住";rememberKey.Checked=true;rememberKey.AutoSize=true;
         auto.Checked=true;fontSize.Minimum=14;fontSize.Maximum=30;fontSize.Increment=2;fontSize.Value=Bridge.NormalizeGameFontSize(preferences.ReadingFontSize);
@@ -80,16 +82,28 @@ public sealed partial class App : Form {
         if(!fixture)timer.Start();
     }
     protected override void Dispose(bool disposing) {if(disposing) {translationCache.Clear();if(lifetime!=null)lifetime.Dispose();timer.Dispose();}base.Dispose(disposing);if(disposing)appIcon.Dispose();}
-    void Shutdown() {if(closing)return;MarkPendingReaderRows("paused");ClearGameClockSample();CancelCompose("助手已退出，请重新打开并开始翻译。");closing=true;translationCache.Clear();timer.Stop();CancelRequest();pendingDraft=null;pendingDraftRoot=null;pendingDraftComposeId=null;if(currentRoot!=null)try {PublishRows(currentRoot,rows,false);}catch {}key.Clear();}
+    void Shutdown() {if(closing)return;ResetGameProviderSwitch();MarkPendingReaderRows("paused");ClearGameClockSample();CancelCompose("助手已退出，请重新打开并开始翻译。");closing=true;translationCache.Clear();timer.Stop();CancelRequest();pendingDraft=null;pendingDraftRoot=null;pendingDraftComposeId=null;if(currentRoot!=null)try {PublishRows(currentRoot,rows,false);}catch {}key.Clear();}
     void BuildShell() {
-        var outer=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=4,Margin=Padding.Empty,Padding=Padding.Empty};
-        outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));outer.RowStyles.Add(new RowStyle(SizeType.Absolute,72));outer.RowStyles.Add(new RowStyle(SizeType.Absolute,54));outer.RowStyles.Add(new RowStyle(SizeType.Percent,100));outer.RowStyles.Add(new RowStyle(SizeType.Absolute,42));Controls.Add(outer);
-        outer.Controls.Add(new BrandBanner {Dock=DockStyle.Fill},0,0);
-        var navRow=new FlowLayoutPanel {Dock=DockStyle.Fill,WrapContents=false,Margin=Padding.Empty,Padding=new Padding(18,10,0,0)};outer.Controls.Add(navRow,0,1);
-        string[] titles={"运行状态","服务设置","使用帮助","关于项目"};
-        for(int i=0;i<titles.Length;i++) {int index=i;var nav=new SoftButton {Text=titles[i],AutoSize=false,Size=new Size(112,36),Padding=Padding.Empty,Selected=i==0};navigation[i]=nav;nav.Click+=delegate {tabs.SelectedIndex=index;};navRow.Controls.Add(nav);tabs.TabPages.Add(new TabPage(titles[i]) {AutoScroll=true,BackColor=Theme.Canvas,Padding=Padding.Empty});}
-        tabs.Dock=DockStyle.Fill;tabs.Margin=new Padding(16,0,16,0);outer.Controls.Add(tabs,0,2);tabs.SelectedIndexChanged+=delegate {for(int i=0;i<navigation.Length;i++) {navigation[i].Selected=tabs.SelectedIndex==i;navigation[i].Invalidate();}ReflowReading();};
-        var footer=Muted("保持助手运行即可 · 最小化到后台继续翻译 · 退出会停止服务");footer.Font=new Font(Font.FontFamily,9);footer.Margin=new Padding(20,8,12,0);outer.Controls.Add(footer,0,3);
+        var shell=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=3,Margin=Padding.Empty,Padding=Padding.Empty,BackColor=Theme.Canvas};
+        shell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,196));shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        shell.RowStyles.Add(new RowStyle(SizeType.Absolute,76));shell.RowStyles.Add(new RowStyle(SizeType.Percent,100));shell.RowStyles.Add(new RowStyle(SizeType.Absolute,36));Controls.Add(shell);
+        var banner=new BrandBanner {Dock=DockStyle.Fill};shell.Controls.Add(banner,0,0);shell.SetColumnSpan(banner,2);
+        var sidebar=new Panel {Dock=DockStyle.Fill,BackColor=Theme.Navy,Padding=new Padding(12,18,12,12),Margin=Padding.Empty};shell.Controls.Add(sidebar,0,1);
+        var sidebarLayout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Margin=Padding.Empty,Padding=Padding.Empty,BackColor=Theme.Navy};
+        sidebarLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));sidebarLayout.RowStyles.Add(new RowStyle(SizeType.Percent,100));sidebarLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,48));sidebar.Controls.Add(sidebarLayout);
+        var navList=new FlowLayoutPanel {Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Margin=Padding.Empty,Padding=Padding.Empty,BackColor=Theme.Navy};sidebarLayout.Controls.Add(navList,0,0);
+        string[] titles={"运行状态","服务设置","使用帮助","关于项目"};string[] details={"连接与安装","翻译服务和术语","操作指南","版本与项目"};
+        for(int i=0;i<titles.Length;i++) {
+            int index=i;var nav=new NavigationButton {Text=titles[i],Detail=details[i],AutoSize=false,Size=new Size(164,62),Margin=new Padding(0,0,0,8),Selected=i==0};navigation[i]=nav;
+            nav.Click+=delegate {tabs.SelectedIndex=index;};navList.Controls.Add(nav);
+            tabs.TabPages.Add(new TabPage(titles[i]) {AutoScroll=true,BackColor=Theme.Canvas,Padding=new Padding(0,0,8,0)});
+        }
+        var version=new Label {Text="v"+Distribution.Version,AutoSize=true,ForeColor=Color.FromArgb(163,178,205),Font=new Font(Font.FontFamily,9),Margin=new Padding(4,10,0,0),Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft};sidebarLayout.Controls.Add(version,0,1);
+        var content=new Panel {Dock=DockStyle.Fill,BackColor=Theme.Canvas,Padding=new Padding(20,18,14,10),Margin=Padding.Empty};shell.Controls.Add(content,1,1);
+        tabs.Dock=DockStyle.Fill;tabs.Margin=Padding.Empty;content.Controls.Add(tabs);
+        var sideFooter=new Panel {Dock=DockStyle.Fill,BackColor=Theme.Navy,Margin=Padding.Empty};shell.Controls.Add(sideFooter,0,2);
+        var footer=Muted("保持助手运行 · 最小化后继续翻译 · 退出会停止服务");footer.Font=new Font(Font.FontFamily,9);footer.Dock=DockStyle.Fill;footer.TextAlign=ContentAlignment.MiddleLeft;footer.Margin=new Padding(22,0,0,0);shell.Controls.Add(footer,1,2);
+        tabs.SelectedIndexChanged+=delegate {for(int i=0;i<navigation.Length;i++) {navigation[i].Selected=tabs.SelectedIndex==i;navigation[i].Invalidate();}ReflowReading();};
     }
     static TableLayoutPanel Table(int columns=1) {var table=new TableLayoutPanel {ColumnCount=columns,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Dock=DockStyle.Top,GrowStyle=TableLayoutPanelGrowStyle.AddRows,Margin=Padding.Empty,Padding=Padding.Empty};if(columns==1)table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));return table;}
     static Label Label(string text) {return new Label {Text=text,AutoSize=true,Margin=new Padding(0,4,0,8),ForeColor=Theme.Ink};}
@@ -98,18 +112,19 @@ public sealed partial class App : Form {
     TableLayoutPanel Card(Control parent,string heading) {var card=new SoftCard();var table=Table();card.Controls.Add(table);parent.Controls.Add(card);if(heading!=null)table.Controls.Add(Heading(heading));return table;}
     TableLayoutPanel Page(TabPage page) {var body=Table();body.Padding=new Padding(2,8,2,0);page.Controls.Add(body);return body;}
     void BuildHome(TabPage page) {
-        var body=Page(page);
-        var run=Card(body,"连接状态");
-        homeState.AutoSize=true;homeState.Font=new Font(Font.FontFamily,16,FontStyle.Bold);homeState.ForeColor=Theme.Accent;homeState.Margin=new Padding(0,0,0,8);run.Controls.Add(homeState);
-        homeDetail.AutoSize=true;homeDetail.ForeColor=Theme.Muted;homeDetail.Margin=new Padding(0,0,0,12);run.Controls.Add(homeDetail);
-        var runActions=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true,Margin=new Padding(0,4,0,0)};
-        start.Text="安装并开始翻译";start.AutoSize=false;start.Size=new Size(210,46);start.Font=new Font(Font.FontFamily,12,FontStyle.Bold);start.Margin=new Padding(0,0,10,6);runActions.Controls.Add(start);
-        background.Text="最小化到后台";background.MinimumSize=new Size(164,46);background.AccessibleName="最小化到托盘并保持运行";runActions.Controls.Add(background);run.Controls.Add(runActions);
-        numbers.AutoSize=true;numbers.ForeColor=Theme.Muted;numbers.Font=new Font(Font.FontFamily,10);numbers.Margin=new Padding(0,8,0,0);run.Controls.Add(numbers);
-        var summary=Card(body,null);
-        homeService.AutoSize=homeGame.AutoSize=true;homeService.Margin=new Padding(0,0,0,6);homeGame.ForeColor=Theme.Muted;homeGame.Font=new Font(Font.FontFamily,10);homeGame.Margin=new Padding(0,0,0,8);summary.Controls.Add(homeService);summary.Controls.Add(homeGame);
-        summary.Controls.Add(Muted("阅读、中文发言和外观设置，都在游戏插件内完成。"));
-        legacyHint.AutoSize=true;legacyHint.ForeColor=Color.FromArgb(160,105,31);legacyHint.Margin=new Padding(0,4,0,0);summary.Controls.Add(legacyHint);
+        var body=Page(page);body.Padding=new Padding(2,4,2,0);
+        var run=Card(body,"翻译助手");
+        homeState.AutoSize=true;homeState.Font=new Font(Font.FontFamily,17,FontStyle.Bold);homeState.ForeColor=Theme.Accent;homeState.BackColor=Theme.AccentSoft;homeState.Padding=new Padding(10,6,10,6);homeState.Margin=new Padding(0,0,0,10);run.Controls.Add(homeState);
+        homeDetail.AutoSize=true;homeDetail.ForeColor=Theme.Muted;homeDetail.Font=new Font(Font.FontFamily,10);homeDetail.Margin=new Padding(0,0,0,14);run.Controls.Add(homeDetail);
+        var actions=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true,Margin=Padding.Empty,Padding=Padding.Empty};
+        start.Text="开始翻译";start.AutoSize=false;start.Size=new Size(190,46);start.Font=new Font(Font.FontFamily,12,FontStyle.Bold);start.Margin=new Padding(0,0,10,6);actions.Controls.Add(start);
+        background.Text="最小化到后台";background.MinimumSize=new Size(158,46);background.AccessibleName="最小化到托盘并保持运行";background.Margin=new Padding(0,0,0,6);actions.Controls.Add(background);var serviceSettings=new SoftButton {Text="翻译服务设置",MinimumSize=new Size(158,46),AccessibleName="打开翻译服务和游戏设置",Margin=new Padding(0,0,0,6)};serviceSettings.Click+=delegate {tabs.SelectedIndex=1;};actions.Controls.Add(serviceSettings);run.Controls.Add(actions);
+        numbers.AutoSize=true;numbers.ForeColor=Theme.Muted;numbers.Font=new Font(Font.FontFamily,10);numbers.Margin=new Padding(0,9,0,0);run.Controls.Add(numbers);
+        homeServiceAlert.AutoSize=true;homeServiceAlert.Font=new Font(Font.FontFamily,10,FontStyle.Bold);homeServiceAlert.Padding=new Padding(9,7,9,7);homeServiceAlert.Margin=new Padding(0,10,0,0);homeServiceAlert.Visible=false;run.Controls.Add(homeServiceAlert);
+        var summary=Card(body,"当前环境");
+        homeService.AutoSize=homeGame.AutoSize=true;homeService.Margin=new Padding(0,0,0,7);homeService.Font=new Font(Font.FontFamily,10,FontStyle.Bold);homeGame.ForeColor=Theme.Muted;homeGame.Font=new Font(Font.FontFamily,10);homeGame.Margin=new Padding(0,0,0,10);summary.Controls.Add(homeService);summary.Controls.Add(homeGame);
+        summary.Controls.Add(Muted("聊天阅读、中文发言和外观设置在游戏插件内完成。此窗口只需保持运行。"));
+        legacyHint.AutoSize=true;legacyHint.ForeColor=Theme.Warning;legacyHint.Margin=new Padding(0,8,0,0);summary.Controls.Add(legacyHint);
     }
     void BuildSettings(TabPage page) {
         var body=Page(page);var setup=Card(body,"游戏与翻译服务");setup.Controls.Add(Muted("首次选好即可，运行后可直接最小化。更换服务或游戏位置前请先暂停。"));setup.Controls.Add(Label("游戏位置"));
@@ -164,7 +179,7 @@ public sealed partial class App : Form {
         tips.Controls.Add(Label("旧插件与译文会怎样？"));tips.Controls.Add(Muted("正常升级保留已有译文和旧文件备份，无需先卸载。有完整安装记录的 ChatBridgeReturn 会自动迁移，之后请重启游戏并启用新名称；更早的 ChatBridge 不会自动删除，请在游戏中停用，避免重复面板。"));
         tips.Controls.Add(Label("先开游戏还是先开助手？"));tips.Controls.Add(Muted("首次安装和升级建议先在新版 EXE 点开始，安装完成后再进游戏。以后日常两种顺序都可以：助手先开会等待游戏，游戏先开则在助手点开始后连接。两种情况都需要启用游戏插件与用户插件日志，并保持助手运行；程序不会自动启动或重启游戏。"));
         tips.Controls.Add(Label("如何查看聊天里的装备属性？"));tips.Controls.Add(Muted("在游戏插件的原文或译文中，将鼠标移到彩色装备名上，或用鼠标左键点击，可查看游戏原生装备属性。旧消息、已失效装备或接口不可用时仍显示品质颜色和括号，可能无法点击；更新后请用新收到的装备消息测试。"));
-        tips.Controls.Add(Label("阅读显示与滚动"));tips.Controls.Add(Muted("游戏“设置”中可分别开关时间戳、频道与昵称；时间戳默认关闭，旧消息没有采集时间时不补造时间。用字号减号／加号按 2 调整至 14—30，默认 22；鼠标滚轮浏览聊天记录。记录超出当前可见范围后，右侧才出现可拖动滑条与跳到顶部／回到最新按钮；轨道随面板和内部阅读区伸缩，滑块长度按可见内容比例调整，按钮与拖动轨道分开。Alt ＋ 鼠标左键拖动标题移动，直接拖右下角调整大小。"));
+        tips.Controls.Add(Label("阅读显示与滚动"));tips.Controls.Add(Muted("游戏“设置”中可分别开关时间戳、频道与昵称；时间戳默认关闭，旧消息没有采集时间时不补造时间。用字号减号／加号按 2 调整至 14—30，默认 22；鼠标滚轮、右侧滚动条和底部翻页按钮可浏览聊天记录。记录超出当前可见范围后，右侧才出现可拖动滑条与跳到顶部按钮；滑块长度按可见内容比例调整。Alt ＋ 鼠标左键拖动标题移动，直接拖右下角调整大小。"));
         tips.Controls.Add(Label("能替代原生聊天框吗？"));tips.Controls.Add(Muted("阅读区提供综合、玩家、系统、NPC、战斗五个入口；综合默认隐藏日常进展、物品刷屏和战斗记录。中文玩家消息及系统、NPC 原文直接显示，不占翻译队列。消息逐类接入，不代表原生完整历史或所有类别零漏读。Enter 仍打开官方输入框，频道、私聊对象和手动发送由游戏处理。"));
         tips.Controls.Add(Label("关闭后继续使用"));tips.Controls.Add(Muted("选择后台运行，双击托盘图标恢复窗口。真正退出会停止新的翻译与发言处理。"));
         var apiGuide=Expandable(body,"DeepSeek 密钥教程");
@@ -193,93 +208,18 @@ public sealed partial class App : Form {
         var links=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true,Margin=Padding.Empty};
         links.Controls.Add(ProjectLink("版本下载与完整记录 ↗",Distribution.ProjectUrl+"/releases","打开已发布版本下载与更新记录"));links.Controls.Add(ProjectLink("反馈问题与建议 ↗",Distribution.ProjectUrl+"/issues","打开项目问题反馈"));project.Controls.Add(links);
         var changes=Card(body,"本次更新 · "+Distribution.Version);
-        changes.Controls.Add(Muted("恢复聊天正文显示；图标排版失败时仍保留文字，并修复聊天捕获回调错误。"));
-        changes.Controls.Add(Muted("1.3.6 本地安装包已构建；未运行离线测试，实际游戏表现待实机确认。"));
-        changes.Controls.Add(Muted("升级：退出旧助手和游戏，用新版 EXE 点击“开始翻译”安装，再启动游戏。Enter 打开原生聊天栏，消息由玩家手动发送。"));
+          changes.Controls.Add(Muted("队伍、公会和私聊筛选现可从常用栏快速切换，滚动操作更简洁。"));
+          changes.Controls.Add(Muted("优化物品排列，一行可显示更多物品。"));
         aboutHistory=Expandable(body,"历史更新记录");
         string[] versions={
-            "1.3.6 · 聊天正文显示修复",
-            "1.3.5 · 缺图标物品间距与刷新复用",
-            "1.3.4 · 内部构建",
-            "1.3.3 · 图标宽度与定位",
-            "1.3.2 · 动态控件命名",
-            "1.3.1 · 文字样式接口",
-            "1.3.0 · 图标诊断",
-            "1.2.9 · 帧回调",
-            "1.2.8 · 图标布局",
-            "1.2.7 · 物品图标",
-            "1.2.6 · 系统前缀",
-            "1.2.5 · 翻译优化",
-            "1.2.4 · 奖励与数量",
-            "1.2.3 · 未读定位",
-            "1.2.2 · 金额格式",
-            "1.2.1 · 清屏与金额",
-            "1.2.0 · 颜色与阅读",
-            "1.1.1 · 实时事件",
-            "1.1.0 · 统一阅读",
-            "1.0.14 · 分类阅读",
-            "1.0.13 · 状态提示",
-            "1.0.12 · 滚动条",
-            "1.0.11 · 阅读选项",
-            "1.0.10 · 装备提示",
-            "1.0.9 · 版本标识",
-            "1.0.8 · 装备显示",
-            "1.0.7 · 全频道阅读",
-            "1.0.5 · 词库与缓存",
-            "1.0.3 · 关于项目",
-            "1.0.2 · 助手精简",
-            "1.0.1 · 窗口缩放",
-            "1.0.0 · 正式版界面",
-            "0.9.12 · 安全填入",
-            "0.9.11 · 中文发言",
-            "0.9.10 · 主题与资源",
-            "0.9.9 · 阅读布局",
-            "0.9.8 · 使用帮助",
-            "0.9.7 · 紧凑阅读",
-            "0.9.6 · 外观设置",
-            "0.9.5 · 字号调整",
+            "1.3.0–1.3.20 · 聊天与物品",
+            "1.2.0–1.2.9 · 阅读与图标",
+            "0.9.5–1.1.1 · 翻译与交流",
         };
         string[] notes={
-            "恢复聊天正文文字控件的已验证样式设置；隔离图标渲染异常并修复未声明观察器回调错误。",
-            "相邻已捕获物品即使缺少图标也保留间距；同会话刷新复用图标纹理。",
-            "加入无图标对象间距和刷新复用，随 1.3.5 发布。",
-            "修正图标文字测量和水平定位。",
-            "修复控件索引；实机可见图标但位置偏移。",
-            "改用官方文字样式 API；图标显示由后续版本修复。",
-            "加入图标排版步骤诊断。",
-            "修复帧回调注册；实机排版问题仍未解决。",
-            "增加本地物品图标、换行与分页布局。",
-            "接入当前会话物品图标。",
-            "修正系统事件显示前缀。",
-            "优化语言筛选、分段缓存与额度错误处理。",
-            "接入经验／命运奖励及物品堆叠数量。",
-            "修正未读计数和新消息跳转。",
-            "优先采用游戏官方金额格式。",
-            "修复清屏后的未读状态及钱币显示。",
-            "补齐消息原色并扩展统一阅读功能。",
-            "加入物品、特殊货币和任务事件；调整底栏布局。",
-            "合并阅读分类并修正连接状态显示。",
-            "加入统一分类及系统消息直显。",
-            "改进连接快照、运行提示和刷新保护。",
-            "修正滚动条布局并保留原生聊天输入流程。",
-            "加入字号、时间、频道选项及装备交互。",
-            "加入装备悬停和点击原生提示。",
-            "在游戏内显示插件版本。",
-            "修复带装备聊天并保留品质颜色。",
-            "加入全频道翻译、主题与个人词条。",
-            "扩展词库、缓存和队列状态。",
-            "增加项目介绍、版本和反馈入口。",
-            "将 EXE 聚焦后台服务和运行状态。",
-            "支持拖动缩放并记忆窗口尺寸。",
-            "整理主界面、托盘后台和退出流程。",
-            "等待并核对原生聊天栏后填入；不自动发送。",
-            "加入游戏内中文草稿、翻译、取消和超时处理。",
-            "增加主题背景、对象区分和单 EXE 分发。",
-            "扩展至 12 行并统一主题文字效果。",
-            "加入图文教程与翻译服务入口。",
-            "默认采用紧凑阅读布局。",
-            "增加主题、昵称和布局选项。",
-            "提升阅读字号并调整设置间距。",
+            "改进聊天显示、物品图标和翻译服务切换。",
+            "增加消息分类、未读提醒和物品图标。",
+            "完善游戏内翻译、中文发言和常用设置。",
         };
         for(int i=0;i<versions.Length;i++) {var title=Label(versions[i]);title.Font=new Font(Font.FontFamily,11,FontStyle.Bold);title.Margin=new Padding(0,i==0?0:8,0,4);aboutHistory.Controls.Add(title);aboutHistory.Controls.Add(Muted(notes[i]));}
     }
@@ -302,7 +242,7 @@ public sealed partial class App : Form {
         bool connected=HasGameConnection(root,enabled,now);long gamePublishedAtMs;bool gameClockConfirmed=TryGamePublicationClock(root,enabled,now,out gamePublishedAtMs);
         long processingStartedAtMs=enabled&&activeAutomaticRow!=null&&activeAutomaticStartedUtc!=DateTime.MinValue?Math.Min(Bridge.UnixMilliseconds(now),Bridge.UnixMilliseconds(activeAutomaticStartedUtc)):0;
         var retained=new List<Row>();
-        string revision=Bridge.Publish(root,values,enabled,true,(int)refreshSeconds.Value,(int)fontSize.Value,settingsRevision,draft,String.Equals(root,composeStatusRoot,StringComparison.OrdinalIgnoreCase)?composeStatus:null,String.Equals(root,serviceStatusRoot,StringComparison.OrdinalIgnoreCase)?serviceStatus:null,new List<int>(buffer.Channels.Keys),null,channelRevision,highlightRevision,initialHighlightEnabled,initialHighlightKeywords,initialHighlightColor,buffer.Count,buffer.Capacity,buffer.OldestWaitSeconds(now),queueState,initialShowTimestamp,initialShowChannel,initialShowNickname,connected,processingStartedAtMs,retained,gameClockConfirmed,gamePublishedAtMs,readerHistoryLimit,readerNotifications);
+        string revision=Bridge.Publish(root,values,enabled,true,(int)refreshSeconds.Value,(int)fontSize.Value,settingsRevision,draft,String.Equals(root,composeStatusRoot,StringComparison.OrdinalIgnoreCase)?composeStatus:null,String.Equals(root,serviceStatusRoot,StringComparison.OrdinalIgnoreCase)?serviceStatus:null,new List<int>(buffer.Channels.Keys),null,channelRevision,highlightRevision,initialHighlightEnabled,initialHighlightKeywords,initialHighlightColor,buffer.Count,buffer.Capacity,buffer.OldestWaitSeconds(now),queueState,initialShowTimestamp,initialShowChannel,initialShowNickname,connected,processingStartedAtMs,retained,gameClockConfirmed,gamePublishedAtMs,readerHistoryLimit,readerNotifications,Provider,gameProviderAckRevision);
         var mutable=values as List<Row>;if(mutable!=null) {mutable.Clear();mutable.AddRange(retained);}
         lastPublishedQueueDepth=enabled?buffer.Count:0;lastPublishedQueueState=queueState;lastPublishedAssistantConnected=connected;nextQueueAgePublishUtc=now.AddSeconds(5);queueStatusPublishPending=false;
         if(String.Equals(root,currentRoot,StringComparison.OrdinalIgnoreCase))servicePublishPending=false;
@@ -349,6 +289,7 @@ public sealed partial class App : Form {
     void ClearServiceStatus(bool publish) {
         bool changed=serviceStatus!=null||servicePublishPending;serviceStatus=null;serviceStatusRoot=null;
         if(publish&&changed)PublishService();
+        UpdateHome();
     }
     static bool PausesService(Exception error,string provider) {
         var failure=error as DeepSeekException;
@@ -359,7 +300,7 @@ public sealed partial class App : Form {
         if(pause&&blocked&&capture.Checked)capture.Checked=false;
         string message=TranslationServices.ComposeFailureMessage(error,provider);
         serviceStatus=new ServiceStatus {State=blocked?"error":"warning",Message=message};serviceStatusRoot=currentRoot;
-        lastFailure=message;Say(message);PublishService();
+        lastFailure=message;Say(message);PublishService();UpdateHome();
     }
     void DiscardDraft(string message,bool publish) {
         bool hadDraft=pendingDraft!=null;string root=pendingDraftRoot;
@@ -480,6 +421,9 @@ public sealed partial class App : Form {
         else {homeState.Text=busy?"正在翻译…":"已连接 · 翻译运行中";homeDetail.Text=buffer.Count>0&&DateTime.UtcNow<next?TranslationServices.DisplayName(Provider)+" 正在排队，请求至少间隔 "+TranslationServices.MinimumIntervalSeconds(Provider)+" 秒；游戏每 "+refreshSeconds.Value+" 秒检查已有译文。":"使用 "+TranslationServices.DisplayName(Provider)+"；游戏每 "+refreshSeconds.Value+" 秒检查已有译文。在线翻译时间另计，阅读历史页时暂缓刷新。";}
         homeState.ForeColor=lastFailure!=null?Color.FromArgb(166,64,54):installed&&capture.Checked&&gameReady?Color.FromArgb(38,131,103):Theme.Accent;
         homeService.Text="翻译服务  ·  "+TranslationServices.DisplayName(Provider);homeGame.Text=found?"游戏位置  ·  "+SelectedRoot:"游戏位置  ·  自动查找中，也可在服务设置中手动选择";
+        bool showServiceAlert=serviceStatus!=null&&(serviceStatusRoot==null||currentRoot==null||String.Equals(serviceStatusRoot,currentRoot,StringComparison.OrdinalIgnoreCase));
+        homeServiceAlert.Visible=showServiceAlert;
+        if(showServiceAlert) {homeServiceAlert.Text=(serviceStatus.State=="error"?"翻译服务异常  ·  ":"翻译服务提醒  ·  ")+serviceStatus.Message;homeServiceAlert.ForeColor=serviceStatus.State=="error"?Color.FromArgb(153,48,42):Color.FromArgb(142,84,17);homeServiceAlert.BackColor=serviceStatus.State=="error"?Color.FromArgb(255,235,232):Color.FromArgb(255,244,222);}
         numbers.Text="已翻译  "+buffer.Translated+"    排队  "+buffer.Count+(cacheHits>0?"    重复复用  "+cacheHits:"")+(buffer.Dropped>0?"    未排入  "+buffer.Dropped:"");if(lifetime!=null)lifetime.RefreshStatus();ReflowReading();
     }
     static void WrapLabels(Control parent) {foreach(Control control in parent.Controls) {if(control is Label||control is CheckBox) {var maximum=new Size(Math.Max(90,parent.ClientSize.Width-parent.Padding.Horizontal-control.Margin.Horizontal-8),0);if(control.MaximumSize!=maximum)control.MaximumSize=maximum;}if(control.HasChildren)WrapLabels(control);}}
@@ -519,7 +463,7 @@ public sealed partial class App : Form {
     void Say(string text) {if(closing)return;if(status.TextLength>24000)status.Text=status.Text.Substring(status.TextLength-12000);status.AppendText(DateTime.Now.ToString("HH:mm:ss")+"  "+text+Environment.NewLine);}
     void SetBusy(bool value) {busy=value;choose.Enabled=scan.Enabled=candidates.Enabled=!value&&!discovering&&!capture.Checked;uninstall.Enabled=!value&&InstalledRoot!=null&&!capture.Checked;serviceTest.Enabled=!value&&!capture.Checked;UpdateDraftControls();key.Enabled=rememberKey.Enabled=providerChoice.Enabled=!value&&!capture.Checked;start.Enabled=capture.Checked||(!value&&!discovering);UpdateHome();}
     void AttachRoot(string selected) {
-        queuedCompose=activeCompose=null;composeStatus=null;composeStatusRoot=null;composePublishPending=false;ClearServiceStatus(false);
+        ResetGameProviderSwitch();queuedCompose=activeCompose=null;composeStatus=null;composeStatusRoot=null;composePublishPending=false;ClearServiceStatus(false);
         string root=Bridge.Root(selected);bool legacy=Directory.Exists(Path.Combine(root,"data","Mods","Addons","ChatBridgeReturn"));Bridge.Install(root);migratedLegacy=legacy&&!Directory.Exists(Path.Combine(root,"data","Mods","Addons","ChatBridgeReturn"));var saved=Bridge.ReadRows(root);MarkPendingReaderRows(saved,"paused");
         AdvanceChannelRevision();gameReady=false;lastGameSeenUtc=DateTime.MinValue;buffer.ClearQueue();tail.Attach(Path.Combine(root,"Personal","Logs","mods.txt"));string revision=PublishRows(root,saved,true);
         rows.Clear();rows.AddRange(saved);foreach(Row previous in saved)buffer.OrderSequence=Math.Max(buffer.OrderSequence,previous.order);currentRoot=rememberedRoot=root;gameReady=false;buffer.ClearQueue();translationCache.Clear();initializing=true;capture.Checked=true;initializing=false;RecordRevision(revision,true);SavePreferences();SetBusy(false);
@@ -527,7 +471,7 @@ public sealed partial class App : Form {
     }
     void SelectRoot() {if(busy||capture.Checked)return;using(var dialog=new FolderBrowserDialog()) {dialog.Description="选择巫师之怒的游戏文件夹，里面应有 bin 和 data。";dialog.ShowNewFolderButton=false;if(SelectedRoot!=null)dialog.SelectedPath=SelectedRoot;if(dialog.ShowDialog(this)!=DialogResult.OK)return;string selected=GameDiscovery.NormalizeCandidate(dialog.SelectedPath);if(selected==null) {lastFailure="所选文件夹中没有找到游戏，请选择含 bin 和 data 的安装位置。";UpdateHome();return;}SetCandidates(new[]{selected});}}
     void OptionsChanged() {if(initializing||currentRoot==null)return;try {if(!capture.Checked) {buffer.ClearQueue();MarkPendingReaderRows("paused");}else ClearServiceStatus(false);gameReady=false;lastGameSeenUtc=DateTime.MinValue;RecordRevision(PublishRows(currentRoot,rows,capture.Checked),true);lastFailure=serviceStatus==null?null:serviceStatus.Message;Say(capture.Checked?"已开始，等待游戏自动更新。":"已暂停在线翻译；游戏内正文记录在下次刷新后停止。");SetBusy(busy);UpdateDiagnostics();}catch(Exception ex) {lastFailure=ex.Message;Say(ex.Message);UpdateHome();}}
-    void Remove() {string root=InstalledRoot;if(root==null)return;if(MessageBox.Show(this,"请先在游戏内停用 LB_Allods_ChatBridge。卸载后会保留可恢复副本；从旧版迁移的安装可恢复原目录。继续？","卸载插件",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;try {Bridge.Remove(root);initializing=true;capture.Checked=false;initializing=false;currentRoot=rememberedRoot=null;gameReady=false;buffer.ClearQueue();translationCache.Clear();SavePreferences();SetBusy(false);Say("插件已卸载，文件已保留在恢复副本中。");MessageBox.Show(this,"已卸载，原文件保留在游戏插件目录下的恢复副本中。","卸载完成",MessageBoxButtons.OK,MessageBoxIcon.Information);}catch(Exception ex) {lastFailure=ex.Message;Say(ex.Message);UpdateHome();}}
+    void Remove() {string root=InstalledRoot;if(root==null)return;if(MessageBox.Show(this,"请先在游戏内停用 LB_Allods_ChatBridge。卸载后会保留可恢复副本；从旧版迁移的安装可恢复原目录。继续？","卸载插件",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;try {Bridge.Remove(root);ResetGameProviderSwitch();initializing=true;capture.Checked=false;initializing=false;currentRoot=rememberedRoot=null;gameReady=false;buffer.ClearQueue();translationCache.Clear();SavePreferences();SetBusy(false);Say("插件已卸载，文件已保留在恢复副本中。");MessageBox.Show(this,"已卸载，原文件保留在游戏插件目录下的恢复副本中。","卸载完成",MessageBoxButtons.OK,MessageBoxIcon.Information);}catch(Exception ex) {lastFailure=ex.Message;Say(ex.Message);UpdateHome();}}
     void CancelRequest() {if(activeRequest!=null)try {activeRequest.Cancel();}catch(ObjectDisposedException) {}}
     async Task TestService() {
         if(busy||capture.Checked)return;
@@ -634,13 +578,41 @@ public sealed partial class App : Form {
         if(provider!=null&&provider.Status==429)next=DateTime.UtcNow.AddSeconds(Math.Max(30,TranslationServices.MinimumIntervalSeconds(Provider)));
         if(row.automatic)buffer.Retry(row);
     }
-    void RecordRevision(string revision,bool reset) {if(reset) {ClearGameClockSample();activeRevisions.Clear();revisionOrder.Clear();confirmedRevision=null;}publishedRevision=revision;if(activeRevisions.Add(revision))revisionOrder.Enqueue(revision);if(revisionOrder.Count>128)activeRevisions.Remove(revisionOrder.Dequeue());}
+    // Pausing capture invalidates work still waiting to apply. Keep an already
+    // completed provider receipt until the game can read it, even if the new
+    // service immediately pauses capture on an authentication/balance error.
+    void RecordRevision(string revision,bool reset) {if(reset) {pendingGameProviderSwitch=null;ClearGameClockSample();activeRevisions.Clear();revisionOrder.Clear();confirmedRevision=null;}publishedRevision=revision;if(activeRevisions.Add(revision))revisionOrder.Enqueue(revision);if(revisionOrder.Count>128)activeRevisions.Remove(revisionOrder.Dequeue());}
     bool IsActiveRevision(string revision) {return activeRevisions.Contains(revision)||String.Equals(confirmedRevision,revision,StringComparison.Ordinal);}
+    void ResetGameProviderSwitch() {pendingGameProviderSwitch=null;gameProviderAckRevision=null;}
+    void ObserveProviderRequest(string line) {
+        var request=Regex.Match(line,@"CBRETURN\|PROVIDER\|([a-zA-Z0-9_-]{1,80})\|([a-z]+)[ \t\r]*$");
+        if(currentRoot==null||closing||!request.Success)return;
+        string revision=request.Groups[1].Value,requested=request.Groups[2].Value;
+        if(!IsActiveRevision(revision)||Array.IndexOf(TranslationServices.ProviderIds,requested)<0||String.Equals(gameProviderAckRevision,revision,StringComparison.Ordinal)||pendingGameProviderSwitch!=null)return;
+        // A request must not change the provider of an in-flight translation.
+        // Tick applies it at the next idle boundary, before starting more work.
+        pendingGameProviderSwitch=new PendingProviderSwitch {Root=currentRoot,Revision=revision,Provider=requested,Epoch=captureEpoch};
+    }
+    void ApplyPendingProviderSwitch() {
+        PendingProviderSwitch request=pendingGameProviderSwitch;
+        if(request==null)return;
+        if(closing||currentRoot==null||!String.Equals(request.Root,currentRoot,StringComparison.OrdinalIgnoreCase)||request.Epoch!=captureEpoch) {pendingGameProviderSwitch=null;return;}
+        if(busy)return;
+        pendingGameProviderSwitch=null;gameProviderAckRevision=request.Revision;
+        if(request.Provider==TranslationServices.DeepSeekProvider&&!DeepSeekSettings.ValidKey(key.Text.Trim())) {
+            string message="游戏内切换到 DeepSeek 失败：请先在助手的翻译服务设置中填写密钥。";
+            serviceStatus=new ServiceStatus {State="warning",Message=message};serviceStatusRoot=currentRoot;lastFailure=message;servicePublishPending=true;Say(message);UpdateHome();return;
+        }
+        if(request.Provider!=Provider)SelectProvider(request.Provider);
+        // Keep the acknowledgement in memory until an atomic publication
+        // succeeds; a transient write failure must not lose the actual choice.
+        servicePublishPending=true;
+    }
     bool CaptureBelongsToCurrentRun(CaptureEvent item) {if(item.Id==null)return false;var session=Regex.Match(item.Id,@"^([a-zA-Z0-9]+)-\d+:\d+$");return session.Success&&IsActiveRevision(session.Groups[1].Value);}
     async Task Tick() {
         if(currentRoot==null||reading||closing)return;reading=true;
         try {foreach(string line in tail.Read()) {
-            ObserveDraftReceipt(line);ObserveCompose(line);
+            ObserveDraftReceipt(line);ObserveCompose(line);ObserveProviderRequest(line);
             CaptureEvent item;if(CaptureProtocol.TryRead(line,out item)) {
                 if(CaptureBelongsToCurrentRun(item)) {bool newChannel=!buffer.Channels.ContainsKey(item.Channel);buffer.Observe(item,capture.Checked);if(newChannel&&buffer.Channels.ContainsKey(item.Channel))PublishChannelState(true);}
                 continue;
@@ -650,6 +622,7 @@ public sealed partial class App : Form {
             if(line.Contains("CBRETURN|CAPTURE_ERROR")||line.Contains("CBRETURN|REFRESH_FAILED"))if((DateTime.UtcNow-lastWarning).TotalSeconds>10) {Say("游戏插件暂未完成采集或刷新，请查看游戏内状态。");lastWarning=DateTime.UtcNow;}
         }if(gameReady&&!HasGameConnection(currentRoot,capture.Checked,DateTime.UtcNow)) {gameReady=false;ClearGameClockSample();}UpdateDiagnostics();}
         catch(IOException ex) {if((DateTime.UtcNow-lastWarning).TotalSeconds>10) {lastFailure="暂未读到游戏日志，请检查用户插件日志是否开启。";Say(lastFailure+ex.Message);lastWarning=DateTime.UtcNow;UpdateHome();}}finally {reading=false;}
+        ApplyPendingProviderSwitch();
         PublishOriginalRows();
         ExpireDraft();RetryDraftCleanup();if(channelStatePublishPending)PublishChannelState();if(composePublishPending)PublishCompose();if(servicePublishPending)PublishService();
         if(queuedCompose!=null) {
@@ -745,6 +718,67 @@ public sealed partial class App : Form {
         if(serviceStatus!=null||File.ReadAllText(file).Contains("serviceState="))throw new Exception("Resume did not clear stale service failure");
         capture.Checked=false;SelectProvider(previousProvider);key.Text=previousKey;next=DateTime.MinValue;buffer.ClearQueue();SetBusy(false);
         Console.WriteLine("PASS: game service 401/402/daily quota cause survives pause/publication retries, transient backoff, key/provider/resume clear, bounded safe protocol and private error redaction; no network");
+    }
+    void GameProviderSwitchFixture(string root,string log,string file) {
+        if(busy||activeRequest!=null||pendingGameProviderSwitch!=null)throw new InvalidOperationException("Provider fixture requires an idle helper.");
+        string previousProvider=Provider,previousKey=key.Text,previousAck=gameProviderAckRevision,previousFailure=lastFailure,previousServiceRoot=serviceStatusRoot;
+        ServiceStatus previousService=serviceStatus;DateTime previousNext=next;bool previousCapture=capture.Checked;
+        try {
+            buffer.ClearQueue();capture.Checked=false;key.Text="";SelectProvider(TranslationServices.MyMemoryProvider);ClearServiceStatus(false);capture.Checked=true;
+            string busyRevision=publishedRevision,ackBefore=gameProviderAckRevision;
+            using(var inflight=new System.Threading.CancellationTokenSource()) {
+                activeRequest=inflight;SetBusy(true);
+                try {
+                    File.AppendAllText(log,"CBRETURN|PROVIDER|"+busyRevision+"|google\n");Tick().GetAwaiter().GetResult();
+                    if(Provider!=TranslationServices.MyMemoryProvider||gameProviderAckRevision!=ackBefore||pendingGameProviderSwitch==null||inflight.IsCancellationRequested)throw new InvalidOperationException("Busy provider request changed or acknowledged the in-flight service.");
+                    File.AppendAllText(log,"CBRETURN|PROVIDER|"+busyRevision+"|google\n");Tick().GetAwaiter().GetResult();
+                    if(Provider!=TranslationServices.MyMemoryProvider||gameProviderAckRevision!=ackBefore||inflight.IsCancellationRequested)throw new InvalidOperationException("Duplicate busy provider request changed the active request.");
+                    activeRequest=null;SetBusy(false);Tick().GetAwaiter().GetResult();
+                    string payload=File.ReadAllText(file);
+                    if(Provider!=TranslationServices.GoogleProvider||gameProviderAckRevision!=busyRevision||pendingGameProviderSwitch!=null||!payload.Contains("provider=\"google\"")||!payload.Contains("providerAckRevision=\""+busyRevision+"\""))throw new InvalidOperationException("Idle boundary did not apply and publish the queued service.");
+                }finally {if(Object.ReferenceEquals(activeRequest,inflight))activeRequest=null;SetBusy(false);}
+            }
+            capture.Checked=false;string pausedRevision=publishedRevision;
+            File.AppendAllText(log,"CBRETURN|PROVIDER|"+pausedRevision+"|mymemory\n");Tick().GetAwaiter().GetResult();
+            if(capture.Checked||Provider!=TranslationServices.MyMemoryProvider||gameProviderAckRevision!=pausedRevision||pendingGameProviderSwitch!=null)throw new InvalidOperationException("Paused helper did not accept a game provider switch.");
+            string missingKeyRevision=publishedRevision;
+            File.AppendAllText(log,"CBRETURN|PROVIDER|"+missingKeyRevision+"|deepseek\n");Tick().GetAwaiter().GetResult();
+            string rejected=File.ReadAllText(file);
+            if(capture.Checked||Provider!=TranslationServices.MyMemoryProvider||gameProviderAckRevision!=missingKeyRevision||serviceStatus==null||serviceStatus.State!="warning"||!serviceStatus.Message.Contains("DeepSeek")||!rejected.Contains("provider=\"mymemory\"")||!rejected.Contains("providerAckRevision=\""+missingKeyRevision+"\""))throw new InvalidOperationException("Missing DeepSeek key did not acknowledge rejection with the actual provider.");
+            // Model a configured key whose service rejects authentication or
+            // balance immediately after the switch, before the game's reload.
+            key.Text="sk-offline-provider-fixture-not-a-real-key";capture.Checked=true;
+            string failedServiceRevision=publishedRevision;
+            File.AppendAllText(log,"CBRETURN|PROVIDER|"+failedServiceRevision+"|deepseek\n");Tick().GetAwaiter().GetResult();
+            if(Provider!=TranslationServices.DeepSeekProvider||gameProviderAckRevision!=failedServiceRevision)throw new InvalidOperationException("Configured DeepSeek was not acknowledged before the service failure fixture.");
+            ProcessFailure(new Row {automatic=true,channel=-2,original="Please translate this provider receipt fixture sentence."},captureEpoch,root,new DeepSeekException(402,"OFFLINE PROVIDER RECEIPT FIXTURE"));
+            Tick().GetAwaiter().GetResult();string failedService=File.ReadAllText(file);
+            if(capture.Checked||gameProviderAckRevision!=failedServiceRevision||!failedService.Contains("provider=\"deepseek\"")||!failedService.Contains("providerAckRevision=\""+failedServiceRevision+"\""))throw new InvalidOperationException("An immediate DeepSeek failure erased the completed provider receipt.");
+            string wrapRevision=publishedRevision;
+            File.AppendAllText(log,"CBRETURN|PROVIDER|"+wrapRevision+"|mymemory\n");Tick().GetAwaiter().GetResult();
+            if(Provider!=TranslationServices.MyMemoryProvider||gameProviderAckRevision!=wrapRevision||pendingGameProviderSwitch!=null)throw new InvalidOperationException("Provider selection could not wrap from failed DeepSeek while paused.");
+            key.Text="";
+            string retryRevision=publishedRevision,saved=file+".provider-fixture";File.Move(file,saved);Directory.CreateDirectory(file);
+            try {
+                File.AppendAllText(log,"CBRETURN|PROVIDER|"+retryRevision+"|google\n");Tick().GetAwaiter().GetResult();
+                if(Provider!=TranslationServices.GoogleProvider||gameProviderAckRevision!=retryRevision||!servicePublishPending)throw new InvalidOperationException("Transient publication failure lost the applied service acknowledgement.");
+            }finally {Directory.Delete(file);File.Move(saved,file);}
+            Tick().GetAwaiter().GetResult();string retried=File.ReadAllText(file);
+            if(servicePublishPending||!retried.Contains("provider=\"google\"")||!retried.Contains("providerAckRevision=\""+retryRevision+"\""))throw new InvalidOperationException("Applied service acknowledgement was not retried atomically.");
+            string currentRevision=publishedRevision,currentAck=gameProviderAckRevision;
+            ObserveProviderRequest("CBRETURN|PROVIDER|staleProviderFixture|mymemory");ObserveProviderRequest("CBRETURN|PROVIDER|"+currentRevision+"|unknown");
+            if(pendingGameProviderSwitch!=null||gameProviderAckRevision!=currentAck)throw new InvalidOperationException("Invalid provider request changed the confirmed choice.");
+            SetBusy(true);ObserveProviderRequest("CBRETURN|PROVIDER|"+currentRevision+"|mymemory");
+            if(pendingGameProviderSwitch==null)throw new InvalidOperationException("Valid busy provider request was not retained.");
+            capture.Checked=true;
+            if(pendingGameProviderSwitch!=null||gameProviderAckRevision!=currentAck)throw new InvalidOperationException("Capture epoch reset retained unapplied work or erased a completed provider receipt.");
+            SetBusy(false);Tick().GetAwaiter().GetResult();
+            if(Provider!=TranslationServices.GoogleProvider)throw new InvalidOperationException("Invalidated provider request applied in a later session.");
+            Console.WriteLine("PASS: game provider switches defer during busy work, acknowledge actual provider only when idle, work paused, reject missing keys, retain receipts across immediate service failure, retry publication and discard invalid/session-stale requests; no network");
+        } finally {
+            activeRequest=null;SetBusy(false);buffer.ClearQueue();capture.Checked=false;key.Text=previousKey;SelectProvider(previousProvider);capture.Checked=previousCapture;ResetGameProviderSwitch();gameProviderAckRevision=previousAck;next=previousNext;
+            serviceStatus=previousService;serviceStatusRoot=previousServiceRoot;lastFailure=previousFailure;RecordRevision(PublishRows(root,rows,capture.Checked),false);UpdateHome();
+        }
     }
     void ComposeFailureFixture(string root,string draftFile) {
         const string privateError="PRIVATE_ERROR_SENTINEL https://private.invalid/?key=sk-private-fixture PRIVATE_CHAT_FIXTURE";
@@ -1196,6 +1230,7 @@ public sealed partial class App : Form {
             ProcessFailure(new Row {automatic=true,channel=-2,original="Please translate this service failure fixture sentence."},oldEpoch,temporary,new Exception("STALE FAILURE FIXTURE"));if(lastFailure!=null)throw new InvalidOperationException("Stale failure replaced pause status.");capture.Checked=true;if(CanPublishAutomatic(oldEpoch,-2))throw new InvalidOperationException("Pre-pause request may publish.");
             File.AppendAllText(log,"CBRETURN|HEARTBEAT|"+loadedRevision+"|1\n");Tick().GetAwaiter().GetResult();if(gameReady)throw new InvalidOperationException("Previous epoch restored readiness.");
             ServiceFailureFixture(temporary,Path.Combine(Bridge.Addon(temporary),"Initial.lua"));
+            GameProviderSwitchFixture(temporary,log,Path.Combine(Bridge.Addon(temporary),"Initial.lua"));
             capture.Checked=true;ProcessFailure(new Row {automatic=true,channel=-2,original="Please translate this service failure fixture sentence."},captureEpoch,temporary,new DeepSeekException(429,"FIXTURE RATE LIMIT"));if((next-DateTime.UtcNow).TotalSeconds<25)throw new InvalidOperationException("Rate limit not backed off.");buffer.ClearQueue();capture.Checked=false;SetBusy(false);
             foreach(string provider in TranslationServices.ProviderIds) {SelectProvider(provider);Application.DoEvents();ShowServiceSettings();CaptureImage(Path.Combine(directory,stem+"-"+provider+".png"));}SelectProvider(TranslationServices.DefaultProvider);
             Size fullSize=Size;Size=new Size(640,560);tabs.SelectedIndex=0;ReflowReading();Application.DoEvents();CaptureImage(Path.Combine(directory,stem+"-compact.png"));

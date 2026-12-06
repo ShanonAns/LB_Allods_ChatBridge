@@ -32,6 +32,7 @@ SUITES = {
     'display': 'test_display.py',
     'icons': 'test_item_icons.py',
     'resize': 'test_resize.py',
+    'provider': 'test_provider.py',
     'capture': 'test_capture.py',
     'reader': 'test_reader.py',
     'return': 'test_return.py',

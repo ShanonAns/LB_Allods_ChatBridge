@@ -89,7 +89,7 @@ def verify_theme_resources(addon):
         assert button.findtext('Name') == name, 'reading filter identity changed: ' + name
         assert (addon / (name + '.txt')).read_text(encoding='utf-16').strip() == label, 'reading filter label changed: ' + name
         assert button.findtext('Visible') == 'false', 'reading filter must wait for runtime layout: ' + name
-    print('PASS: five native reading filters, one comprehensive routine switch and an explicit person-message action embedded exactly once')
+    print('PASS: five native reading filters, one comprehensive routine switch and the person-message filter embedded exactly once')
     for global_alpha in ('Alpha', 'Opacity', 'Transparency', 'Color'):
         assert form.find(global_alpha) is None, 'global transparency would also fade text: ' + global_alpha
     removed = ('DensitySpacious', 'DensityCompact', 'DensityLabel', 'ChannelLabel',
@@ -123,12 +123,12 @@ def verify_theme_resources(addon):
     assert drag.findtext('TransparentInput') == 'false' and drag.findtext('PickChildrenOnly') == 'false', 'title movement target was removed'
     print('PASS: 24px resize input target, independent theme decoration and transparent grip, independent title drag input')
     themes = {
-        'Warm': ('0x88392D23', '0xC0FFD18A'),
-        'Ice': ('0x881C2B3D', '0xC088C7FF'),
-        'Forest': ('0x8817352C', '0xD070D5A4'),
-        'Violet': ('0x8830243D', '0xD0C7A1F2'),
-        'Wine': ('0x882A1D24', '0xD0A97187'),
-        'Graphite': ('0x88242A33', '0xD0B4C3D8'),
+        'Warm': ('0x88392D23', '0xC0FFD18A', '0xC848362A', '0xD0241E19'),
+        'Ice': ('0x881C2B3D', '0xC088C7FF', '0xC8273B50', '0xD0131E2C'),
+        'Forest': ('0x8817352C', '0xD070D5A4', '0xC823483B', '0xD010261F'),
+        'Violet': ('0x8830243D', '0xD0C7A1F2', '0xC841304F', '0xD021192C'),
+        'Wine': ('0x882A1D24', '0xD0A97187', '0xC83D2832', '0xD021171D'),
+        'Graphite': ('0xE61A2430', '0xFF6FAFD8', '0xFF30465A', '0xF015202B'),
     }
     verify_game_tiled_layouts(addon)
     surface_colors, border_colors = [], []
@@ -193,12 +193,12 @@ def verify_theme_resources(addon):
         assert [surface.findtext('Layout/' + key) for key in ('LeftX', 'MiddleX', 'RightX', 'TopY', 'MiddleY', 'BottomY')] == ['8', '64', '8', '8', '64', '8'], 'solid surface hides the rounded frame corners'
         surface_color = surface.findtext('Color')
         surface_colors.append(surface_color)
-        assert surface_color.startswith('0x88'), 'theme reader no longer lets the game show through: ' + theme
+        assert int(surface_color[2:4], 16) < 255, 'theme reader surface became fully opaque: ' + theme
         assert surface.findtext('BlendEffect') == 'BLEND_EFFECT_ALPHABLND', 'reader alpha is not blended: ' + theme
         border = ET.parse(addon / (theme + 'Background.(WidgetLayerTiledTexture).xdb')).getroot()
         border_color = border.findtext('Color')
         border_colors.append(border_color)
-        assert (surface_color, border_color) == themes[theme], 'theme colors differ from the published palette: ' + theme
+        assert (surface_color, border_color) == themes[theme][:2], 'theme colors differ from the published palette: ' + theme
         assert border.find('textureItem').get('href') == 'ModernFrame.(UISingleTexture).xdb'
         assert [border.findtext('Layout/' + key) for key in ('LeftX', 'MiddleX', 'RightX', 'TopY', 'MiddleY', 'BottomY')] == ['8', '64', '8', '8', '64', '8'], 'modern frame is not a thin scalable border'
     assert len(set(surface_colors)) == len(themes), 'themes share the same background tint'
@@ -214,7 +214,7 @@ def verify_theme_resources(addon):
             assert panel.find('FrontLayer').get('href') == theme + 'Background.(WidgetLayerTiledTexture).xdb'
             card = ET.parse(addon / (theme + 'CardSurface.(WidgetLayerTiledTexture).xdb')).getroot()
             entry = ET.parse(addon / expected).getroot()
-            assert card.findtext('Color').startswith('0xC8') and entry.findtext('Color').startswith('0xD0'), 'card/input transparency differs from the reading-safe defaults'
+            assert (card.findtext('Color'), entry.findtext('Color')) == themes[theme][2:], 'card/input colors differ from the reading-safe palette'
             assert card.findtext('Color') != entry.findtext('Color'), 'input no longer stands out from its card'
             for layer in (card, entry):
                 assert layer.tag == 'WidgetLayerTiledTexture' and layer.find('textureItem').get('href') == 'ModernFill.(UISingleTexture).xdb', 'card/input fills hide rounded corners'
@@ -242,6 +242,10 @@ def verify_theme_resources(addon):
         rgb = [int(value[i:i + 2], 16) / 255 for i in (4, 6, 8)]
         linear = [x / 12.92 if x <= .04045 else ((x + .055) / 1.055) ** 2.4 for x in rgb]
         return sum(x * weight for x, weight in zip(linear, (.2126, .7152, .0722)))
+    modern_format = (addon / 'ModernButtonFormat.txt').read_text(encoding='utf-16')
+    foreground = re.search(r"color='(0x[0-9A-Fa-f]{8})'", modern_format)
+    assert foreground, 'modern button foreground color is missing'
+    foreground_luminance = luminance(foreground.group(1))
     for theme in themes:
         colors = []
         for state in ('Normal', 'Pressed', 'Highlighted'):
@@ -250,7 +254,8 @@ def verify_theme_resources(addon):
             color = layer.findtext('Color')
             assert color.startswith('0xFF'), 'modern button is translucent in a bright game scene'
             colors.append(color)
-            contrast = (luminance(color) + .05) / (luminance('0xFF2A1D24') + .05)
+            background_luminance = luminance(color)
+            contrast = (max(background_luminance, foreground_luminance) + .05) / (min(background_luminance, foreground_luminance) + .05)
             assert contrast >= 4.5, 'modern button text is difficult to read: ' + theme + state
         assert len(set(colors)) == 3, 'modern button hover/press states are indistinguishable'
     # Verify a complete opaque-white 32px DXT5 tile, not an arbitrary blob.

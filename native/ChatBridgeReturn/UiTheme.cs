@@ -28,8 +28,8 @@ static class Branding {
 }
 
 static class Theme {
-    public static readonly Color Navy=Color.FromArgb(24,35,57);
-    public static readonly Color Ink=Color.FromArgb(30,42,65),Muted=Color.FromArgb(91,107,129),Accent=Color.FromArgb(75,89,211),Canvas=Color.FromArgb(242,245,250),Line=Color.FromArgb(223,230,239);
+    public static readonly Color Navy=Color.FromArgb(22,33,55);
+    public static readonly Color Ink=Color.FromArgb(31,43,65),Muted=Color.FromArgb(101,115,139),Accent=Color.FromArgb(83,99,220),AccentSoft=Color.FromArgb(235,239,255),Canvas=Color.FromArgb(244,246,250),Line=Color.FromArgb(225,231,240),Warning=Color.FromArgb(166,105,38);
     public static void RunPaintTests() {
         PaintCorners(new SoftButton {Primary=true,Text="Paint fixture"},Color.FromArgb(247,249,253));
         PaintCorners(new NavigationButton {Selected=true,Text="Navigation",Detail="Paint fixture"},Navy);
@@ -58,24 +58,23 @@ static class Theme {
     }
 }
 sealed class SoftCard : Panel {
-    public SoftCard() {DoubleBuffered=true;BackColor=Color.White;Padding=new Padding(20);Margin=new Padding(0,0,0,16);AutoSize=true;AutoSizeMode=AutoSizeMode.GrowAndShrink;Dock=DockStyle.Top;}
+    public SoftCard() {DoubleBuffered=true;BackColor=Color.White;Padding=new Padding(22);Margin=new Padding(0,0,0,14);AutoSize=true;AutoSizeMode=AutoSizeMode.GrowAndShrink;Dock=DockStyle.Top;}
     protected override void OnPaint(PaintEventArgs e) {
         e.Graphics.Clear(Parent!=null?Parent.BackColor:Theme.Canvas);
         base.OnPaint(e);e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
-        var bounds=new RectangleF(1,2,Width-3,Height-4);
-        using(var shadow=Theme.Round(new RectangleF(bounds.X,bounds.Y+2,bounds.Width,bounds.Height),14))using(var b=new SolidBrush(Color.FromArgb(14,30,42,65)))e.Graphics.FillPath(b,shadow);
-        using(var p=Theme.Round(bounds,14))using(var b=new SolidBrush(BackColor))using(var pen=new Pen(Theme.Line)) {e.Graphics.FillPath(b,p);e.Graphics.DrawPath(pen,p);}
+        var bounds=new RectangleF(1,1,Width-3,Height-3);
+        using(var p=Theme.Round(bounds,12))using(var b=new SolidBrush(BackColor))using(var pen=new Pen(Theme.Line)) {e.Graphics.FillPath(b,p);e.Graphics.DrawPath(pen,p);}
     }
 }
 sealed class SoftButton : Button {
-    public bool Primary;public bool Selected;
+    public bool Primary;
     public SoftButton() {FlatStyle=FlatStyle.Flat;FlatAppearance.BorderSize=0;Cursor=Cursors.Hand;AutoSize=true;Padding=new Padding(16,9,16,9);Margin=new Padding(0,0,10,6);BackColor=Color.White;ForeColor=Theme.Ink;SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);}
     protected override void OnPaint(PaintEventArgs e) {
         e.Graphics.Clear(Parent!=null?Parent.BackColor:Color.White);
         e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;bool hover=ClientRectangle.Contains(PointToClient(Cursor.Position));
-        Color fill=!Enabled?Color.FromArgb(232,236,244):Primary?Theme.Accent:Selected?Color.FromArgb(230,235,255):hover?Color.FromArgb(240,243,251):Color.White;
-        using(var p=Theme.Round(new RectangleF(0,0,Width-1,Height-1),10))using(var b=new SolidBrush(fill))using(var pen=new Pen(Primary?fill:Selected?Theme.Accent:Theme.Line)) {e.Graphics.FillPath(b,p);e.Graphics.DrawPath(pen,p);}
-        TextRenderer.DrawText(e.Graphics,Text,Font,ClientRectangle,!Enabled?Theme.Muted:Primary?Color.White:Selected?Theme.Accent:ForeColor,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
+        Color fill=!Enabled?Color.FromArgb(233,236,243):Primary?Theme.Accent:hover?Color.FromArgb(247,248,252):Color.White;
+        using(var p=Theme.Round(new RectangleF(0,0,Width-1,Height-1),9))using(var b=new SolidBrush(fill))using(var pen=new Pen(Primary?fill:Theme.Line)) {e.Graphics.FillPath(b,p);e.Graphics.DrawPath(pen,p);}
+        TextRenderer.DrawText(e.Graphics,Text,Font,ClientRectangle,!Enabled?Theme.Muted:Primary?Color.White:ForeColor,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
         if(Focused&&ShowFocusCues)ControlPaint.DrawFocusRectangle(e.Graphics,Rectangle.Inflate(ClientRectangle,-5,-5));
     }
 }
@@ -89,11 +88,11 @@ sealed class NavigationButton : Button {
     protected override void OnPaint(PaintEventArgs e) {
         e.Graphics.Clear(Parent!=null?Parent.BackColor:Theme.Navy);
         float scale=e.Graphics.DpiX/96f;e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;bool hover=ClientRectangle.Contains(PointToClient(Cursor.Position));
-        using(var p=Theme.Round(new RectangleF(0,0,Width-1,Height-1),10*scale))using(var b=new SolidBrush(Selected?Color.FromArgb(63,79,126):hover?Color.FromArgb(37,52,80):Theme.Navy))e.Graphics.FillPath(b,p);
-        if(Selected)using(var pen=new Pen(Color.FromArgb(163,178,255),3*scale))e.Graphics.DrawLine(pen,3*scale,15*scale,3*scale,Height-15*scale);
-        var title=new Rectangle((int)(17*scale),(int)(8*scale),Width-(int)(24*scale),(int)(25*scale));
-        using(var f=new Font("Microsoft YaHei UI",11,FontStyle.Bold))TextRenderer.DrawText(e.Graphics,Text,f,title,Selected?Color.White:Color.FromArgb(210,220,239),TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
-        using(var f=new Font("Microsoft YaHei UI",8.5f))TextRenderer.DrawText(e.Graphics,Detail,f,new Rectangle(title.X,(int)(34*scale),title.Width,(int)(19*scale)),Color.FromArgb(160,179,212),TextFormatFlags.Left|TextFormatFlags.NoPrefix);
+        using(var p=Theme.Round(new RectangleF(0,0,Width-1,Height-1),9*scale))using(var b=new SolidBrush(Selected?Color.FromArgb(47,64,99):hover?Color.FromArgb(32,47,72):Theme.Navy))e.Graphics.FillPath(b,p);
+        if(Selected)using(var pen=new Pen(Color.FromArgb(122,157,255),3*scale))e.Graphics.DrawLine(pen,3*scale,13*scale,3*scale,Height-13*scale);
+        var title=new Rectangle((int)(16*scale),(int)(7*scale),Width-(int)(22*scale),(int)(24*scale));
+        using(var f=new Font("Microsoft YaHei UI",10.5f,FontStyle.Bold))TextRenderer.DrawText(e.Graphics,Text,f,title,Selected?Color.White:Color.FromArgb(220,228,241),TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis);
+        using(var f=new Font("Microsoft YaHei UI",8.5f))TextRenderer.DrawText(e.Graphics,Detail,f,new Rectangle(title.X,(int)(34*scale),title.Width,(int)(18*scale)),Color.FromArgb(157,175,202),TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis);
         if(Focused&&ShowFocusCues)ControlPaint.DrawFocusRectangle(e.Graphics,Rectangle.Inflate(ClientRectangle,-5,-5));
     }
 }
@@ -101,7 +100,8 @@ sealed class BrandBanner : Panel {
     public BrandBanner() {DoubleBuffered=true;Height=72;Dock=DockStyle.Top;Margin=Padding.Empty;}
     protected override void OnPaint(PaintEventArgs e) {
         base.OnPaint(e);float scale=e.Graphics.DpiX/96f;e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
-        using(var b=new LinearGradientBrush(ClientRectangle,Theme.Navy,Color.FromArgb(48,61,105),0f))e.Graphics.FillRectangle(b,ClientRectangle);
+        using(var b=new LinearGradientBrush(ClientRectangle,Theme.Navy,Color.FromArgb(42,59,91),0f))e.Graphics.FillRectangle(b,ClientRectangle);
+        using(var accent=new SolidBrush(Color.FromArgb(98,142,255)))e.Graphics.FillRectangle(accent,0,Height-3,Width,3);
         e.Graphics.InterpolationMode=InterpolationMode.HighQualityBicubic;e.Graphics.DrawImage(Branding.Artwork,new Rectangle((int)(16*scale),(int)(7*scale),(int)(58*scale),(int)(58*scale)));
         using(var f=new Font("Microsoft YaHei UI",13,FontStyle.Bold))TextRenderer.DrawText(e.Graphics,"巫师之怒 · 后台翻译助手",f,new Rectangle((int)(86*scale),(int)(12*scale),Math.Max(1,Width-(int)(210*scale)),(int)(27*scale)),Color.White,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
         using(var f=new Font("Microsoft YaHei UI",9))TextRenderer.DrawText(e.Graphics,"游戏内阅读与发言，助手保持运行即可",f,new Rectangle((int)(87*scale),(int)(41*scale),Math.Max(1,Width-(int)(100*scale)),(int)(22*scale)),Color.FromArgb(194,208,238),TextFormatFlags.Left|TextFormatFlags.EndEllipsis);

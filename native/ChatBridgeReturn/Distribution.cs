@@ -15,7 +15,7 @@ namespace ChatBridgeReturn {
 // The executable carries its own clean addon templates. Adjacent files and
 // previous installations are never used as a source for a player's new setup.
 public static class Distribution {
-    public const string Version="1.3.10";
+    public const string Version="1.4.0";
     public const string ProjectUrl="https://github.com/ShanonAns/LB_Allods_ChatBridge";
     public const string ResourcePrefix="ChatBridgeReturn.Addon.";
     public const int MaximumAddonFiles=512;
@@ -49,7 +49,7 @@ public static class Distribution {
         Branding.VerifyResources();
         var files=ReadAddonFiles();
         string initial=Encoding.ASCII.GetString(files["Initial.lua"]).Replace("\r\n","\n");
-        if(initial!="Global(\"CBReturnData\",{revision=\"empty\",capture=false,auto=false,refreshSeconds=3,settingsRevision=0,channelRevision=0,observedChannels={},hiddenChannels={},rows={}})\n")
+        if(initial!="Global(\"CBReturnData\",{revision=\"empty\",capture=false,auto=false,provider=\"mymemory\",refreshSeconds=3,settingsRevision=0,channelRevision=0,observedChannels={},hiddenChannels={},rows={}})\n")
             throw new Exception("Embedded initial data is not the clean disabled template.");
         string marker=Encoding.UTF8.GetString(files["cbreturn-owned.txt"]);
         if(!marker.StartsWith("LB_Allods_ChatBridge "+Version+" ",StringComparison.Ordinal))throw new Exception("Embedded addon version mismatch.");

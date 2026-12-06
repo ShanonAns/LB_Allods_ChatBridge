@@ -138,7 +138,9 @@ nativeProtected=false;events.EVENT_SECOND_TIMER();ticks();reload()
 assert(fillCount==8 and sendCount==0 and lastDraftLog()=='CBRETURN|DRAFT_APPLIED|'..CBReturnData.draftRevision,'unprotected native input could not finish pending draft')
 
 -- Object text remains data even when its name resembles markup. Long labels
--- retain their distinct colors across the two-line pagination boundary.
+-- retain their distinct colors across the two-line pagination boundary. The
+-- reader deliberately inserts one CP936 full-width gap between adjacent
+-- object labels, so compare colored label content separately from that UI gap.
 CBReturnData.draftRevision=nil;CBReturnData.draftGbk=nil
 CBReturnData.rowOrder='oldest-first'
 CBReturnData.highlightRevision=1
@@ -209,8 +211,10 @@ assert(seenOriginalItem and seenOriginalMedal,'original item/achievement labels 
 assert(seenTranslationHighlight and seenOriginalHighlight,'user keywords were not highlighted in both translation and original')
 assert(translationHighlightCount==3 and originalHighlightCount==3,'ASCII abbreviation matching or CP936 keyword boundaries failed')
 assert(table.concat(colored):gsub('\n','')==__LINKED__,'long safe object labels lost text or color at pagination boundary')
-assert(table.concat(originalColored):gsub('\n','')==__LINKED__,'original object labels lost object quality colors at pagination boundary')
-assert(table.concat(originalRendered):gsub('\n','')==' ('..__ORIGINAL__..')','original parentheses or text were not preserved')
+assert(table.concat(originalColored):gsub('\n',''):gsub(__OBJECT_GAP__,'')==__LINKED__,'original object labels lost object quality colors at pagination boundary')
+local renderedOriginal=' ('..__ORIGINAL__..')'
+renderedOriginal=renderedOriginal:gsub('(%])(%[)','%1 %2')
+assert(table.concat(originalRendered):gsub('\n','')==renderedOriginal,'original parentheses or text were not preserved')
 assert(sendCount==0,'draft test sent player chat')
 local highlightedRows=CBReturnData.rows
 CBReturnData.rows={{id='nickname-keyword',channel=77,who='575442',orig='',zh='68656C6C6F'}}
@@ -286,6 +290,7 @@ def main():
             '__QUEUE_IDLE__': fixture.lua_bytes('队列:空闲'.encode('gbk')),
             '__ORIGINAL__': fixture.lua_bytes(('LFM ' + visible_linked + ' WTB 金币').encode('gbk')),
             '__ORIGINAL_OBJECTS__': fixture.literal(object_metadata('LFM ')),
+            '__OBJECT_GAP__': fixture.lua_bytes(bytes.fromhex('A1A1')),
             '__TRANSLATED_OBJECTS__': fixture.literal(object_metadata('lfm XLFM 金币 ')),
         }
         for key, value in values.items():
