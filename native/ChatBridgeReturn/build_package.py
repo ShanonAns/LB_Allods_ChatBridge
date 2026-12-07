@@ -197,8 +197,8 @@ def generate_addon(destination):
 <UIAddon><Name>LB_Allods_ChatBridge</Name><AutoStart>true</AutoStart>
 <userAddonInfo><name href="AddonName.txt"/><description href="AddonDescription.txt"/><author>LB</author><version>''' + VERSION + '''</version><apiVersion>18000000</apiVersion><useCommonScripts>true</useCommonScripts></userAddonInfo>
 <ScriptFileRefs><Item href="Initial.lua"/><Item href="ChatCapture.lua"/><Item href="Bridge.lua"/></ScriptFileRefs><Form href="MainForm.(WidgetForm).xdb"/></UIAddon>''')
-    write('AddonName.txt', 'LB_Allods_ChatBridge', 'utf-16')
-    write('AddonDescription.txt', '玩家聊天中文翻译与中文发言草稿。Alt＋鼠标拖动标题移动，拖动右下角调整窗口大小，点设置调整阅读外观；发言需在游戏中手动确认。翻译服务由外部助手提供。', 'utf-16')
+    write('AddonName.txt', '巫师之怒聊天翻译 ' + VERSION, 'utf-16')
+    write('AddonDescription.txt', '版本：' + VERSION + '。需同时开启“巫师之怒翻译同步”。提供聊天翻译、中文发言与物品展示；请保持电脑端翻译助手运行，并开启用户插件日志。Alt＋鼠标拖动标题移动，拖动右下角调整大小；发言需手动发送。', 'utf-16')
     write('cbreturn-owned.txt', 'LB_Allods_ChatBridge ' + VERSION + ' official Lua file bridge; no native module.\n')
     initial = 'Global("CBReturnData",{revision="empty",capture=false,auto=false,provider="mymemory",refreshSeconds=3,settingsRevision=0,channelRevision=0,observedChannels={},hiddenChannels={},rows={}})\n'
     write('Initial.lua', initial)
@@ -206,8 +206,8 @@ def generate_addon(destination):
     # directory. Only this formless feed is reloaded during normal polling.
     write('FeedInitial.lua', initial)
     write('Feed.lua', (HERE / 'DataFeed.lua').read_text(encoding='ascii'), 'ascii')
-    write('FeedAddonName.txt', 'LB_Allods_ChatBridgeFeed', 'utf-16')
-    write('FeedAddonDescription.txt', 'LB_Allods_ChatBridge translation data feed.', 'utf-16')
+    write('FeedAddonName.txt', '巫师之怒翻译同步 ' + VERSION, 'utf-16')
+    write('FeedAddonDescription.txt', '版本：' + VERSION + '。需同时开启“巫师之怒聊天翻译”。负责同步译文与助手状态，无独立窗口；两个模块须为同一版本，请勿单独关闭。', 'utf-16')
     write('FeedAddonDesc.(UIAddon).xdb', '''<?xml version="1.0" encoding="UTF-8"?>
 <UIAddon><Name>LB_Allods_ChatBridgeFeed</Name><AutoStart>true</AutoStart>
 <userAddonInfo><name href="FeedAddonName.txt"/><description href="FeedAddonDescription.txt"/><author>LB</author><version>''' + VERSION + '''</version><apiVersion>18000000</apiVersion><useCommonScripts>true</useCommonScripts></userAddonInfo>

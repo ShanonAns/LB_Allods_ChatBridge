@@ -324,6 +324,23 @@ def verify_theme_resources(addon):
     print('PASS: seven themes, opaque graphite and five translucent modern reading surfaces, skinned actions and flat navigation, verified text contrast, compact settings, floating dropdown and valid bounded resources')
 
 
+def verify_addon_metadata(folder, descriptor_name, internal_name, display_name, partner_name):
+    """Check player-facing metadata from the actual installed EXE resources."""
+    descriptor = ET.parse(folder / descriptor_name).getroot()
+    assert descriptor.findtext('Name') == internal_name, 'localized label changed the transport identity'
+    info = descriptor.find('userAddonInfo')
+    assert info is not None and info.findtext('version') == build_package.VERSION, 'addon metadata version mismatch'
+    values = {}
+    for field in ('name', 'description'):
+        raw = (folder / info.find(field).get('href')).read_bytes()
+        assert raw.startswith((b'\xff\xfe', b'\xfe\xff')), 'localized addon metadata is not UTF-16'
+        values[field] = raw.decode('utf-16')
+    assert values['name'] == display_name + ' ' + build_package.VERSION, 'localized display name lacks the current version'
+    expected_hint = '版本：' + build_package.VERSION + '。需同时开启“' + partner_name + '”。'
+    assert values['description'].startswith(expected_hint), 'paired activation/version hint is missing from the introduction'
+    assert all('LB_Allods_' not in value and 'translation data feed' not in value for value in values.values()), 'internal English labels leaked into the player introduction'
+
+
 def main():
     release = build_package.PACKAGE / build_package.EXE_NAME
     assert release.name == 'LB_Allods_ChatBridge-v' + build_package.VERSION + '.exe', 'release EXE filename must include its version'
@@ -365,6 +382,11 @@ def main():
         assert {path.name for path in feed.iterdir() if path.is_file()} == set(expected_feed), 'standalone feed destination map differs'
         for name, content in expected_feed.items():
             assert (feed / name).read_bytes() == content, 'embedded feed resource differs: ' + name
+        verify_addon_metadata(installed, 'AddonDesc.(UIAddon).xdb', 'LB_Allods_ChatBridge',
+                              '巫师之怒聊天翻译', '巫师之怒翻译同步')
+        verify_addon_metadata(feed, 'AddonDesc.(UIAddon).xdb', 'LB_Allods_ChatBridgeFeed',
+                              '巫师之怒翻译同步', '巫师之怒聊天翻译')
+        print('PASS: installed addon names/descriptions are Chinese, versioned and explicitly require each other; transport identities stay stable')
         feed_descriptor = ET.parse(feed / 'AddonDesc.(UIAddon).xdb').getroot()
         assert feed_descriptor.find('Form') is None, 'refresh data addon has a native window'
         assert [node.get('href') for node in feed_descriptor.findall('ScriptFileRefs/Item')] == ['Initial.lua', 'Feed.lua'], 'feed script load order is wrong'

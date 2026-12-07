@@ -179,8 +179,8 @@ public sealed partial class App : Form {
         quick.Controls.Add(Muted("首次安装或升级：先退出旧助手和游戏，打开新版 EXE，选好服务并回到“运行状态”点击开始，等安装完成后再进游戏。日常可先开游戏或助手；请保持 EXE 已开始并持续运行。"));
         quick.Controls.Add(Label("游戏里完成日常操作"));quick.Controls.Add(Muted("阅读译文、输入中文、选择俄语／英语，以及调整字号、主题和窗口大小，都在游戏插件内完成。译文就绪后打开原生聊天栏，检查频道和内容，再手动发送。"));
         var tips=Expandable(body,"常见问题");
-        tips.Controls.Add(Label("没有面板或没有译文？"));tips.Controls.Add(Muted("勾选 LB_Allods_ChatBridge 与 LB_Allods_ChatBridgeFeed 两个模块，并开启用户插件日志，确认助手已开始；首次安装可能需要重启游戏。免费服务失败时可暂停后换服务；DeepSeek 请检查密钥与余额。"));
-        tips.Controls.Add(Label("已有旧插件，如何升级？"));tips.Controls.Add(Muted("先从托盘菜单选择“退出助手”，并退出游戏。打开新版 EXE，点击“开始翻译”或“安装并开始翻译”，等待安装完成，再启动游戏勾选 LB_Allods_ChatBridge 与 LB_Allods_ChatBridgeFeed 两个模块，并开启用户插件日志。单纯替换或打开 EXE 不会更新游戏里的插件；旧助手仍在后台时，双击新版可能只唤起旧窗口。"));
+        tips.Controls.Add(Label("没有面板或没有译文？"));tips.Controls.Add(Muted("勾选 “巫师之怒聊天翻译”和“巫师之怒翻译同步”两个模块，并开启用户插件日志，确认助手已开始；首次安装可能需要重启游戏。免费服务失败时可暂停后换服务；DeepSeek 请检查密钥与余额。"));
+        tips.Controls.Add(Label("已有旧插件，如何升级？"));tips.Controls.Add(Muted("先从托盘菜单选择“退出助手”，并退出游戏。打开新版 EXE，点击“开始翻译”或“安装并开始翻译”，等待安装完成，再启动游戏勾选 “巫师之怒聊天翻译”和“巫师之怒翻译同步”两个模块，并开启用户插件日志。单纯替换或打开 EXE 不会更新游戏里的插件；旧助手仍在后台时，双击新版可能只唤起旧窗口。"));
         tips.Controls.Add(Label("旧插件与译文会怎样？"));tips.Controls.Add(Muted("正常升级保留已有译文和旧文件备份，无需先卸载。有完整安装记录的 ChatBridgeReturn 会自动迁移，之后请重启游戏并启用新名称；更早的 ChatBridge 不会自动删除，请在游戏中停用，避免重复面板。"));
         tips.Controls.Add(Label("先开游戏还是先开助手？"));tips.Controls.Add(Muted("首次安装和升级建议先在新版 EXE 点开始，安装完成后再进游戏。以后日常两种顺序都可以：助手先开会等待游戏，游戏先开则在助手点开始后连接。两种情况都需要启用游戏插件与用户插件日志，并保持助手运行；程序不会自动启动或重启游戏。"));
         tips.Controls.Add(Label("如何查看聊天里的装备属性？"));tips.Controls.Add(Muted("在游戏插件的原文或译文中，将鼠标移到彩色装备名上，或用鼠标左键点击，可查看游戏原生装备属性。旧消息、已失效装备或接口不可用时仍显示品质颜色和括号，可能无法点击；更新后请用新收到的装备消息测试。"));
@@ -465,9 +465,9 @@ public sealed partial class App : Form {
         if(discovering) {homeState.Text="正在寻找游戏";homeDetail.Text="通常只需几秒，找到后会显示在游戏位置中。";}
         else if(showServiceAlert) {homeState.Text=installed&&capture.Checked&&gameReady?"助手已连接 · 翻译服务需处理":installed&&!capture.Checked?"翻译已暂停 · 服务需处理":"翻译服务需处理";homeDetail.Text=serviceStatus.Message;}
         else if(lastFailure!=null) {homeState.Text="还差一步";homeDetail.Text=lastFailure;}
-        else if(!installed) {homeState.Text=!found?"先找到游戏":Provider=="deepseek"&&!DeepSeekSettings.ValidKey(key.Text.Trim())?"填好密钥就能开始":"准备好了";homeDetail.Text="点开始会自动安装插件。第一次请在游戏内勾选 LB_Allods_ChatBridge 与 LB_Allods_ChatBridgeFeed 两个模块。";}
+        else if(!installed) {homeState.Text=!found?"先找到游戏":Provider=="deepseek"&&!DeepSeekSettings.ValidKey(key.Text.Trim())?"填好密钥就能开始":"准备好了";homeDetail.Text="点开始会自动安装插件。第一次请在游戏内勾选 “巫师之怒聊天翻译”和“巫师之怒翻译同步”两个模块。";}
         else if(!capture.Checked) {homeState.Text="已暂停";homeDetail.Text="点开始即可继续。游戏内设置会在下一次自动刷新时生效。";}
-        else if(!gameReady) {homeState.Text="等待游戏连接";homeDetail.Text=(migratedLegacy?"旧版已迁移。请重启游戏，启用 ":"请在游戏插件管理中启用 ")+"LB_Allods_ChatBridge 与 LB_Allods_ChatBridgeFeed 两个模块，并开启用户插件日志。";}
+        else if(!gameReady) {homeState.Text="等待游戏连接";homeDetail.Text=(migratedLegacy?"旧版已迁移。请重启游戏，启用 ":"请在游戏插件管理中启用 ")+"“巫师之怒聊天翻译”和“巫师之怒翻译同步”两个模块，并开启用户插件日志。";}
         else {homeState.Text=busy?"正在翻译…":"已连接 · 翻译运行中";homeDetail.Text=buffer.Count>0&&DateTime.UtcNow<next?TranslationServices.DisplayName(Provider)+" 正在排队，请求至少间隔 "+TranslationServices.MinimumIntervalSeconds(Provider)+" 秒；游戏每 "+refreshSeconds.Value+" 秒检查已有译文。":"使用 "+TranslationServices.DisplayName(Provider)+"；游戏每 "+refreshSeconds.Value+" 秒检查已有译文。在线翻译时间另计，阅读历史页时暂缓刷新。";}
         homeState.ForeColor=showServiceAlert?Color.FromArgb(142,84,17):lastFailure!=null?Color.FromArgb(166,64,54):installed&&capture.Checked&&gameReady?Color.FromArgb(38,131,103):Theme.Accent;
         homeService.Text="翻译服务  ·  "+TranslationServices.DisplayName(Provider);homeGame.Text=found?"游戏位置  ·  "+SelectedRoot:"游戏位置  ·  自动查找中，也可在服务设置中手动选择";
@@ -584,7 +584,7 @@ public sealed partial class App : Form {
         string root=Bridge.Root(selected);bool legacy=Directory.Exists(Path.Combine(root,"data","Mods","Addons","ChatBridgeReturn"));Bridge.Install(root);migratedLegacy=legacy&&!Directory.Exists(Path.Combine(root,"data","Mods","Addons","ChatBridgeReturn"));var saved=Bridge.ReadRows(root);MarkPendingReaderRows(saved,"paused");
         AdvanceChannelRevision();gameReady=false;lastGameSeenUtc=DateTime.MinValue;buffer.ClearQueue();tail.Attach(Path.Combine(root,"Personal","Logs","mods.txt"));
         rows.Clear();rows.AddRange(saved);foreach(Row previous in saved)buffer.OrderSequence=Math.Max(buffer.OrderSequence,previous.order);currentRoot=rememberedRoot=root;gameReady=false;buffer.ClearQueue();translationCache.Clear();initializing=true;capture.Checked=true;initializing=false;RecordRevision(PublishRows(root,rows,true),true);RecoverPersistedRows(true,false);string revision=PublishRows(root,rows,true);RecordRevision(revision,false);SavePreferences();SetBusy(false);
-        Say(migratedLegacy?"旧版已迁移并保留译文，请重启游戏后勾选 LB_Allods_ChatBridge 与 LB_Allods_ChatBridgeFeed 两个模块。":"安装已就绪，请在游戏内勾选 LB_Allods_ChatBridge 与 LB_Allods_ChatBridgeFeed 两个模块。");
+        Say(migratedLegacy?"旧版已迁移并保留译文，请重启游戏后勾选 “巫师之怒聊天翻译”和“巫师之怒翻译同步”两个模块。":"安装已就绪，请在游戏内勾选 “巫师之怒聊天翻译”和“巫师之怒翻译同步”两个模块。");
     }
     void SelectRoot() {if(busy||capture.Checked)return;using(var dialog=new FolderBrowserDialog()) {dialog.Description="选择巫师之怒的游戏文件夹，里面应有 bin 和 data。";dialog.ShowNewFolderButton=false;if(SelectedRoot!=null)dialog.SelectedPath=SelectedRoot;if(dialog.ShowDialog(this)!=DialogResult.OK)return;string selected=GameDiscovery.NormalizeCandidate(dialog.SelectedPath);if(selected==null) {lastFailure="所选文件夹中没有找到游戏，请选择含 bin 和 data 的安装位置。";UpdateHome();return;}SetCandidates(new[]{selected});}}
     void OptionsChanged() {if(initializing||currentRoot==null)return;try {if(!capture.Checked) {buffer.ClearQueue();MarkPendingReaderRows("paused");}else {ClearServiceStatus(false);RecoverPersistedRows(true,false);}gameReady=false;lastGameSeenUtc=DateTime.MinValue;RecordRevision(PublishRows(currentRoot,rows,capture.Checked),true);lastFailure=serviceStatus==null?null:serviceStatus.Message;Say(capture.Checked?"已开始，等待游戏自动更新。":"已暂停在线翻译；游戏内正文记录在下次刷新后停止。");SetBusy(busy);UpdateDiagnostics();}catch(Exception ex) {lastFailure=ex.Message;Say(ex.Message);UpdateHome();}}

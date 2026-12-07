@@ -18,7 +18,7 @@
 
 正式版 v1.4.5 安装包：[EXE](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/download/v1.4.5/LB_Allods_ChatBridge-v1.4.5.exe) · [ZIP](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/download/v1.4.5/LB_Allods_ChatBridge-v1.4.5.zip) · [所有版本](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases)。v1.4.5 已验收并正式发布；v1.4.6 候选源码独立保留。v1.4.7 系统消息完善候选版另行保留。v1.4.8 复制与提示修复源码及安装包另行保留。v1.4.9 阅读导航优化源码及安装包另行保留。v1.5.0 新消息按钮优化源码及安装包保留。v1.5.1 经反馈仍存在刷新闪烁。v1.5.2 经反馈存在状态同步中断；当前 v1.5.3 为同步修复候选版，尚待游戏内验收。
 
-游戏插件管理中须同时勾选 **LB_Allods_ChatBridge** 和 **LB_Allods_ChatBridgeFeed**：前者负责聊天界面与采集，后者负责同步译文与助手状态。
+游戏插件管理中须同时勾选 **巫师之怒聊天翻译** 和 **巫师之怒翻译同步**：前者负责聊天界面与采集，后者负责同步译文与助手状态。两个名称末尾及介绍中均显示版本号，请配套使用同一版本。
 
 运行环境：Windows，需安装 .NET Framework 4.5 或更高版本。详细的图形化使用帮助已放在 EXE 内，无需另外下载使用说明 TXT。
 
