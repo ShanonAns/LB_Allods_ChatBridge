@@ -40,7 +40,7 @@ userMods.SetAvatarConfigSection=function(name,value)
   if name=='LB_Allods_ChatBridgeDisplay' then
     local allowed={fontSize=true,showOriginal=true,showNickname=true,showTimestamp=true,showChannel=true,theme=true,displayVersion=true,
       partX=true,partY=true,remoteRevision=true,inlineVersion=true,clearedIds=true,
-      windowWidth=true,windowHeight=true,view=true,viewVersion=true,showRoutine=true,compact=true,provider=true,providerCycleCursor=true,providerRequested=true,providerRequestRevision=true,providerRequestStartedAtMs=true,providerNotice=true}
+      windowWidth=true,windowHeight=true,view=true,viewVersion=true,showRoutine=true,compact=true,provider=true,providerCycleCursor=true,providerRequested=true,providerRequestRevision=true,providerRequestStartedAtMs=true,providerNotice=true,providerNoticeContext=true}
     for key in pairs(value) do assert(allowed[key],'private or unknown resize setting: '..key) end
     saved=deep(value)
   else

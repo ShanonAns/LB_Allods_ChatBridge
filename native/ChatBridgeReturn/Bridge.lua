@@ -130,7 +130,16 @@ local function loadSettings(source)
     settings.providerRequestElapsed=math.floor(number(source.providerRequestElapsed,0,0,90))
     settings.providerRequestStartedAtMs=number(source.providerRequestStartedAtMs,0,0,9007199254740991)
   end
-  if source.providerNotice=="timeout" or source.providerNotice=="failed" then settings.providerNotice=source.providerNotice end
+  if source.providerNotice=="timeout" or source.providerNotice=="failed" then
+    settings.providerNotice=source.providerNotice;settings.providerNoticeContext=nil
+    local context=source.providerNoticeContext
+    if type(context)=="table" and type(context.requestRevision)=="string" and #context.requestRevision>=1
+      and #context.requestRevision<=80 and context.requestRevision:match("^[%w_-]+$")
+      and type(context.snapshotRevision)=="string" and #context.snapshotRevision>=1
+      and #context.snapshotRevision<=80 and context.snapshotRevision:match("^[%w_-]+$") then
+      settings.providerNoticeContext={requestRevision=context.requestRevision,snapshotRevision=context.snapshotRevision}
+    end
+  end
   if type(source.theme)=="string" and themeUi[source.theme] then
     settings.theme=source.theme=="native" and source.displayVersion~=5 and "graphite" or source.theme
   end
@@ -448,7 +457,7 @@ local function saveSettings()
     theme=settings.theme,displayVersion=settings.displayVersion,partX=settings.partX,partY=settings.partY,
     compact=settings.compact,provider=settings.provider,providerCycleCursor=settings.providerCycleCursor,providerRequested=settings.providerRequested,
     providerRequestRevision=settings.providerRequestRevision,providerRequestElapsed=settings.providerRequestElapsed,
-    providerRequestStartedAtMs=settings.providerRequestStartedAtMs,providerNotice=settings.providerNotice,
+    providerRequestStartedAtMs=settings.providerRequestStartedAtMs,providerNotice=settings.providerNotice,providerNoticeContext=settings.providerNoticeContext,
     view=settings.view,showRoutine=settings.showRoutine,viewVersion=settings.viewVersion,
     remoteRevision=settings.remoteRevision,inlineVersion=settings.inlineVersion,
     clearedIds=settings.clearedIds,windowWidth=settings.windowWidth,windowHeight=settings.windowHeight,
@@ -473,6 +482,10 @@ providerControl.request=validProvider(settings.providerRequested) and type(setti
   and {provider=settings.providerRequested,revision=settings.providerRequestRevision,
     elapsed=settings.providerRequestElapsed or 0,startedAtMs=settings.providerRequestStartedAtMs} or nil
 function providerControl.clear(notice)
+  local request=providerControl.request
+  -- An expired request is unlocked, but retain its receipt identity so a late
+  -- acknowledgement can remove its warning without another provider change.
+  settings.providerNoticeContext=notice and request and {requestRevision=request.revision,snapshotRevision=data.revision} or nil
   providerControl.request=nil;settings.providerRequested=nil;settings.providerRequestRevision=nil
   settings.providerRequestElapsed=nil;settings.providerRequestStartedAtMs=nil;settings.providerNotice=notice
   saveSettings()
@@ -1846,12 +1859,16 @@ function providerControl.sync()
   if confirmedChanged then settings.provider=data.provider end
   local request=providerControl.request
   if not request then
-    if confirmedChanged then settings.providerCycleCursor=data.provider;saveSettings() end
-    return
+    local noticeCleared=settings.providerNotice~=nil and providerControl.noticeResolved()
+    if noticeCleared then settings.providerNotice=nil;settings.providerNoticeContext=nil end
+    if confirmedChanged then settings.providerCycleCursor=data.provider end
+    if confirmedChanged or noticeCleared then saveSettings() end
+    return confirmedChanged or noticeCleared
   end
-  if data.providerAckRevision==request.revision and validProvider(data.provider) then providerControl.clear()
-  elseif providerControl.age()>=providerControl.timeout then providerControl.clear("timeout") end
-  if confirmedChanged and providerControl.request then saveSettings() end
+  if data.providerAckRevision==request.revision and validProvider(data.provider) then providerControl.clear();return true
+  elseif providerControl.age()>=providerControl.timeout then providerControl.clear("timeout");return true end
+  if confirmedChanged then saveSettings() end
+  return confirmedChanged
 end
 function providerControl.caption()
   return bytes("B5B1C7B0B7ADD2EBA3BA")..(providerNames[settings.provider] or providerNames.mymemory).."  >"
@@ -1897,6 +1914,18 @@ local function statusAgeMs()
   if now then age=math.max(age,now-statusClockPublishedAt) end
   statusLastAge=math.max(statusLastAge or 0,age)
   return statusLastAge
+end
+function providerControl.noticeResolved()
+  local age=statusAgeMs()
+  if age==nil or age>statusLeaseSeconds*1000 or not validProvider(data.provider) then return false end
+  local context=settings.providerNoticeContext
+  if context and data.providerAckRevision==context.requestRevision then return true end
+  -- Saved warnings describe a past action, not a permanent connection fault.
+  -- Only a fresh, connected and healthy helper can retire an orphan notice;
+  -- a newly created notice must first observe a different publication.
+  return data.capture==true and data.assistantConnected==true
+    and data.serviceState~="warning" and data.serviceState~="error"
+    and (not context or data.revision~=context.snapshotRevision)
 end
 local statusWidth=676
 local compactStatus=false
@@ -3142,9 +3171,7 @@ function feed.apply(snapshot)
   MAX_CLEARED_IDS=math.max(160,math.min(640,(tonumber(data.historyLimit) or 80)*2))
   if feed.remoteSettings() then repaint=true end
   providerControl.anchorStatus()
-  local pending=providerControl.request
-  providerControl.sync()
-  if pending~=providerControl.request then repaint=true end
+  if providerControl.sync() then repaint=true end
   if reader.syncClipboard() then repaint=true end
   if compose.sync() then repaint=true end
   if reader.updateSession() then itemIcons.safeCall("reset",itemIcons.reset,reader.currentSession);repaint=true end
@@ -3383,7 +3410,7 @@ local function click(p)
     local revision=data.revision
     if type(revision)~="string" or #revision<1 or #revision>80 or not revision:match("^[%w_-]+$") then return end
     providerControl.closePanels()
-    settings.providerCycleCursor=requested;settings.providerRequested=requested;settings.providerRequestRevision=revision;settings.providerNotice=nil
+    settings.providerCycleCursor=requested;settings.providerRequested=requested;settings.providerRequestRevision=revision;settings.providerNotice=nil;settings.providerNoticeContext=nil
     settings.providerRequestElapsed=0;settings.providerRequestStartedAtMs=statusWallMs()
     providerControl.request={provider=requested,revision=revision,elapsed=0,startedAtMs=settings.providerRequestStartedAtMs};saveSettings()
     if not sendProviderRequest(providerControl.request) then providerControl.clear("failed") end

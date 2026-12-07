@@ -30,6 +30,15 @@ local function providerFresh(options)
   CBReturnData.auto=options.auto==true
   CBReturnData.refreshSeconds=3
   CBReturnData.publishedAtMs=clockMs
+  if options.startupNotice then
+    local saved=displayState();saved.provider=CBReturnData.provider;saved.providerNotice=options.startupNotice
+    saved.providerNoticeContext=deep(options.noticeContext)
+    if options.noticeRequestRevision then
+      saved.providerNoticeContext={requestRevision=options.noticeRequestRevision,snapshotRevision=CBReturnData.revision}
+    end
+    CBReturnData.assistantConnected=true;CBReturnData.serviceState='ready'
+  end
+  for key,value in pairs(options.status or {}) do CBReturnData[key]=value end
   load()
 end
 local function providerTicks(count)
@@ -76,6 +85,106 @@ local function acknowledge(revision,provider)
   sequence=sequence+1
   deliverFeedSnapshot{revision='provider-ack-'..sequence,publishedAtMs=clockMs,
     providerAckRevision=revision,provider=provider}
+end
+
+-- Legacy saved switch warnings cannot outlive a fresh, connected helper on
+-- the already-confirmed provider. Opening the UI must not submit a request.
+for _,notice in ipairs({'timeout','failed'}) do
+  providerFresh({provider='google',startupNotice=notice})
+  cleared('google')
+  assert(displayState().providerNotice==nil,'fresh healthy startup kept an orphan '..notice..' provider warning')
+  assert(not w.ServiceAlert.visible,'fresh healthy startup still displays its orphan provider warning')
+  assert(#requests()==0,'startup notice recovery resubmitted a provider request')
+end
+
+-- A saved alert is retired only by a current connected receipt. Invalid,
+-- future, stale, paused, disconnected or clockless snapshots cannot do so.
+for _,scenario in ipairs({
+  {name='stale',status={publishedAtMs=1796083200000-16001}},
+  {name='future',status={publishedAtMs=1796083200000+6000}},
+  {name='invalid timestamp',status={publishedAtMs='not-a-clock'}},
+  {name='zero timestamp',status={publishedAtMs=0}},
+  {name='disconnected',status={assistantConnected=false}},
+  {name='nonboolean connected',status={assistantConnected='true'}},
+  {name='paused',status={capture=false}},
+  {name='nonboolean capture',status={capture='true'}},
+  {name='invalid provider',status={provider='not-a-provider'}},
+  {name='clockless',noClock=true},
+}) do
+  providerFresh({provider='google',startupNotice='timeout',noClock=scenario.noClock,status=scenario.status})
+  cleared('google')
+  assert(displayState().providerNotice=='timeout' and w.ServiceAlert.visible,
+    scenario.name..' startup falsely retired its provider warning')
+  assert(#requests()==0,scenario.name..' startup resubmitted a provider request')
+end
+
+-- A real helper service warning is retained with its original message. It
+-- must never be hidden by otherwise fresh same-provider startup recovery.
+for _,serviceState in ipairs({'warning','error'}) do
+  providerFresh({provider='google',startupNotice='timeout',
+    status={serviceState=serviceState,serviceMessageGbk=__REJECTION_HEX__}})
+  assert(displayState().providerNotice=='timeout' and w.ServiceAlert.visible
+    and (w.ServiceAlert.values.value or ''):find(__REJECTION__,1,true),
+    'startup recovery erased a real '..serviceState..' from the helper')
+end
+
+-- A notice can be the only visual difference on a healthy heartbeat: data,
+-- provider, capture and service state remain identical. The feed must repaint
+-- its alert and release the old layout reserve in the existing native form.
+providerFresh({provider='google',status={assistantConnected=true,serviceState='ready'}})
+local healthyFilterY,healthyLineY=w.ViewAll.placement.posY,w.Line1.placement.posY
+for _,notice in ipairs({'timeout','failed'}) do
+  providerFresh({provider='google',startupNotice=notice,noticeRequestRevision='notice-only-'..notice})
+  assert(displayState().providerNotice==notice and w.ServiceAlert.visible,
+    'same-snapshot healthy render erased a newly recorded '..notice..' warning')
+  assert(w.ViewAll.placement.posY>healthyFilterY and w.Line1.placement.posY>healthyLineY,
+    'provider warning fixture did not reserve its alert height')
+  local owner,title,dataOwner=mainForm,w.Title,CBReturnData
+  local beforeRequests=#requests()
+  deliverFeedSnapshot{publishedAtMs=clockMs}
+  assert(displayState().providerNotice==nil and displayState().providerNoticeContext==nil,
+    'new healthy same-provider heartbeat retained its '..notice..' context')
+  assert(not w.ServiceAlert.visible and w.ViewAll.placement.posY==healthyFilterY and w.Line1.placement.posY==healthyLineY,
+    'notice-only heartbeat failed to repaint the alert or reclaim its reserved layout')
+  assert(mainForm==owner and w.Title==title and CBReturnData==dataOwner and #requests()==beforeRequests,
+    'notice-only recovery rebuilt its native owner/title/data or sent a provider request')
+  load()
+  assert(displayState().providerNotice==nil and displayState().providerNoticeContext==nil,
+    'managed reload resurrected a recovered provider warning')
+end
+
+-- Compact mode has no expanded alert widget; its warning is the title itself.
+-- A notice-only heartbeat must therefore repaint that title in the same VM.
+providerFresh({provider='google',startupNotice='timeout',noticeRequestRevision='compact-timeout'})
+click('Compact')
+local compactOwner,compactTitle=mainForm,w.Title
+assert((w.Title.values.value or ''):find(__SERVICE_WARNING__,1,true),
+  'compact provider warning fixture did not expose its service title')
+deliverFeedSnapshot{publishedAtMs=clockMs}
+assert(displayState().providerNotice==nil and displayState().providerNoticeContext==nil,
+  'compact healthy heartbeat retained its old provider notice')
+assert(mainForm==compactOwner and w.Title==compactTitle and displayState().compact==true
+  and w.Title.values.value==__NEW_MESSAGES__..'0' and not w.ServiceAlert.visible,
+  'compact notice-only recovery did not repaint the warning title in place')
+
+-- Corrupt historical preference values are treated as legacy/orphan notices.
+-- Exercise real Lua loading for scalar, incomplete and unsafe revision fields.
+for _,context in ipairs({false,42,'invalid',{},
+  {requestRevision='valid-request'},
+  {requestRevision='',snapshotRevision='snapshot'},
+  {requestRevision='unsafe request',snapshotRevision='snapshot'},
+  {requestRevision=string.rep('r',81),snapshotRevision='snapshot'},
+  {requestRevision='valid-request',snapshotRevision=''},
+  {requestRevision='valid-request',snapshotRevision={}},
+  {requestRevision='valid-request',snapshotRevision='unsafe snapshot'},
+  {requestRevision='valid-request',snapshotRevision=string.rep('s',81)},
+}) do
+  providerFresh({provider='google',startupNotice='failed',noticeContext=context,status={capture=false}})
+  assert(displayState().providerNotice=='failed','malformed context suppressed a paused provider warning')
+  deliverFeedSnapshot{publishedAtMs=clockMs,capture=true}
+  assert(displayState().providerNotice==nil and displayState().providerNoticeContext==nil
+    and not w.ServiceAlert.visible and #requests()==0,
+    'malformed stored context was not safely recovered as an orphan warning')
 end
 
 -- Every successful choice, including the last entry, has a successor. Repeat
@@ -192,7 +301,102 @@ local timeoutText=w.ServiceAlert.values.value or ''
 assert(w.ServiceAlert.visible and timeoutText:find(__SWITCH__,1,true) and timeoutText:find(__UNCONFIRMED__,1,true) and timeoutText:find(__HELPER_STATE__,1,true) and timeoutText:find('MyMemory',1,true) and not timeoutText:find(__CONNECTION_BAD__,1,true),'expired provider request did not show a switch-timeout warning')
 settings();currentCaption('MyMemory');assert(w.ProviderNext.enabled==true,'expired provider request remained locked')
 click('ProviderNext');pending('free','mymemory')
-assert(displayState().providerNotice==nil,'retrying a provider change retained the previous timeout notice')
+assert(displayState().providerNotice==nil and displayState().providerNoticeContext==nil,'retrying a provider change retained the previous timeout notice/context')
+
+-- A newly timed-out request retains exactly the request and snapshot that
+-- failed, unlocks immediately, and survives a paused manual feed/VM reload.
+providerFresh({provider='google',capture=false,auto=false})
+revision=requestNext('free','google')
+local failedSnapshot=CBReturnData.revision
+clockMs=clockMs+90000;events.EVENT_SECOND_TIMER();cleared('google')
+local timeoutContext=displayState().providerNoticeContext
+assert(displayState().providerNotice=='timeout' and type(timeoutContext)=='table'
+  and timeoutContext.requestRevision==revision and timeoutContext.snapshotRevision==failedSnapshot,
+  'timeout did not persist its exact request/snapshot notice context')
+CBReturnData.capture=true;CBReturnData.assistantConnected=true
+CBReturnData.serviceState='ready';CBReturnData.publishedAtMs=clockMs
+load();cleared('google')
+assert(displayState().providerNotice=='timeout' and w.ServiceAlert.visible,
+  'same-snapshot healthy render erased its just-timed-out provider notice')
+CBReturnData.capture=false;load()
+before=reloads;click('Refresh');load()
+assert(reloads==before+1 and displayState().providerNotice=='timeout'
+  and displayState().providerNoticeContext.requestRevision==revision
+  and displayState().providerNoticeContext.snapshotRevision==failedSnapshot,
+  'paused manual feed/VM reload lost the timeout notice context')
+assert(w.ServiceAlert.visible,'paused manual feed/VM reload hid the timeout notice')
+deliverFeedSnapshot{publishedAtMs=clockMs,capture=true,assistantConnected=true,serviceState='ready'}
+assert(displayState().providerNotice==nil and displayState().providerNoticeContext==nil
+  and not w.ServiceAlert.visible,'new healthy snapshot did not recover a timed-out request')
+
+-- A failed log submission has the same safe context behavior as timeout.
+-- Retrying must clear both fields before recording the new active request.
+providerFresh({provider='google',capture=false,auto=false})
+local nativeProviderLog=common.LogInfo
+common.LogInfo=function(category,value)
+  if value:find('CBRETURN|PROVIDER|',1,true)==1 then error('fixture provider submission failure') end
+  return nativeProviderLog(category,value)
+end
+settings();local submissionRevision=CBReturnData.revision;click('ProviderNext')
+common.LogInfo=nativeProviderLog
+cleared('google')
+local failedContext=displayState().providerNoticeContext
+assert(displayState().providerNotice=='failed' and type(failedContext)=='table'
+  and failedContext.requestRevision==submissionRevision and failedContext.snapshotRevision==submissionRevision,
+  'failed provider submission did not persist its exact request/snapshot context')
+load();assert(displayState().providerNotice=='failed','paused reload discarded a failed submission notice')
+revision=requestNext('deepseek','google')
+assert(displayState().providerNotice==nil and displayState().providerNoticeContext==nil,
+  'retry retained the previous provider notice context')
+acknowledge(revision,'deepseek');cleared('deepseek')
+
+-- Late exact receipts still resolve a timed-out notice while capture is
+-- paused, and leave the real helper service failure visible. Wrong receipts
+-- cannot resolve it; unlike active requests, late notice ACKs need freshness.
+for _,serviceState in ipairs({'warning','error'}) do
+  local lateRevision='late-notice-'..serviceState
+  providerFresh({provider='google',startupNotice='timeout',noticeRequestRevision=lateRevision,
+    status={capture=false,serviceState=serviceState,serviceMessageGbk=__REJECTION_HEX__}})
+  acknowledge('wrong-'..lateRevision,'google');cleared('google')
+  assert(displayState().providerNotice=='timeout' and displayState().providerNoticeContext.requestRevision==lateRevision,
+    'wrong late acknowledgement cleared a paused timeout warning')
+  acknowledge(lateRevision,'google');cleared('google')
+  local alert=w.ServiceAlert.values.value or ''
+  assert(displayState().providerNotice==nil and displayState().providerNoticeContext==nil
+    and w.ServiceAlert.visible and alert:find(__REJECTION__,1,true) and not alert:find(__UNCONFIRMED__,1,true),
+    'exact late paused receipt failed to clear only its provider notice and preserve the real '..serviceState)
+  assert(#requests()==0,'late acknowledgement recovery resubmitted a provider request')
+end
+for _,scenario in ipairs({
+  {name='stale',status={publishedAtMs=1796083200000-16001}},
+  {name='future',status={publishedAtMs=1796083200000+6000}},
+  {name='invalid timestamp',status={publishedAtMs=false}},
+  {name='clockless',noClock=true},
+  {name='invalid provider',status={provider='invalid-provider'}},
+}) do
+  local status=scenario.status or {};status.capture=false;status.providerAckRevision='late-untrusted'
+  providerFresh({provider='google',startupNotice='timeout',noticeRequestRevision='late-untrusted',
+    status=status,noClock=scenario.noClock})
+  assert(displayState().providerNotice=='timeout' and w.ServiceAlert.visible,
+    scenario.name..' exact late receipt falsely retired its provider notice')
+end
+
+-- Preserve the active-request contract: the existing exact receipt wins
+-- even when its status lease is unavailable. Freshness gates only old notices.
+for _,scenario in ipairs({
+  {timestamp=1796083200000-16001},
+  {timestamp=1796083200000+6000},
+  {timestamp=false},
+  {noClock=true},
+}) do
+  providerFresh({capture=false,noClock=scenario.noClock})
+  revision=requestNext('google','mymemory')
+  CBReturnData.provider='google';CBReturnData.providerAckRevision=revision
+  if scenario.timestamp~=nil then CBReturnData.publishedAtMs=scenario.timestamp end
+  load();cleared('google')
+  assert(displayState().providerNotice==nil and displayState().providerNoticeContext==nil,
+    'active exact provider receipt was incorrectly gated on late-notice freshness')
+end
 
 -- The official wall clock can be unavailable. Saved elapsed seconds still
 -- bound a pending request across normal managed refreshes in that case.
@@ -210,6 +414,8 @@ providerTicks(4);load();cleared('mymemory')
 timeoutText=w.ServiceAlert.values.value or ''
 assert(displayState().providerNotice=='timeout' and w.ServiceAlert.visible and timeoutText:find(__SWITCH__,1,true) and timeoutText:find(__UNCONFIRMED__,1,true) and timeoutText:find(__HELPER_STATE__,1,true) and timeoutText:find('MyMemory',1,true) and not timeoutText:find(__CONNECTION_BAD__,1,true),'clockless provider request remained permanently pending or lost its warning')
 
+print('PASS: legacy timeout/failed startup recovery on fresh same-provider helper receipts, safe lease/connection gates, context validation, and in-place expanded/compact notice-only repaint.')
+print('PASS: persisted timeout/submission-failure contexts, same-snapshot protection, paused manual reload, newer healthy recovery and exact fresh late receipts retaining real service errors/warnings.')
 print('PASS: helper-confirmed provider labels, durable separate pending target, exact-revision acknowledgements, rejection warnings and unlocked recovery.')
 print('PASS: repeated full provider cycles, rejected DeepSeek advances after reload, and DeepSeek error/pause receipts unlock the next choice.')
 print('PASS: fixed-period live provider receipt feed with paused capture/disabled auto-refresh, reopened settings and focused search preserved in the same VM, no premature service change or duplicate request, released editors/search and preserved unsubmitted Chinese draft.')
@@ -233,6 +439,8 @@ def main():
             '__UNCONFIRMED__': fixture.lua_bytes('尚未确认'.encode('gbk')),
             '__HELPER_STATE__': fixture.lua_bytes('助手状态'.encode('gbk')),
             '__CONNECTION_BAD__': fixture.lua_bytes('连接不良'.encode('gbk')),
+            '__SERVICE_WARNING__': fixture.lua_bytes(bytes.fromhex('B7ADD2EBB7FECEF1CCE1D0D1')),
+            '__NEW_MESSAGES__': fixture.lua_bytes('新消息：'.encode('gbk')),
             '__DRAFT__': fixture.lua_bytes('准备出发，请等待队友。'.encode('gbk')),
         }
         script = prefix + reader_setup + HARNESS
