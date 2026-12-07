@@ -71,17 +71,17 @@ local function reload()
   for _,entry in ipairs(logs) do assert(entry~='CBRETURN|RENDER_FAILED','render failed in resize fixture') end
 end
 local function click(name)
-  if name=='Previous' then
-    reactions.button_click{widget=mainForm.children.ScrollTop};return
-  end
-  if name=='Next' then
-    local count=0
-    for i=1,12 do local line=mainForm.children['Line'..i];if line and line.visible then count=count+1 end end
-    for _=1,math.max(1,count) do reactions.reader_wheel_down() end
-    return
-  end
   assert(mainForm.children[name],'missing action '..name)
   reactions.button_click{widget=mainForm.children[name]}
+end
+local function visibleReadingRows()
+  local count=0
+  for index=1,12 do local line=mainForm.children['Line'..index];if line and line.visible then count=count+1 end end
+  return math.max(1,count)
+end
+local function advanceViewport()
+  local count=visibleReadingRows()
+  for _=1,count do reactions.reader_wheel_down() end
 end
 local function ticks(count) for i=1,count do events.EVENT_SECOND_TIMER() end end
 local function approx(actual,expected,message,tolerance)
@@ -153,7 +153,7 @@ local function assertHeaderBounds(context)
       bottom=p.posY+p.sizeY
     end
   end
-  for _,name in ipairs({'ServiceAlert','ViewAll','ReaderAllChannels','SettingsPanel','WarmSettingsPanel','IceSettingsPanel','ForestSettingsPanel','VioletSettingsPanel','WineSettingsPanel','GraphiteSettingsPanel','ComposePanel','WarmComposePanel','IceComposePanel','ForestComposePanel','VioletComposePanel','WineComposePanel','GraphiteComposePanel','Page'}) do
+  for _,name in ipairs({'ServiceAlert','ViewAll','ReaderAllChannels','SettingsPanel','WarmSettingsPanel','IceSettingsPanel','ForestSettingsPanel','VioletSettingsPanel','WineSettingsPanel','GraphiteSettingsPanel','ComposePanel','WarmComposePanel','IceComposePanel','ForestComposePanel','VioletComposePanel','WineComposePanel','GraphiteComposePanel','Page','UnreadNotice'}) do
     local item=w[name]
     if item and item.visible then assert(item.placement.posY>=bottom-1,context..': status rows overlap '..name) end
   end
@@ -193,7 +193,8 @@ local function assertReadingBounds()
     approx(panel.placement.sizeX,p.sizeX,name..' width not synchronized')
     approx(panel.placement.sizeY,p.sizeY,name..' height not synchronized')
   end
-  for _,name in ipairs({'ResizeHandle','ResizeGrip','Title','Compose','Clear','Settings','Status','ScrollTop','ScrollBar','Previous','Page','Next','ViewAll','ViewPlayers','ViewSystem','ViewNpc','ViewCombat'}) do within(name) end
+  for _,name in ipairs({'ResizeHandle','ResizeGrip','Title','Compose','Clear','Settings','Status','ScrollTop','ScrollBottom','ScrollBar','Page','UnreadNotice','ViewAll','ViewPlayers','ViewSystem','ViewNpc','ViewCombat'}) do within(name) end
+  assert(not mainForm.children.Previous and not mainForm.children.Next,'removed older/newer native buttons remain after resize')
   assert(mainForm.children.Compose.visible and mainForm.children.Settings.visible and mainForm.children.Clear.visible,'clear, compose and settings should remain in the header')
   separate('Clear','Compose');separate('Compose','Settings');separate('Settings','Compact')
   separate('Title','Clear');separate('DragHandle','Clear');separate('DragHandle','Compose')
@@ -254,19 +255,19 @@ local function assertReadingBounds()
     assert(bar.placement.posX>p.sizeX*0.9,'resized scrollbar moved away from right edge')
     assert(thumb.placement.posY>=0 and thumb.placement.posY+thumb.placement.sizeY<=slider.placement.sizeY,'resized thumb leaves track')
     if slider.placement.sizeY>1 then assert(thumb.placement.sizeY<slider.placement.sizeY,'short scrollbar has no thumb travel') end
-    separate('ScrollTop','ScrollBar');separate('ScrollBar','Page')
+    assert(mainForm.children.ScrollTop:IsVisibleEx() and mainForm.children.ScrollBottom:IsVisibleEx(),'overflow lost a matching top/bottom arrow')
+    separate('ScrollTop','ScrollBar');separate('ScrollBar','ScrollBottom');separate('ScrollBottom','Page');separate('ScrollBottom','UnreadNotice')
+    assert(mainForm.children.ScrollTop.values.button_label=='^' and mainForm.children.ScrollBottom.values.button_label=='v','scroll arrow glyphs are not symmetric')
+    assert(bar.placement.posY+bar.placement.sizeY<=mainForm.children.ScrollBottom.placement.posY+1,'scroll track overlaps bottom arrow')
+    for index=1,12 do separate('ScrollBottom','Line'..index);separate('ScrollBar','Line'..index);separate('ScrollTop','Line'..index) end
   else assert(not slider:IsVisibleEx() and not thumb:IsVisibleEx(),'hidden scrollbar leaked native children during resize') end
-  separate('Previous','Page');separate('Page','Next');separate('Previous','Next')
+  separate('Page','UnreadNotice')
   local handle=mainForm.children.ResizeHandle
   local grip=handle.placement
   if handle.visible then
-    for _,name in ipairs({'ScrollTop','ScrollBar','Previous','Page','Next'}) do
+    for _,name in ipairs({'ScrollTop','ScrollBottom','ScrollBar','Page','UnreadNotice'}) do
       local item=mainForm.children[name];local q=item.placement
-      if item.visible then assert(q.posX+q.sizeX<=grip.posX or q.posY+q.sizeY<=grip.posY or grip.posX+grip.sizeX<=q.posX or grip.posY+grip.sizeY<=q.posY,name..' blocks resize handle') end
-    end
-    local next=mainForm.children.Next;local q=next.placement
-    if next.visible and q.posY<grip.posY+grip.sizeY and grip.posY<q.posY+q.sizeY then
-      assert(grip.posX-q.posX-q.sizeX>=9,'newer button lacks a clear gap before resize handle')
+      if item.visible then assert(q.posX+q.sizeX<=grip.posX or q.posY+q.sizeY<=grip.posY or grip.posX+grip.sizeX<=q.posX or grip.posY+grip.sizeY<=q.posY,name..' blocks resize handle: frame='..p.sizeX..'x'..p.sizeY..' control='..q.posX..','..q.posY..','..q.sizeX..','..q.sizeY..' grip='..grip.posX..','..grip.posY..','..grip.sizeX..','..grip.sizeY) end
     end
   end
   local page=mainForm.children.Page
@@ -279,6 +280,14 @@ local function assertReadingBounds()
       else units=units+0.5;at=at+1 end
     end
     assert(font and page.placement.sizeX>=font*units,'footer page caption cannot fit')
+    assert(page.placement.posX<=24,'page caption did not reclaim the removed left button space')
+    assert(page.placement.sizeY>=font,'condensed footer clips its readable page caption')
+    local notice=mainForm.children.UnreadNotice
+    if notice:IsVisibleEx() then
+      assert((notice.format or ''):find("color='0xFFFFD166'",1,true),'resized unread notice lost attention color')
+      assert(not (page.values.value or ''):find(__NEW_MESSAGES__,1,true),'unread count is still mixed into the muted page caption')
+      assert(notice.placement.posY==page.placement.posY and notice.placement.sizeY>=font,'unread notice left the compact footer row')
+    end
   end
 end
 local function fontSize(name)
@@ -373,7 +382,7 @@ local function displayed(line)
 end
 local function collect()
   for iteration=1,1000 do
-    local before=mainForm.children.Page.values.value;click('Previous')
+    local before=mainForm.children.Page.values.value;click('ScrollTop')
     if before==mainForm.children.Page.values.value then break end
   end
   local result,previous,previousStart={},{},nil
@@ -387,7 +396,7 @@ local function collect()
     -- collecting every CP936 byte exactly once across resized layouts.
     local overlap=previousStart and math.max(0,math.min(#previous,#current,previousStart+#previous-start)) or 0
     for index=overlap+1,#current do result[#result+1]=current[index] end
-    local before=mainForm.children.Page.values.value;click('Next')
+    local before=mainForm.children.Page.values.value;advanceViewport()
     previous,previousStart=current,start
     if before==mainForm.children.Page.values.value then return table.concat(result):gsub('\n','') end
   end
@@ -474,6 +483,7 @@ for _,realScale in ipairs({1,2}) do
     assert(fontSize('Title')>=16 and w.Compact.placement.sizeY>=28,'compact controls became too small with the reading width')
     assert(saved.windowWidth==storedWidth and saved.windowHeight==storedHeight,'collapsing replaced the reading-size preference')
     assert(not w.ResizeHandle.visible and not w.ResizeGrip.visible,'compact strip retained its resize corner')
+    for _,name in ipairs({'UnreadNotice','Page','ScrollTop','ScrollBottom','ScrollBar'}) do assert(not w[name]:IsVisibleEx(),'compact strip retained footer control: '..name) end
     local moveX,moveY=compact.posX+50,compact.posY+30
     events.EVENT_DND_PICK_ATTEMPT{srcId=77,kbFlags=KBF_ALT,posX=100,posY=120}
     events.EVENT_DND_DRAG_TO{srcId=77,posX=100+50*realScale,posY=120+30*realScale}
@@ -528,7 +538,7 @@ for _,size in ipairs({{420,170},{490,240},{700,210},{875,360}}) do
   assert(collect()=='Player: '..__CHINESE__..' ('..__ORIGINAL__..')','resize lost, duplicated or split CP936 text')
   assert(fontSize('Line1')==expectedFont(saved.fontSize,size[1]),'rendered text size differs from scaled base preset')
 end
-click('Previous')
+click('ScrollTop')
 local historyPage=mainForm.children.Page.values.value
 local historyLine=displayed(mainForm.children.Line1)
 resize(490,180,false)
@@ -540,7 +550,7 @@ assert(mainForm.children.Page.values.value==historyPage and displayed(mainForm.c
 -- separately by the minimum-bounds and long-text fixtures.
 resize(490,320)
 local custom=deep(mainForm.placement)
-CBReturnData.rows={{id='short',who='',orig='',zh='73686F7274'}};click('Next')
+CBReturnData.rows={{id='short',who='',orig='',zh='73686F7274'}};reload();click('ScrollBottom')
 approx(mainForm.placement.sizeY,custom.sizeY,'message update grew custom frame')
 click('Settings');for _=1,4 do click('FontUp') end;click('Settings')
 assert(saved.fontSize==30 and fontSize('Line1')==expectedFont(30,490),'base font preset ignored custom scale')
@@ -584,7 +594,7 @@ local function composerBounds(expected)
   if w.Page.visible then
     assert(w.Page.placement.posY+w.Page.placement.sizeY<=card.posY,'reading footer enters bottom composer')
     for i=1,12 do local line=w['Line'..i];if line.visible then assert(line.placement.posY+line.placement.sizeY<=w.Page.placement.posY+1,'reading text enters paging/composer') end end
-    for _,item in ipairs({'ScrollTop','ScrollBar'}) do local q=w[item];if q.visible then assert(q.placement.posY+q.placement.sizeY<=card.posY,'reader scrolling control enters composer') end end
+    for _,item in ipairs({'ScrollTop','ScrollBottom','ScrollBar','UnreadNotice'}) do local q=w[item];if q.visible then assert(q.placement.posY+q.placement.sizeY<=card.posY,'reader scrolling control enters composer') end end
   end
   if expected then
     local rendered=w.ComposeState.values.value
@@ -603,7 +613,7 @@ for _,size in ipairs({{420,170},{490,240},{700,210},{875,600}}) do
   reload();local originalHeight=mainForm.placement.sizeY
   click('Compose');composerBounds()
   assert(mainForm.children.Line1.placement.posY<mainForm.children.ComposePanel.placement.posY,'reading remains below composer')
-  click('Previous');composerBounds();click('Next');composerBounds()
+  click('ScrollTop');composerBounds();advanceViewport();composerBounds()
   click('Compose');approx(mainForm.placement.sizeY,originalHeight,'bottom composer changed stored reader height');assert(saved.windowHeight==storedHeight,'temporary composer overwrote player frame preference')
   local id='00000000000000000000000000000001'
   store.LB_Allods_ChatBridgeCompose={open=true,language='ru',counter={0,0,0,1},lastId=id}
@@ -654,7 +664,7 @@ local function serviceBounds(expected)
   assert(w.ServiceAlert.values.value:gsub('\n','')==expected,'service reason changed across banner wrap')
   separate('ServiceAlert','Status');separate('ServiceAlert','Title')
   for i=1,12 do separate('ServiceAlert','Line'..i) end
-  for _,name in ipairs({'SettingsPanel','ComposePanel','Page','ScrollTop','ScrollBar'}) do separate('ServiceAlert',name) end
+  for _,name in ipairs({'SettingsPanel','ComposePanel','Page','UnreadNotice','ScrollTop','ScrollBottom','ScrollBar'}) do separate('ServiceAlert',name) end
   local card=w.SettingsPanel.placement
   for _,name in ipairs({'FontLabel','DisplayLabel','ThemeLabel','ThemeSelect','ReaderOpacity','Restore','Refresh'}) do within(name,card) end
   local lines=0;for line in (w.ServiceAlert.values.value..'\n'):gmatch('(.-)\n') do
@@ -828,19 +838,25 @@ for _,viewport in ipairs({{480,1080,1},{600,1080,1},{480,300,1},{600,320,2}}) do
   assertOnscreen('narrow weighted settings footer');assertResizeAffordance()
 end
 
--- Both navigation buttons and the page label retain their own footer space
--- at the largest reading font after dragging and restoring narrow/normal sizes.
+-- Paired endpoint arrows and separate page/unread labels retain their own
+-- compact footer space at the largest font in narrow and normal windows.
 for _,realScale in ipairs({1,2}) do
   for _,size in ipairs({{420,170},{700,390}}) do
     fresh(1920,1080,realScale);resize(size[1],size[2])
     saved.fontSize=30;saved.showOriginal=false;saved.showNickname=false;saved.showChannel=false
     local rows={};for index=1,80 do rows[index]={id='footer-'..index,channel=77,who='',orig='',zh='6D657373616765'} end
-    CBReturnData.rows=rows;reload()
-    assert(mainForm.children.Previous.visible and mainForm.children.Next.visible,'largest-font footer regression has no navigation buttons')
+    avatarSections={};CBReturnData.rows=rows;reload()
+    assert(mainForm.children.ScrollTop.visible and mainForm.children.ScrollBottom.visible,'largest-font footer regression has no paired scroll arrows')
+    click('ScrollTop');rows[#rows+1]={id='footer-unread',sourceId='666F6F7465722D756E72656164',channel=77,who='',orig='',zh='6E6577'};reload()
+    assert(mainForm.children.UnreadNotice:IsVisibleEx() and mainForm.children.UnreadNotice.values.value==__NEW_MESSAGES__..'1','narrow/normal footer lost its independent unread count: visible='..tostring(mainForm.children.UnreadNotice:IsVisibleEx())..' caption='..tostring(mainForm.children.UnreadNotice.values.value)..' page='..tostring(mainForm.children.Page.values.value)..' unread='..tostring(#((avatarSections[avatarKey] or {}).LB_Allods_ChatBridgeReader or {}).unread or {}))
     assert(fontSize('Line1')==expectedFont(30,size[1]),'footer regression did not use largest reading font')
     assertReadingBounds();assertOnscreen('largest-font footer')
     reload();assertReadingBounds()
     click('Compose');assertReadingBounds();click('Compose');assertReadingBounds()
+    click('Settings')
+    for _,name in ipairs({'Page','UnreadNotice','ScrollTop','ScrollBottom','ScrollBar'}) do assert(not mainForm.children[name]:IsVisibleEx(),'settings retained a footer control: '..name) end
+    click('Settings');assertReadingBounds()
+    click('ScrollBottom');assert(not mainForm.children.UnreadNotice:IsVisibleEx(),'bottom navigation did not clear the now-visible unread notice');assertReadingBounds()
   end
 end
 
@@ -885,7 +901,7 @@ do
   local function collectScreenshot(context)
     local reachedTop=false
     for iteration=1,1000 do
-      local before=mainForm.children.Page.values.value;click('Previous')
+      local before=mainForm.children.Page.values.value;click('ScrollTop')
       if before==mainForm.children.Page.values.value then reachedTop=true;break end
     end
     assert(reachedTop,context..': pagination never reached the first row')
@@ -917,7 +933,7 @@ do
       total=total or count
       assert(start>=1 and start+count-1<=total,context..': visible rows leave the page range')
       pages=pages+1
-      click('Next')
+      advanceViewport()
       local nextStart=tonumber((w.Page.values.value or ''):match('(%d+)%s*/%s*%d+')) or 1
       if nextStart==start then
         assert(start+count-1==total,context..': pagination stopped before the final body row')
@@ -944,7 +960,7 @@ do
       'ViewAll','ViewPlayers','ViewSystem','ViewNpc','ViewCombat',
       'ReaderAllChannels','ReaderParty','ReaderGuild','ReaderWhisper','ReaderSearch','ReaderTools',
       'Status','Status2','Status3','Status4','Status5','Status6','Status7','Status8',
-      'Compose','Clear','Settings','ServiceAlert','Page','ScrollTop','ScrollBar','ResizeHandle','ResizeGrip'}) do
+      'Compose','Clear','Settings','ServiceAlert','Page','UnreadNotice','ScrollTop','ScrollBottom','ScrollBar','ResizeHandle','ResizeGrip'}) do
       assert(w[name] and not w[name]:IsVisibleEx(),context..': collapsed strip retained '..name)
     end
     for _,theme in ipairs(resizeThemes) do
@@ -998,7 +1014,7 @@ do
 end
 print('PASS: screenshot guild advert and Russian nickname at font14/22/30, width420/700/1100 and pixel/virtual0.75/1/2; one physical line per native TextView, exact CP936 pagination, row heights/nonoverlap, top clear/version and compact decoration cleanup across timer/reload/restore')
 
-print('PASS: free corner resize, independent DND IDs, 1x/2x coordinates, live scaled fonts/frame, drop persistence/fresh VM, largest-font narrow/normal navigation and page bounds with a clear corner gap, cancel rollback, min/max and small-screen bounds, lossless CP936 pagination, stable custom height, scaled font presets and composer, seven synchronized theme backdrops/corner targets, theme switches during drag and small-screen cards, unsupported/colliding DND hiding, persistent bottom compose errors, safe service banners in all modes, temporary cards with horizontal/vertical reading-height preservation, safe reload suspension, converter cancellation, removed width shortcut/default recovery and UI-only saved fields')
+print('PASS: free corner resize, independent DND IDs, 1x/2x coordinates, live scaled fonts/frame, drop persistence/fresh VM, largest-font narrow/normal paired arrows and separate unread/page footer bounds with a clear corner gap, cancel rollback, min/max and small-screen bounds, lossless CP936 pagination, stable custom height, scaled font presets and composer, seven synchronized theme backdrops/corner targets, theme switches during drag and small-screen cards, unsupported/colliding DND hiding, persistent bottom compose errors, safe service banners in all modes, temporary cards with horizontal/vertical reading-height preservation, safe reload suspension, converter cancellation, removed width shortcut/default recovery and UI-only saved fields')
 '''
 
 
@@ -1049,6 +1065,7 @@ def main():
             '__SCREENSHOT_TEXT__': fixture.lua_bytes(screenshot.encode('gbk')),
             '__SCREENSHOT_PREFIX__': fixture.lua_bytes(('[世界] ' + screenshot_nickname + ': ').encode('gbk')),
             '__SCREENSHOT_NICK_HEX__': fixture.literal(screenshot_nickname.encode('gbk').hex().upper()),
+            '__NEW_MESSAGES__': fixture.lua_bytes('新消息：'.encode('gbk')),
             '__ADDON_VERSION__': fixture.literal(build_package.VERSION),
             '__SERVICE_ERROR__': fixture.lua_bytes('API Key 无效，请在助手中检查并更新 Key 后重试。'.encode('gbk')),
             '__SERVICE_ERROR_HEX__': fixture.literal('API Key 无效，请在助手中检查并更新 Key 后重试。'.encode('gbk').hex().upper()),

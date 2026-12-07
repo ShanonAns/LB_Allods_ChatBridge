@@ -24,6 +24,7 @@ end
 userMods.GetAvatarConfigSection=function(name) return deep(avatarConfigs[name]) end
 userMods.SetAvatarConfigSection=function(name,value) avatarConfigs[name]=deep(value) end
 local w=mainForm.children
+assert(not w.Previous and not w.Next,'removed older/newer buttons remain in native resources')
 local function hex(value) return (value:gsub('.',function(c) return string.format('%02X',c:byte()) end)) end
 local function row(id,text,channel,kind)
   return {id='msg-'..id,sourceId=hex('capture:'..id),channel=channel or CHAT_TYPE_PARTY,
@@ -86,30 +87,41 @@ local function openMessage()
 end
 local function state() return avatarConfigs.LB_Allods_ChatBridgeReader end
 local function unreadCount() local n=0;for _ in ipairs(state().unread) do n=n+1 end;return n end
+local function unreadNotice(expected)
+  local notice=w.UnreadNotice
+  assert(notice and notice.resourceType=='WidgetTextView','unread notice is not an independent native TextView')
+  if expected==0 then assert(not notice:IsVisibleEx(),'zero unread count left a visible notice');return end
+  assert(notice:IsVisibleEx() and notice.values.value==__NEW_MESSAGES__..expected,'unread notice lost its exact visible count')
+  assert((notice.format or ''):find("color='0xFFFFD166'",1,true),'unread notice lost its distinct attention color')
+  assert(not w.ReaderUnread.visible,'legacy hidden unread action leaked onto the footer')
+end
 local function ticks(n) for i=1,n do events.EVENT_SECOND_TIMER() end end
 
 -- Stable source IDs dedupe live capture against pending/translated snapshots.
 local rows={};for i=1,30 do rows[i]=row(i) end
-fresh(rows,{auto=true});assert(unreadCount()==0,'first install marked retained history unread')
-click('Previous');local before=firstText();local anchor=state().anchors['all:all'].id
+fresh(rows,{auto=true});assert(unreadCount()==0,'first install marked retained history unread');unreadNotice(0)
+click('ScrollTop');assert(firstText():find('translated-1',1,true),'top arrow did not reach the oldest message')
+click('ScrollBottom');assert(text():find('translated-30',1,true),'bottom arrow did not reach the latest message')
+reactions.reader_wheel_up();local before=firstText();local anchor=state().anchors['all:all'].id
 assert(anchor and not state().anchors['all:all'].latest,'older view has no persistent ID anchor')
 CBReturnCaptureObserver{id='capture:31',channel=CHAT_TYPE_WHISPER,kind='whisper',direction='in'}
-assert(unreadCount()==1 and w.ReaderUnread.values.button_label==__NEW_BADGE__,'unpublished live source became an unclickable unread badge')
+assert(unreadCount()==1 and w.ReaderUnread.values.button_label==__NEW_BADGE__,'unpublished live source became an unclickable unread badge');unreadNotice(0)
 CBReturnCaptureObserver{id='capture:31',channel=CHAT_TYPE_WHISPER,kind='whisper',direction='in'}
 assert(unreadCount()==1,'duplicate capture callback incremented unread')
 rows[#rows+1]=row(31);rows[#rows].translationState='pending';rows[#rows].zh=rows[#rows].orig
 ticks(2);assert(reloads==1,'persisted older view suppressed safe managed refresh')
 load();assert(firstText()==before and state().anchors['all:all'].id==anchor,'append/reload moved older ID anchor')
-assert(unreadCount()==1 and w.ReaderUnread.values.button_label:find('1',1,true),'published snapshot lost its navigable unread badge or recounted live event')
+assert(unreadCount()==1 and w.ReaderUnread.values.button_label:find('1',1,true),'published snapshot lost its navigable unread badge or recounted live event');unreadNotice(1)
 rows[#rows].translationState='ready';rows[#rows].zh=hex('translated-31');load()
 assert(firstText()==before and unreadCount()==1,'translation replacement changed anchor/unread count')
-click('ReaderUnread');assert(text():find('translated-31',1,true) and unreadCount()==0,'return latest did not reveal/acknowledge new row')
+click('ReaderUnread');assert(text():find('translated-31',1,true) and unreadCount()==0,'return latest did not reveal/acknowledge new row');unreadNotice(0)
 -- Trimming an older anchor is explicit: stay at oldest retained row.
-click('Previous');rows={};for i=50,80 do rows[#rows+1]=row(i) end;CBReturnData.rows=rows;load()
+reactions.reader_wheel_up();rows={};for i=50,80 do rows[#rows+1]=row(i) end;CBReturnData.rows=rows;load()
 assert(firstText():find('translated-50',1,true),'trimmed anchor jumped to latest instead of oldest retained')
 -- Failure to persist an anchor must retain the conservative reload suspension.
+click('ScrollBottom')
 userMods.SetAvatarConfigSection=function() error('fixture storage unavailable') end
-click('Previous');local reloadBefore=reloads;ticks(4);assert(reloads==reloadBefore,'unsafe reload continued after reader state save failed')
+reactions.reader_wheel_up();local reloadBefore=reloads;ticks(4);assert(reloads==reloadBefore,'unsafe reload continued after reader state save failed')
 userMods.SetAvatarConfigSection=function(name,value) avatarConfigs[name]=deep(value) end
 
 -- Clearing a source must acknowledge its unread badge as well as hide its row.
@@ -124,7 +136,7 @@ do
   end
   local function olderPlayers()
     local history={};for i=1,30 do history[#history+1]=row(i) end
-    fresh(history,{auto=true});click('ViewPlayers');click('Previous')
+    fresh(history,{auto=true});click('ViewPlayers');reactions.reader_wheel_up()
   end
   olderPlayers();local value=pending(CHAT_TYPE_WHISPER,'whisper');load()
   assert(unreadCount()==1,'clear-unread fixture already read its new source')
@@ -230,7 +242,7 @@ do
     assert(frame.sizeX<=360 and frame.sizeY==40,'compact panel retained the expanded dimensions')
     assert(title.sizeX>0 and title.posX+title.sizeX<=expand.posX-7,'compact title overlaps its expand control')
     assert(expand.sizeX>=64 and expand.posX+expand.sizeX<=frame.sizeX-7,'compact expand control escaped its short strip')
-    for _,name in ipairs({'ReaderUnread','ReaderInput','ReaderClose','SettingsTitle','SettingsHint','ProviderNext','ServiceAlert'}) do
+    for _,name in ipairs({'ReaderUnread','UnreadNotice','Page','ScrollTop','ScrollBottom','ScrollBar','ReaderInput','ReaderClose','SettingsTitle','SettingsHint','ProviderNext','ServiceAlert'}) do
       assert(not w[name].visible,'compact panel exposed a hidden reader/settings widget: '..name)
     end
   end
@@ -240,6 +252,7 @@ do
     local at=caption:find(marker,1,true)
     local count=at and tonumber(caption:sub(at+#marker):match('^%s*(%d+)')) or nil
     assert(count==expected,'compact title lost its published unread count: expected '..expected)
+    if expected>0 then assert((w.Title.format or ''):find("color='0xFFFFD166'",1,true),'compact unread title lost its attention color') end
   end
   fresh({row(1)},{auto=true});click('Compact');compactCount(0)
   assert(unreadCount()==0,'collapsing marked retained history unread')
@@ -287,6 +300,27 @@ do
     click('Compact')
     assert(w.Line1.visible and not w.ReaderInput.visible and not w.ReaderClose.visible and not w.SettingsTitle.visible,'expanding '..context.name..' restored a stale hidden editor')
     assert(unreadCount()==0,'expanded '..context.name..' left its visible source unread')
+  end
+end
+
+-- Footer notices and the paired arrows never draw through settings or a
+-- reader modal; closing a card preserves unread state until Bottom reveals it.
+do
+  local contexts={
+    {open=function() click('Settings') end,close=function() click('Settings') end},
+    {open=function() click('ReaderTools') end,close=function() click('ReaderClose') end},
+    {open=function() click('ReaderSearch') end,close=function() click('ReaderClose') end},
+    {open=function() openMessage() end,close=function() click('ReaderClose') end},
+  }
+  for _,context in ipairs(contexts) do
+    local history={};for index=1,30 do history[index]=row(index) end
+    fresh(history);click('ScrollTop');history[#history+1]=row(31);load();unreadNotice(1)
+    context.open()
+    for _,name in ipairs({'UnreadNotice','Page','ScrollTop','ScrollBottom','ScrollBar'}) do
+      assert(not w[name]:IsVisibleEx(),'reader footer leaked into a modal: '..name)
+    end
+    context.close();unreadNotice(1)
+    click('ScrollBottom');assert(text():find('translated-31',1,true) and unreadCount()==0,'bottom arrow did not reveal and acknowledge latest unread source');unreadNotice(0)
   end
 end
 
@@ -583,8 +617,8 @@ do
 end
 -- Category tabs retain separate stable row anchors across managed reloads.
 rows={};for i=1,40 do rows[#rows+1]=row(i);rows[#rows+1]=row(100+i,'system',-10100,'system') end
-fresh(rows);click('ViewPlayers');click('Previous');local playerAnchor=state().anchors['players:all'].id
-click('ViewSystem');click('Previous');click('Previous');local systemAnchor=state().anchors['system:all'].id
+fresh(rows);click('ViewPlayers');reactions.reader_wheel_up();local playerAnchor=state().anchors['players:all'].id
+click('ViewSystem');reactions.reader_wheel_up();reactions.reader_wheel_up();local systemAnchor=state().anchors['system:all'].id
 assert(playerAnchor~=systemAnchor,'test did not produce independent category anchors')
 click('ViewPlayers');assert(state().anchors['players:all'].id==playerAnchor,'player tab did not restore its own ID')
 load();assert(state().anchors['players:all'].id==playerAnchor,'player ID changed across VM reload')
@@ -735,6 +769,7 @@ converter.fullVirtualSizeY=1080
 print('PASS: persistent anchored history, trim fallback, save-failure suspension, live/source dedup unread/private badges, directional private/party/guild/custom/search views, literal native copy field, same-shard explicit social actions, no send/opaque-ID rehydration, background-only fade, lock/unlock, true-session separators and ID-only settings privacy. Offline fixtures only.')
 print('PASS: startup current-session/orphan unread badge reconciliation, pending-body deferral, exact older-row navigation, hidden routine/combat routing and split-source deduplication')
 print('PASS: Clear acknowledges exact source unread across split rows and settings, repairs legacy cleared badges, preserves other-category/live-only unread and prevents translation/reload resurrection')
+print('PASS: paired first/latest arrows, removed older/newer resources, independent bright nonzero-only unread notice, compact unread color and hidden footer controls in settings and reader modals.')
 print('PASS: compact unread survives managed refresh, counts delayed and snapshot-only sources once, never acknowledges hidden rows, resumes refresh after collapsing settings/dialogs and acknowledges only after expansion.')
 print('PASS: official-clock current-session validation, inclusive +/-2000ms bounds, no-message login, unknown/unsafe clocks, VM reload, delayed old live callbacks and same-epoch play rollback; retained all-history stays available.')
 print('PASS: distinct medal kind, same-session clock/name validation, click-only official details/progress, stale/legacy/unknown-kind fallback and zero equipment API calls.')

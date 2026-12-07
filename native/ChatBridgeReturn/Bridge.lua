@@ -488,12 +488,10 @@ local readingHeight=nil
 local pageRows=6
 local scrollOffset=0 -- 0 is the newest/bottom position; larger values are older.
 local maxScrollOffset=0
-local renderedPageRows=1
-local pageStart=nil -- explicit page-navigation start; wheel/slider use continuous scrolling.
+local pageStart=nil -- restored reader anchor; wheel/slider use continuous scrolling.
 local scrollSlider=nil
 local scrollVisible,scrollSyncing=false,false
 local scrollPosition=0
-local hasInteractivePieces=false
 
 local reader
 local function formatTimestamp(value)
@@ -1949,7 +1947,7 @@ local function updateStatus()
   if changed then lastStatusText,lastStatusColor,lastStatusFont=text,color,font end
 end
 -- IDs-only state survives managed reloads without persisting private message text.
-reader={section="LB_Allods_ChatBridgeReader",seen={},seenOrder={},unread={},anchors={},filter="all",channelSet={},dialog=nil,selected=nil,query="",peer=nil,slots={},opacity=1,locked=false,restore=true,inputReady=false,notice="",currentOnly=false,currentSession=""}
+reader={unreadColor="0xFFFFD166",section="LB_Allods_ChatBridgeReader",seen={},seenOrder={},unread={},anchors={},filter="all",channelSet={},dialog=nil,selected=nil,query="",peer=nil,slots={},opacity=1,locked=false,restore=true,inputReady=false,notice="",currentOnly=false,currentSession=""}
 function reader.source(row,index)
   local id=bytes(row.sourceId or "")
   if type(id)=="string" and #id>0 and #id<=100 and id:match("^[%w_:%-]+$") then return id end
@@ -2108,7 +2106,7 @@ function reader.compactTitle(count)
     local text=bytes("D0C2CFFBCFA2A3BA")..count
     if hasError then text=text.." | "..bytes("B7FECEF1D0E8B4A6C0ED")
     elseif hasWarning then text=text.." | "..bytes("B7FECEF1CCE1D0D1") end
-    return text,hasWarning and "0xFFFFD391" or uiColors().accent
+    return text,hasWarning and "0xFFFFD391" or reader.unreadColor
   end
   if hasError then return bytes("B7ADD2EBB7FECEF1D0E8B4A6C0ED"),"0xFFFFD391" end
   if hasWarning then return bytes("B7ADD2EBB7FECEF1CCE1D0D1"),"0xFFFFD391" end
@@ -2575,7 +2573,9 @@ render=function()
   local statusCapacity=bytes("B5C8B4FDD6FACAD6C1ACBDD3207C20B6D3C1D03AB4A6C0EDD6D020D2D1D3C3333539393939C3EB202F20B4FD35303030CCF520D7EEBEC3333539393939C3EB").." | "..bytes("B5B1C7B0B7ADD2EBA3BA").."Pollinations AI"
   local _,statusRows=composeTextLines(statusCapacity,statusWidth,uiTextSize(12))
   local _,hintRows=composeTextLines(bytes("B1EACCE2CDCFB6AFD4DDB2BBBFC9D3C3207C20D3D2CFC2BDC7C0ADC9EC"),statusWidth,uiTextSize(12))
-  local footerReserve=compactStatus and 34 or 46
+  -- A single readable status line replaces the former page-button row.
+  local footerReserve=math.max(28,(uiFont(12)+12)/layoutScale)
+  local scrollArrowSize=math.max(22,24/layoutScale)
   -- This geometry is reused after short cards choose their final scale. Fonts
   -- have physical minimum sizes, so scaling previously calculated boxes again
   -- would crop the brand and shrink the action targets below those minima.
@@ -2618,7 +2618,7 @@ render=function()
   local contentY=settingsOpen and settingsLayout.contentY or 60+serviceReserve+filterReserve
   local requestedHeight=customSize and number(settings.windowHeight,300,160*layoutScale,space.fullVirtualSizeY)/layoutScale
     or availableHeight
-  local minimumHeight=contentY+2*textLineHeight+48+composeReserve
+  local minimumHeight=contentY+2*textLineHeight+footerReserve+composeReserve
   if reader.dialog then minimumHeight=math.max(minimumHeight,410+serviceReserve) end
   if menuVisible then minimumHeight=math.max(minimumHeight,menuBottom+12) end
   local expandedHeight=customSize and math.min(availableHeight,math.max(requestedHeight,minimumHeight)) or availableHeight
@@ -2670,13 +2670,6 @@ render=function()
       end
     end
   end
-  hasInteractivePieces=false
-  for _,piece in ipairs(pieces) do
-    for _,run in ipairs(piece.runs or {}) do if run.link then hasInteractivePieces=true;break end end
-    if hasInteractivePieces then break end
-    for _,run in ipairs(piece.originalRuns or {}) do if run.link then hasInteractivePieces=true;break end end
-    if hasInteractivePieces then break end
-  end
   local function pieceHeight(index)
     local piece=pieces[index]
     return piece and (textLineHeight*(piece.lines or 1)+rowGap) or rowHeight
@@ -2707,7 +2700,6 @@ render=function()
     end
   end
   pageRows=math.max(1,pageRows)
-  renderedPageRows=pageRows
   maxScrollOffset=math.max(0,#pieces-pageRows)
   scrollOffset=math.max(0,math.min(maxScrollOffset,scrollOffset or 0))
   totalPages=math.max(1,math.ceil(#pieces/pageRows))
@@ -2729,7 +2721,7 @@ render=function()
   -- A short final history page still needs room for two arrows, a draggable
   -- track and the footer. Do not collapse those controls onto one another.
   if not settings.compact and maxScrollOffset>0 and not settingsOnly and not menuVisible then
-    height=math.min(availableHeight,math.max(height,contentY+110+composeReserve))
+    height=math.min(availableHeight,math.max(height,contentY+2*scrollArrowSize+32/layoutScale+footerReserve+composeReserve))
   end
   if not settings.compact and settingsOpen and settingsOnly then height=math.min(availableHeight,math.max(height,settingsLayout.bottom+4/layoutScale)) end
   if not settings.compact and menuVisible then height=math.min(availableHeight,math.max(height,menuBottom+12)) end
@@ -2948,25 +2940,29 @@ render=function()
       or (#rows==0 and "B5C8B4FDD0C2CFFBCFA2" or "D4DDCEDEB4CBC0E0CFFBCFA2")
     label("Line1",bytes(empty),settings.fontSize,"0xFFAAA79F")
   end
-  local hasScroll=maxScrollOffset>0 and not settingsOnly and not menuVisible
+  local showReaderFooter=not settingsOnly and not menuVisible and not settingsOpen and not settings.compact
+  local hasScroll=maxScrollOffset>0 and showReaderFooter
   local gripSize=math.max(24,24/layoutScale)
   local footerRight=width-12
   if resizeAvailable and not compose.open then footerRight=width-gripSize-4-math.max(10,10/layoutScale) end
-  place(child("Previous"),12,readerBottom-30,50,22)
-  place(child("Next"),footerRight-60,readerBottom-30,60,22)
-  button("Previous",nil,hasScroll);button("Next",nil,hasScroll)
-  local barTop=contentY+20
-  local barBottom=readerBottom-44
+  local barTop=contentY+scrollArrowSize+2/layoutScale
+  local barBottom=readerBottom-footerReserve-scrollArrowSize-4/layoutScale
   local barHeight=math.max(1,barBottom-barTop)
   place(child("ScrollBar"),width-30,barTop,18,barHeight)
   local scrollBar=child("ScrollBar");if scrollBar then scrollBar:Show(hasScroll) end
-  place(child("ScrollTop"),width-32,contentY-2,22,20);button("ScrollTop","^",hasScroll)
+  place(child("ScrollTop"),width-32,contentY,22,scrollArrowSize);button("ScrollTop","^",hasScroll)
+  place(child("ScrollBottom"),width-32,readerBottom-footerReserve-scrollArrowSize-2/layoutScale,22,scrollArrowSize);button("ScrollBottom","v",hasScroll)
   local unreadCount=#reader.availableUnread()
   local pageText=filterName()..(hasScroll and ("  |  "..tostring(visibleStart).."/"..tostring(#pieces)) or "")
-  if unreadCount>0 then pageText=pageText.."  |  "..bytes("D0C2CFFBCFA2").." "..unreadCount end
+  local unreadWidth=unreadCount>0 and ((4+#tostring(unreadCount)*0.6)*uiTextSize(12)+12/layoutScale) or 0
+  local footerY=readerBottom-footerReserve+4/layoutScale
+  local footerHeight=footerReserve-8/layoutScale
   label("Page",pageText,12,colors.muted)
-  place(child("Page"),68,readerBottom-30,footerRight-140,22)
-  child("Page"):Show(not settingsOnly and not menuVisible)
+  place(child("Page"),12,footerY,footerRight-12-(unreadWidth>0 and unreadWidth+8/layoutScale or 0),footerHeight)
+  child("Page"):Show(showReaderFooter)
+  label("UnreadNotice",bytes("D0C2CFFBCFA2A3BA")..unreadCount,12,reader.unreadColor)
+  place(child("UnreadNotice"),footerRight-unreadWidth,footerY,math.max(1,unreadWidth),footerHeight)
+  child("UnreadNotice"):Show(showReaderFooter and unreadCount>0)
   scrollVisible=hasScroll
   syncScrollBar(barHeight,#pieces,visibleStart-1)
   themedPanels("ResizePanel",width-gripSize-4,height-gripSize-4,gripSize,gripSize,resizeAvailable)
@@ -2987,7 +2983,7 @@ render=function()
       "ReaderAllChannels","ReaderParty","ReaderGuild","ReaderChannels","ReaderSearch","ReaderTools","ReaderLock","ReaderSession",
       "ViewAll","ViewPlayers","ViewSystem","ViewNpc","ViewCombat","ActiveViewTab","ActiveChannelTab",
       "ReaderCopyOriginal","ReaderCopyTranslation","ReaderCopyBoth","ReaderCopyName","ReaderPeer","ReaderFriend",
-      "ReaderIgnore","ReaderInvite","Previous","Next","ScrollTop","ScrollBar",
+      "ReaderIgnore","ReaderInvite","ScrollTop","ScrollBottom","ScrollBar","UnreadNotice",
       "ResizeHandle","ResizeGrip","FontDown","FontUp","ProviderNext","Original","Nickname","Timestamp","Channel",
       "ReaderOpacity","Routine","Restore","Refresh","ThemeSelect","ThemeNative","ThemeWarm","ThemeIce",
       "ThemeForest","ThemeViolet","ThemeWine","ThemeGraphite"}
@@ -3143,24 +3139,7 @@ local function click(p)
     page=nil;saveSettings();reader.save();render();return
   end
   if name=="ScrollTop" then scrollToOffset(maxScrollOffset);return end
-  if name=="Previous" then
-    local currentPage=page or totalPages
-    local targetPage=math.max(1,currentPage-1)
-    local start=(targetPage-1)*renderedPageRows+1
-    if targetPage>=totalPages and not hasInteractivePieces then start=math.min(start,maxScrollOffset+1) end
-    if hasInteractivePieces then pageStart=start;scrollOffset=0 else scrollOffset=maxScrollOffset-(start-1);pageStart=nil end
-    page=nil
-    render();return
-  end
-  if name=="Next" then
-    local currentPage=page or totalPages
-    local targetPage=math.min(totalPages,currentPage+1)
-    local start=(targetPage-1)*renderedPageRows+1
-    if targetPage>=totalPages and not hasInteractivePieces then start=math.min(start,maxScrollOffset+1) end
-    if hasInteractivePieces then pageStart=start;scrollOffset=0 else scrollOffset=maxScrollOffset-(start-1);pageStart=nil end
-    page=nil
-    render();return
-  end
+  if name=="ScrollBottom" then scrollToOffset(0);return end
   if name=="FontDown" then settings.fontSize=fontPreset(settings.fontSize-2,22)
   elseif name=="FontUp" then settings.fontSize=fontPreset(settings.fontSize+2,22)
   elseif name=="Original" then settings.showOriginal=not settings.showOriginal

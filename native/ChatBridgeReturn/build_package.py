@@ -19,7 +19,7 @@ from lua51_preflight import compile_lua51
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-VERSION = '1.4.8'
+VERSION = '1.4.9'
 EXE_NAME = 'LB_Allods_ChatBridge-v' + VERSION + '.exe'
 PACKAGE = ROOT / ('build/LB_Allods_ChatBridge-v' + VERSION)
 ADDON = HERE / 'Addon'
@@ -38,8 +38,8 @@ BUTTONS = {
     'ThemeSelect': '原版主题  v',
     'ThemeNative': '原版主题', 'ThemeWarm': '暖金主题', 'ThemeIce': '冰蓝主题',
     'ThemeForest': '森林绿', 'ThemeViolet': '紫罗兰', 'ThemeWine': '暮色酒红', 'ThemeGraphite': '石墨灰',
-    'Restore': '恢复默认', 'Refresh': '刷新译文', 'Previous': '较旧', 'Next': '较新',
-    'ScrollTop': '跳到顶部',
+    'Restore': '恢复默认', 'Refresh': '刷新译文',
+    'ScrollTop': '跳到顶部', 'ScrollBottom': '跳到底部',
     'ViewAll': '综合', 'ViewPlayers': '玩家', 'ViewSystem': '系统',
     'ViewNpc': 'NPC', 'ViewCombat': '战斗', 'Routine': '综合显示日常',
     'ReaderUnread': '新消息', 'ReaderAllChannels': '全部频道', 'ReaderWhisper': '私聊', 'ReaderChannels': '自定义',
@@ -235,7 +235,7 @@ def generate_addon(destination):
         'ComposeState': (28, compose_y + 128, 644, 20),
         'ComposeFooter': (28, compose_y + 156, 644, 20),
     }
-    children = list(reader_panels) + list(header_panels) + list(filter_panels) + list(brand_panels) + list(settings_panels) + list(compose_panels) + list(input_panels) + list(resize_panels) + list(menu_panels) + ['ActiveViewTab', 'ActiveChannelTab', 'BrandGlyph', 'BrandSubtitle', 'ItemIconTemplate', 'ItemIconMetric', 'ServiceAlert', 'ComposeTitle', 'ComposeState', 'ComposeFooter', 'ComposeInput', 'ReaderTitle', 'ReaderHint', 'ReaderInput'] + [ 'DragHandle', 'ResizeHandle', 'ResizeGrip', 'ScrollBar', 'Title', 'Status', 'Status2', 'Status3', 'Status4', 'Status5', 'Status6', 'Status7', 'Status8', 'Page', 'SettingsTitle', 'SettingsHint', 'FontLabel', 'FontValue', 'DisplayLabel', 'ThemeLabel', 'SettingsFooter'] + ['Line' + str(i) for i in range(1, 13)] + ['MessageRule' + str(i) for i in range(1, 13)] + list(BUTTONS)
+    children = list(reader_panels) + list(header_panels) + list(filter_panels) + list(brand_panels) + list(settings_panels) + list(compose_panels) + list(input_panels) + list(resize_panels) + list(menu_panels) + ['ActiveViewTab', 'ActiveChannelTab', 'BrandGlyph', 'BrandSubtitle', 'ItemIconTemplate', 'ItemIconMetric', 'ServiceAlert', 'ComposeTitle', 'ComposeState', 'ComposeFooter', 'ComposeInput', 'ReaderTitle', 'ReaderHint', 'ReaderInput'] + [ 'DragHandle', 'ResizeHandle', 'ResizeGrip', 'ScrollBar', 'Title', 'Status', 'Status2', 'Status3', 'Status4', 'Status5', 'Status6', 'Status7', 'Status8', 'Page', 'UnreadNotice', 'SettingsTitle', 'SettingsHint', 'FontLabel', 'FontValue', 'DisplayLabel', 'ThemeLabel', 'SettingsFooter'] + ['Line' + str(i) for i in range(1, 13)] + ['MessageRule' + str(i) for i in range(1, 13)] + list(BUTTONS)
     def resource(name):
         return name + ('.(WidgetDiscreteScrollBar).xdb' if name == 'ScrollBar' else '.(WidgetDiscreteSlider).xdb' if name == 'ScrollSlider' else '.(WidgetButton).xdb' if name == 'ScrollSliderButton' or name in BUTTONS else '.(WidgetPanel).xdb' if name in ('ActiveViewTab', 'ActiveChannelTab', 'DragHandle', 'ResizeHandle', 'ItemIconTemplate') or name.startswith('MessageRule') or name in reader_panels or name in header_panels or name in filter_panels or name in brand_panels or name in settings_panels or name in compose_panels or name in input_panels or name in resize_panels or name in menu_panels else '.(WidgetEditLine).xdb' if name in ('ComposeInput', 'ReaderInput') else '.(WidgetTextView).xdb')
     refs = ''.join('<Item href="' + resource(name) + '"/>' for name in children)
@@ -413,7 +413,7 @@ def generate_addon(destination):
             if name == 'BrandGlyph': x, y, width, height = 12, 5, 30, 30
             elif name == 'BrandSubtitle': x, y, width, height = 50, 22, 132, 14
             write(name + '.(WidgetTextView).xdb', '''<?xml version="1.0" encoding="UTF-8"?>
-<WidgetTextView><Name>''' + name + '''</Name><Priority>''' + ('440' if name in ('ReaderTitle', 'ReaderHint') else '230' if name in ('BrandGlyph', 'BrandSubtitle') else '220') + '''</Priority><Placement><X><Pos>''' + str(x) + '''</Pos><Size>''' + str(width) + '''</Size></X><Y><Pos>''' + str(y) + '''</Pos><Size>''' + str(height) + '''</Size></Y></Placement><TransparentInput>''' + ('false' if name.startswith('Line') else 'true') + '''</TransparentInput>''' + ('<pickObjectsOnly>true</pickObjectsOnly>' if name.startswith('Line') else '') + '''</WidgetTextView>''')
+<WidgetTextView><Name>''' + name + '''</Name><Priority>''' + ('440' if name in ('ReaderTitle', 'ReaderHint') else '230' if name in ('BrandGlyph', 'BrandSubtitle') else '220') + '''</Priority><Placement><X><Pos>''' + str(x) + '''</Pos><Size>''' + str(width) + '''</Size></X><Y><Pos>''' + str(y) + '''</Pos><Size>''' + str(height) + '''</Size></Y></Placement>''' + ('<Visible>false</Visible>' if name == 'UnreadNotice' else '') + '''<TransparentInput>''' + ('false' if name.startswith('Line') else 'true') + '''</TransparentInput>''' + ('<pickObjectsOnly>true</pickObjectsOnly>' if name.startswith('Line') else '') + '''</WidgetTextView>''')
     for path in destination.glob('*.xdb'):
         for node in ET.parse(path).iter():
             ref = node.get('href')

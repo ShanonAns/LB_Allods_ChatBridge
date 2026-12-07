@@ -74,6 +74,16 @@ userMods={
   end,
 }
 mainForm=__FORM__
+-- Exercise the actual native slider for page-sized traversal after removing
+-- the old paging buttons. This is a reader input, never a synthetic button.
+local function scrollPage(direction)
+  local widgets=mainForm.children
+  local slider=widgets.ScrollBar:GetChildUnchecked('__Slider')
+  local first=tonumber((widgets.Page.values.value or ''):match('(%d+)%s*/%s*%d+%s*$')) or 1
+  local count=0;for index=1,12 do if widgets['Line'..index].visible then count=count+1 end end
+  slider:SetPos(math.max(0,math.min(slider.stepsCount,first-1+direction*math.max(1,count))))
+  reactions.reader_scroll_changed{widget=slider}
+end
 CBReturnData={revision='fixture',channelRevision=1,observedChannels={CHAT_TYPE_PARTY,CHAT_TYPE_RAID,CHAT_TYPE_ZONE,CHAT_TYPE_WHISPER,CHAT_TYPE_GUILD,CHAT_TYPE_SAY,CHAT_TYPE_CUSTOM_UNKNOWN,-23456},hiddenChannels={CHAT_TYPE_ZONE},rows={{channel=77,who='506C61796572',orig=__ORIGINAL_HEX__,zh=__CHINESE_HEX__}}}
 assert(loadfile(__BRIDGE__))()
 local function click(name)
@@ -138,7 +148,9 @@ local longFixtureRows=CBReturnData.rows
 CBReturnData.rows={{id='compact-default',who='',orig='',zh='74657874'}}
 assert(loadfile(__BRIDGE__))()
 assert(mainForm.placement.sizeX==700 and mainForm.placement.sizeY<360,'default short-chat window not compact')
-assert(not w.Previous.visible and not w.Next.visible and not w.ScrollBar.visible,'navigation controls should stay hidden while all chat history fits')
+assert(not w.Previous and not w.Next,'deleted paging buttons remain in the reader hierarchy')
+assert(not w.ScrollTop.visible and not w.ScrollBottom.visible and not w.ScrollBar.visible,'scroll controls should stay hidden while all chat history fits')
+assert(not w.UnreadNotice.visible,'zero unread count left a footer notification visible')
 CBReturnData.rows=longFixtureRows;assert(loadfile(__BRIDGE__))()
 for _,name in ipairs({'FontDown','FontUp','ProviderNext','Original','Nickname','Timestamp','Channel','ThemeSelect','ThemeNative','ThemeWarm','ThemeIce','ThemeForest','ThemeViolet','ThemeWine','ThemeGraphite','Restore','Refresh'}) do
   assert(not w[name].visible,'setting button leaked onto reading surface: '..name)
@@ -149,12 +161,10 @@ local function displayed(line)
   assert(not value:find('\n',1,true),'one TextView contains multiple physical message lines')
   return value
 end
-local function collect()
-  for iteration=1,200 do
-    local before=w.Page.values.value
-    click('Previous')
-    if before==w.Page.values.value then break end
-  end
+local function collectLines()
+  local reopenSettings=w.FontDown:IsVisibleEx()
+  if reopenSettings then click('Settings') end
+  click('ScrollTop')
   local result,previous,previousStart={},{},nil
   for iteration=1,200 do
     local current={}
@@ -163,12 +173,16 @@ local function collect()
     local overlap=previousStart and math.max(0,math.min(#previous,#current,previousStart+#previous-start)) or 0
     for i=overlap+1,#current do result[#result+1]=current[i] end
     local before=w.Page.values.value
-    click('Next')
+    scrollPage(1)
     previous,previousStart=current,start
-    if before==w.Page.values.value then return table.concat(result):gsub('\n','') end
+    if before==w.Page.values.value then
+      if reopenSettings then click('Settings') end
+      return result
+    end
   end
   error('pagination did not terminate')
 end
+local function collect() return table.concat(collectLines()):gsub('\n','') end
 assert(collect()=='Player: '..__CHINESE__..' ('..__ORIGINAL__..')','inline translation/original lost, duplicated or split at a CP936 byte')
 assert(w.Line1.format:find("<span color=",1,true) and w.Line1.format:find("parsing='no'",1,true),'safe inline valued-text formatting missing')
 assert(w.Clear.visible,'clear action is missing from the main header')
@@ -209,7 +223,7 @@ for _,name in ipairs(themeButtons) do
   assert(p.posX>=m.posX and p.posY>=m.posY and p.posX+p.sizeX<=m.posX+m.sizeX and p.posY+p.sizeY<=m.posY+m.sizeY,'theme option escapes dropdown '..name)
 end
 for i=1,12 do assert(not w['Line'..i].visible,'reader text shows through theme dropdown') end
-assert(not w.Page.visible and not w.Previous.visible and not w.Next.visible,'reader navigation shows through theme dropdown')
+assert(not w.Page.visible and not w.UnreadNotice.visible and not w.ScrollTop.visible and not w.ScrollBottom.visible,'reader navigation shows through theme dropdown')
 click('ThemeSelect');assert(not w.ThemeMenuPanel.visible,'theme selector did not close its dropdown')
 assert(w.Line1.visible,'closing theme menu did not restore reading text')
 local function selectTheme(name)
@@ -254,7 +268,7 @@ assert(collect()=='Player: '..__CHINESE__,'translation-only pagination damaged t
 click('Original');assert(saved.showOriginal==true,'inline original toggle failed');assertSelected({'Original'},'Original')
 assert(collect()=='Player: '..__CHINESE__..' ('..__ORIGINAL__..')','full inline original/translation pagination damaged text')
 click('Nickname');assert(saved.showNickname==false and collect()==__CHINESE__..' ('..__ORIGINAL__..')','nickname visibility choice failed');assertSelected({'Nickname'},nil)
-while true do local before=w.Page.values.value;click('Previous');if before==w.Page.values.value then break end end
+click('ScrollTop')
 assert(w.Line1.values.value:find('[#77] ',1,true),'hiding player nickname also hid originating channel')
 click('Nickname');assert(saved.showNickname==true and collect()=='Player: '..__CHINESE__..' ('..__ORIGINAL__..')','nickname visibility did not restore');assertSelected({'Nickname'},'Nickname')
 for _=1,4 do click('FontDown') end
@@ -421,16 +435,7 @@ for _,sample in ipairs(alphabetExamples) do
   assert(loadfile(__BRIDGE__))()
   assert(bodyValue(w.Line1):gsub('\n','')==sample[1] and not w.Line2.visible,sample[2]..' still reserves fullwidth columns or wraps too early')
 end
-local function wrappedText()
-  while true do local before=w.Page.values.value;click('Previous');if before==w.Page.values.value then break end end
-  local chunks={}
-  for iteration=1,200 do
-    for index=1,12 do local line=w['Line'..index];if line.visible then chunks[#chunks+1]=displayed(line) end end
-    local before=w.Page.values.value;click('Next')
-    if before==w.Page.values.value then return table.concat(chunks,'\n') end
-  end
-  error('word-wrap pagination did not terminate')
-end
+local function wrappedText() return table.concat(collectLines(),'\n') end
 for _,sample in ipairs({{__WORD_WRAP__,__WORD_WRAP_HEX__},{__LATIN_WRAP__,__LATIN_WRAP_HEX__}}) do
   CBReturnData.rows={{id='words',who='',zh=sample[2],orig=''}}
   assert(loadfile(__BRIDGE__))()
@@ -461,11 +466,11 @@ local densityChunk,densityError=loadfile(__BRIDGE__);assert(densityChunk,density
 local visibleCount=0
 for index=1,12 do if w['Line'..index].visible then visibleCount=visibleCount+1 end end
 local densityPageRows=visibleCount
-assert(visibleCount>=8 and visibleCount<=12 and bodyValue(w['Line'..visibleCount])=='message-13' and w.Previous.visible and w.Next.visible and w.Page.values.value:find(tostring(14-visibleCount)..'/13',1,true),'overflow paging controls or latest history selection failed at 450px height')
-click('Previous');visibleCount=0
+assert(visibleCount>=8 and visibleCount<=12 and bodyValue(w['Line'..visibleCount])=='message-13' and w.ScrollTop.visible and w.ScrollBottom.visible and w.Page.values.value:find(tostring(14-visibleCount)..'/13',1,true),'overflow paging controls or latest history selection failed at 450px height')
+click('ScrollTop');visibleCount=0
 for index=1,12 do if w['Line'..index].visible then visibleCount=visibleCount+1 end end
-assert(visibleCount==densityPageRows and bodyValue(w.Line1)=='message-1' and w.Page.values.value:find('1/13',1,true),'older-page navigation did not move by one visible page')
-click('Next');assert(bodyValue(w['Line'..densityPageRows])=='message-13','newer-page navigation lost the latest message')
+assert(visibleCount==densityPageRows and bodyValue(w.Line1)=='message-1' and w.Page.values.value:find('1/13',1,true),'top arrow did not show the earliest full viewport')
+click('ScrollBottom');assert(bodyValue(w['Line'..densityPageRows])=='message-13','bottom arrow lost the latest message')
 converter=previousConverter;CBReturnData.rowOrder=previousOrder;CBReturnData.rows=previousRows
 assert(loadfile(__BRIDGE__))()
 CBReturnData.rowOrder=nil;CBReturnData.rows={CBReturnData.rows[2],CBReturnData.rows[1]}
@@ -763,11 +768,11 @@ do
   -- Keep this fixture longer than the current page budget at every font
   -- selected above; the assertion below must exercise a genuinely historical page.
   CBReturnData.rows={{channel=77,who='',zh=__CHINESE_HEX__..__CHINESE_HEX__,orig=''}}
-  assert(loadfile(__BRIDGE__))();click('Previous')
+  assert(loadfile(__BRIDGE__))();click('ScrollTop')
   for i=1,10 do events.EVENT_SECOND_TIMER() end
   assert(reloads==3,'automatic reload interrupted history with an unsaved anchor')
   userMods.SetAvatarConfigSection=nativeAvatarWrite
-  click('Next')
+  click('ScrollBottom')
   for i=1,7 do events.EVENT_SECOND_TIMER() end
   assert(reloads==4,'automatic refresh did not resume on latest page')
 end
@@ -789,7 +794,7 @@ assert(mainForm.placement.posY+mainForm.placement.sizeY<=320,'low-screen setting
 local restoreChoice=w.Restore.placement;local refreshChoice=w.Refresh.placement
 assert(restoreChoice.posX+restoreChoice.sizeX<=refreshChoice.posX,'narrow settings restore control overlaps refresh')
 for i=1,12 do assert(not w['Line'..i].visible,'low-screen card overlaps reading rows') end
-assert(not w.Page.visible and not w.Previous.visible and not w.Next.visible,'low-screen pagination overlaps settings card')
+assert(not w.Page.visible and not w.UnreadNotice.visible and not w.ScrollTop.visible and not w.ScrollBottom.visible,'low-screen navigation overlaps settings card')
 click('Settings')
 assert(not activeSettingsPanel.visible and w.Line1.visible and w.Line1.placement.posY>=statusBottom() and mainForm.placement.sizeY<=320,'low-screen reading did not resume below all status rows')
 assert(w.Title.placement.sizeX>0,'narrow-screen title has no available width')
@@ -837,25 +842,22 @@ local function noRenderFailure()
 end
 local function footerGeometry()
   local w=mainForm.children
-  for _,name in ipairs({'Previous','Page','Next'}) do
-    local item=w[name];local p=item.placement
-    if item:IsVisibleEx() then
-      assert(p.posX>=0 and p.posY>=0 and p.posX+p.sizeX<=mainForm.placement.sizeX+1 and p.posY+p.sizeY<=mainForm.placement.sizeY+1,'footer control leaves frame: '..name)
-    end
-  end
+  assert(not w.Previous and not w.Next,'deleted paging buttons remain in the generated hierarchy')
   local function separate(first,second)
     local a,b=w[first],w[second]
     if not a:IsVisibleEx() or not b:IsVisibleEx() then return end
     local p,q=a.placement,b.placement
     assert(p.posX+p.sizeX<=q.posX+1 or q.posX+q.sizeX<=p.posX+1 or p.posY+p.sizeY<=q.posY+1 or q.posY+q.sizeY<=p.posY+1,first..' overlaps '..second)
   end
-  separate('Previous','Page');separate('Page','Next');separate('Previous','Next')
-  separate('Next','ResizeHandle');separate('Next','ResizeGrip')
-  local next,handle=w.Next,w.ResizeHandle
-  local p,q=next.placement,handle.placement
-  if next:IsVisibleEx() and handle:IsVisibleEx() and p.posY<q.posY+q.sizeY and q.posY<p.posY+p.sizeY then
-    assert(q.posX-p.posX-p.sizeX>=9,'newer button lacks a clear gap before resize handle')
+  for _,name in ipairs({'Page','UnreadNotice','ScrollTop','ScrollBottom'}) do
+    local item=w[name];local p=item.placement
+    if item:IsVisibleEx() then
+      assert(p.posX>=0 and p.posY>=0 and p.posX+p.sizeX<=mainForm.placement.sizeX+1 and p.posY+p.sizeY<=mainForm.placement.sizeY+1,'footer/scroll control leaves frame: '..name)
+      separate(name,'ResizeHandle');separate(name,'ResizeGrip')
+    end
   end
+  separate('Page','UnreadNotice')
+  separate('Page','ScrollBottom');separate('UnreadNotice','ScrollBottom')
   if w.Page:IsVisibleEx() then
     local caption=w.Page.values.value or ''
     local font=tonumber((w.Page.format or ''):match("fontsize='([%d.]+)'"))
@@ -865,6 +867,15 @@ local function footerGeometry()
       else units=units+0.5;at=at+1 end
     end
     assert(font and w.Page.placement.sizeX>=font*units,'footer page caption cannot fit')
+    assert(w.Page.placement.posX<=20,'page/category caption did not reclaim the left footer space')
+    assert(not caption:find(__UNREAD_PREFIX__,1,true),'unread notification is still embedded in the muted page caption')
+    if not w.ComposePanel:IsVisibleEx() then
+      assert(mainForm.placement.sizeY-w.Page.placement.posY<=math.max(32,font+12),'footer retained an oversized empty paging-button reserve')
+    end
+  end
+  if w.UnreadNotice:IsVisibleEx() then
+    assert((w.UnreadNotice.values.value or ''):find(__UNREAD_PREFIX__,1,true),'unread footer lost its explicit new-message caption')
+    assert((w.UnreadNotice.format or ''):find("color='0xFFFFD166'",1,true),'unread footer does not use the bright notification color')
   end
 end
 local function geometry()
@@ -881,7 +892,19 @@ local function geometry()
     if q.sizeY>1 then assert(t.sizeY<q.sizeY,'scrollable history has no thumb travel') end
     local w=mainForm.children
     assert(w.ScrollTop.placement.posY+w.ScrollTop.placement.sizeY<=p.posY+1,'top arrow overlaps track')
-    assert(p.posY+p.sizeY<=w.Page.placement.posY+1,'track overlaps footer')
+    local down=w.ScrollBottom
+    assert(w.ScrollTop:IsVisibleEx() and down:IsVisibleEx(),'scrollable history lost its symmetric navigation arrows')
+    assert(w.ScrollTop.values.button_label=='^' and down.values.button_label=='v','scroll arrows lost their direction captions')
+    assert(p.posY+p.sizeY<=down.placement.posY+1,'native track overlaps bottom arrow')
+    assert(down.placement.posY+down.placement.sizeY<=w.Page.placement.posY+1,'bottom arrow overlaps footer')
+    for index=1,12 do
+      local line=w['Line'..index]
+      if line:IsVisibleEx() then
+        local r=line.placement
+        assert(r.posX+r.sizeX<=p.posX+1,'chat text enters the scrollbar or arrow column')
+        assert(r.posY+r.sizeY<=w.Page.placement.posY+1,'chat text enters the footer')
+      end
+    end
     local first,total=viewport();assert(total==80,'scroll fixture unexpectedly reflowed short messages')
     assert(slider.stepsCount>=1 and slider:GetPos()==first-1,'native slider position and visible rows differ')
     local pageRows=total-slider.stepsCount
@@ -911,8 +934,8 @@ for _,realScale in ipairs({1,2}) do
       dragTo(0);assert(viewport()==1,'dragging to top did not show the first row');geometry()
       local before=renderCount();reactions.reader_wheel_up();assert(renderCount()==before and viewport()==1,'top wheel boundary rerendered or moved')
       dragTo(math.floor(slider.stepsCount/2));local middle=viewport();assert(middle==slider:GetPos()+1,'middle drag did not update visible rows');geometry()
-      click('Previous');dragTo(2);assert(viewport()==3,'previous-page navigation blocked slider drag')
-      click('Next');dragTo(1);assert(viewport()==2,'next-page navigation blocked slider drag')
+      click('ScrollTop');assert(viewport()==1,'top arrow did not reach the oldest row');geometry();dragTo(2);assert(viewport()==3,'top-arrow navigation blocked slider drag')
+      click('ScrollBottom');assert(viewport()==slider.stepsCount+1,'bottom arrow did not reach the newest viewport');geometry();dragTo(1);assert(viewport()==2,'bottom-arrow navigation blocked slider drag')
       dragTo(slider.stepsCount);assert(viewport()==slider:GetPos()+1,'scrollbar drag to the end failed to show latest rows');geometry()
       before=renderCount();reactions.reader_wheel_down();assert(renderCount()==before,'bottom wheel boundary rerendered')
       click('Settings');local bar=controls();geometry()
@@ -955,9 +978,28 @@ assert(renderCount()==before and viewport()==1,'delayed native echo rerendered o
 geometry()
 for _,total in ipairs({0,1,2}) do
   fresh(700,390,total);local bar,slider,thumb=controls()
-  assert(not bar:IsVisibleEx() and not slider:IsVisibleEx() and not thumb:IsVisibleEx(),'fitting chat exposed scrollbar templates')
+  assert(not bar:IsVisibleEx() and not slider:IsVisibleEx() and not thumb:IsVisibleEx() and not mainForm.children.ScrollTop:IsVisibleEx() and not mainForm.children.ScrollBottom:IsVisibleEx(),'fitting chat exposed scrollbar templates or arrows')
 end
-print('PASS: native scrollbar hierarchy, inherited visibility, partial placements and BOTH stretching, right edge geometry across 1x/2x and 420..875px, font22/30 footer bounds with a clear newer-button/corner gap, proportional thumbs including short tracks, wheel/drag/page transitions, top/end limits, settings/composer bounds, stale reactions and bounded synchronous/asynchronous echoes')
+-- The alert has its own bright footer slot and never leaks through a modal
+-- or compact reader. It survives on historical pages until the rows are read.
+for _,width in ipairs({420,700,875}) do
+  fresh(width,390,80);click('ScrollTop')
+  local notice=mainForm.children.UnreadNotice
+  assert(not notice:IsVisibleEx(),'zero unread footer is visible')
+  CBReturnData.rows[#CBReturnData.rows+1]={id='scroll-81',channel=77,who='',orig='',zh=hex('message-81')}
+  CBReturnData.revision='scroll-unread-'..width;assert(loadfile(__BRIDGE__))()
+  assert(notice:IsVisibleEx() and notice.values.value==__UNREAD_PREFIX__..'1','historical arrival lost its independent unread footer')
+  footerGeometry()
+  click('Settings');assert(not notice:IsVisibleEx(),'settings leaked the unread footer');click('Settings')
+  assert(notice:IsVisibleEx(),'closing settings lost retained unread state')
+  click('ReaderTools');assert(not notice:IsVisibleEx(),'reader modal leaked the unread footer');click('ReaderClose')
+  assert(notice:IsVisibleEx(),'closing reader modal lost retained unread state')
+  click('Compact');assert(not notice:IsVisibleEx(),'compact panel leaked the unread footer')
+  assert((mainForm.children.Title.format or ''):find("color='0xFFFFD166'",1,true),'compact unread title is not bright')
+  click('Compact');click('ScrollBottom')
+  assert(not notice:IsVisibleEx(),'bottom arrow did not acknowledge the newly displayed message')
+end
+print('PASS: native scrollbar hierarchy, inherited visibility, partial placements and BOTH stretching, right edge geometry across 1x/2x and 420..875px, font22/30 compact left footer and independent bright unread bounds, symmetric top/bottom arrows clear of track/footer/resize corner, proportional thumbs including short tracks, lossless slider/page transitions and wheel/top/end limits, settings/composer bounds, stale reactions and bounded synchronous/asynchronous echoes')
 '''
 
 
@@ -1240,7 +1282,7 @@ local function guardedTicks(count)
   assert(reloads==reloadsBefore,'status timer bypassed managed refresh blocking')
 end
 fresh();guardedTicks(3);waitFor(20);processingFor(8)
-fresh();click('Previous');guardedTicks(3)
+fresh();click('ScrollTop');guardedTicks(3)
 fresh();click('Settings');guardedTicks(3)
 fresh();events.EVENT_DND_PICK_ATTEMPT{srcId=mainForm.children.ResizeHandle.dndId,posX=500,posY=300}
 assert(mainForm.children.ResizeHandle.picked,'status drag fixture did not pick the resize corner')
@@ -1350,7 +1392,7 @@ local function visibleLinks()
     if line.visible then
       for name in (line.format or ''):gmatch("<r name='([^']+)' parsing='no'/>") do
         local object=line.values[name]
-        if type(object)=='table' and object.fixtureLink then result[#result+1]={object=object,widget=line,slot=name} end
+        if type(object)=='table' and object.fixtureLink then result[#result+1]={object=object,widget=line,slot=name,rowIndex=index} end
       end
     end
   end
@@ -1525,18 +1567,25 @@ end
 do
   local name=string.rep(cjkName,240)..'LONG_ITEM_END';addNative(4103,name)
   fresh({(itemRow(4103,name))},{original=true})
-  for index=1,100 do local before=w.Page.values.value;button('Previous');if before==w.Page.values.value then break end end
-  local translated,original={},{};local pages,fragments=0,0
+  button('ScrollTop')
+  local translated,original={},{};local pages,fragments=0,0;local previousStart,previousRows=nil,0
   for index=1,100 do
     pages=pages+1;local links=visibleLinks();assert(#links>0,'long equipment name disappeared from a page')
+    local first=tonumber((w.Page.values.value or ''):match('(%d+)%s*/%s*%d+%s*$')) or 1
+    local overlap=previousStart and math.max(0,previousStart+previousRows-first) or 0
+    local rowCount=0;for rowIndex=1,12 do if w['Line'..rowIndex].visible then rowCount=rowCount+1 end end
     for _,link in ipairs(links) do
-      fragments=fragments+1;local target=link.slot:match('^originalPart') and original or translated
-      target[#target+1]=link.object:GetText();hover(link,true);assertTooltip(link,4103);clicked(link);assertTooltip(link,4103)
+      if link.rowIndex>overlap then
+        fragments=fragments+1;local target=link.slot:match('^originalPart') and original or translated
+        target[#target+1]=link.object:GetText()
+      end
+      hover(link,true);assertTooltip(link,4103);clicked(link);assertTooltip(link,4103)
     end
-    local before=w.Page.values.value;local old=links[1];button('Next')
-    assert(tooltips[#tooltips].show==false,'pagination failed to hide the equipment tooltip')
-    noOpen(function() hover(old,true);clicked(old) end,'paged-out equipment fragment remained interactive')
+    local before=w.Page.values.value;local old=links[1];scrollPage(1)
     if before==w.Page.values.value then break end
+    assert(tooltips[#tooltips].show==false,'slider pagination failed to hide the equipment tooltip')
+    noOpen(function() hover(old,true);clicked(old) end,'paged-out equipment fragment remained interactive')
+    previousStart,previousRows=first,rowCount
     assert(index<100,'long equipment pagination did not terminate')
   end
   assert(pages>1 and fragments>4,'long name fixture did not exercise multiple pages and fragments')
@@ -1544,22 +1593,24 @@ do
   assert(table.concat(original)=='['..name..']','CP936 wrapping lost or duplicated original equipment name bytes')
 end
 do
-  -- Exact equipment paging can leave only one item on the final automatic
-  -- page. Keep room for the top arrow and native track in that small frame.
+  -- A persisted exact reader anchor can restore only the final item. Keep
+  -- both arrows and the native track separate in that small legitimate view.
   local rows={};for index=1,13 do rows[index]=itemRow(4101,'Sword');rows[index].id='single-last-'..index end
-  fresh(rows);button('Previous');button('Next')
+  fresh(rows)
+  avatarSections[avatarKey].LB_Allods_ChatBridgeReader.anchors['all:all']={latest=false,id='single-last-13',part=1};reload()
   assert((w.Page.values.value or ''):match('13/13$') and w.Line1.visible and not w.Line2.visible,'single-row item final page was not exercised')
   local bar=w.ScrollBar;local track=bar:GetChildUnchecked('__Slider');local thumb=track:GetChildUnchecked('__Button')
   assert(bar:IsVisibleEx() and track:IsVisibleEx(),'single-row final page lost scrollbar')
   assert(w.ScrollTop.placement.posY+w.ScrollTop.placement.sizeY<=bar.placement.posY+1,'single-row page top arrow overlaps track')
-  assert(bar.placement.posY+bar.placement.sizeY<=w.Page.placement.posY+1,'single-row page track overlaps footer')
+  assert(bar.placement.posY+bar.placement.sizeY<=w.ScrollBottom.placement.posY+1,'single-row page track overlaps bottom arrow')
+  assert(w.ScrollBottom.placement.posY+w.ScrollBottom.placement.sizeY<=w.Page.placement.posY+1,'single-row page bottom arrow overlaps footer')
   assert(thumb.placement.sizeY<track.placement.sizeY,'single-row page has no thumb travel')
 end
 
 do
   local rows={};for index=1,30 do rows[index]=itemRow(4101,'Sword');rows[index].id='cleanup-'..index end
   fresh(rows)
-  button('Previous')
+  reactions.reader_wheel_up()
   local first=tonumber((w.Page.values.value or ''):match('(%d+)/30$'))
   assert(first and first>1,'item wheel fixture did not reach an older explicit page')
   reactions.reader_wheel_up()
@@ -1567,15 +1618,15 @@ do
   reactions.reader_wheel_down()
   assert(tonumber((w.Page.values.value or ''):match('(%d+)/30$'))==first,'item wheel failed to return one row')
   fresh(rows)
-  -- Item pagination uses pageStart; a subsequent slider drag must leave that
-  -- explicit page and return to continuous scrolling at the chosen row.
-  button('Previous')
+  -- Restored item anchors use pageStart; slider input must return from that
+  -- exact anchored viewport to continuous scrolling at the chosen row.
+  avatarSections[avatarKey].LB_Allods_ChatBridgeReader.anchors['all:all']={latest=false,id='cleanup-15',part=1};reload()
   local slider=w.ScrollBar:GetChildUnchecked('__Slider')
   slider:SetPos(0);reactions.reader_scroll_changed{widget=slider}
   assert((w.Page.values.value or ''):match('1/30$'),'item pageStart blocked dragging to first row')
-  button('Next');slider:SetPos(1);reactions.reader_scroll_changed{widget=slider}
+  button('ScrollBottom');slider:SetPos(1);reactions.reader_scroll_changed{widget=slider}
   assert((w.Page.values.value or ''):match('2/30$'),'item pageStart blocked dragging to second row')
-  local link=visibleLinks()[1];hover(link,true);button('Previous')
+  local link=visibleLinks()[1];hover(link,true);button('ScrollTop')
   assert(tooltips[#tooltips].show==false,'page change retained equipment tooltip');noOpen(function() clicked(link) end,'page change retained an old item binding')
   link=visibleLinks()[1];hover(link,true);button('Clear')
   assert(tooltips[#tooltips].show==false and #visibleLinks()==0,'clear retained an item tooltip or binding');noOpen(function() clicked(link) end,'cleared equipment remained clickable')
@@ -1922,7 +1973,7 @@ for _,theme in ipairs({'native','warm','ice','forest','violet','wine','graphite'
       if line.visible then checkLine(line,'wrapped destiny','LogColorSlateBlue','0xFF6A5ACD') end
     end
     local before=w.Page.values.value
-    reactions.button_click{widget=w.Previous}
+    scrollPage(-1)
     if before==w.Page.values.value then break end
   end
   assert(pages>1 and pages<100,'native child wrap/pagination fixture failed to span/terminate: '..theme..' pages='..pages..' label='..tostring(w.Page.values.value))
@@ -2063,6 +2114,7 @@ def main():
                   '__ROUTINE_LABEL__': fixture.lua_bytes('综合显示日常'.encode('gbk')),
                   '__PEER_LABEL__': fixture.lua_bytes('查看此人消息'.encode('gbk')),
                   '__SAVED_LABEL__': fixture.lua_bytes('修改自动保存'.encode('gbk')),
+                  '__UNREAD_PREFIX__': fixture.lua_bytes('新消息：'.encode('gbk')),
                   '__NATIVE_COLOR_CASES__': native_color_cases()}
         for key, value in values.items():
             text = text.replace(key, value)
@@ -2135,7 +2187,8 @@ def main():
         assert 'ReaderPanel.(WidgetPanel).xdb' in child_refs, 'reader backdrop widget is missing'
         for name, resource in (('BrandGlyph', 'WidgetTextView'), ('BrandSubtitle', 'WidgetTextView'),
                                ('ActiveViewTab', 'WidgetPanel'), ('ActiveChannelTab', 'WidgetPanel'),
-                               ('ReaderAllChannels', 'WidgetButton')):
+                               ('ReaderAllChannels', 'WidgetButton'), ('ScrollBottom', 'WidgetButton'),
+                               ('UnreadNotice', 'WidgetTextView')):
             assert name + '.(' + resource + ').xdb' in child_refs, 'main form lacks new navigation/brand widget: ' + name
         for index in range(1, 9):
             name = 'Status' if index == 1 else 'Status' + str(index)
@@ -2153,7 +2206,7 @@ def main():
         assert reader.findtext('Priority') == '10' and reader.findtext('TransparentInput') == 'true'
         assert reader.find('BackLayer').get('href') == 'SettingsBackground.(WidgetLayerTiledTexture).xdb'
         assert not (addon / 'Background.(WidgetLayerTiledTexture).xdb').exists()
-        for obsolete in ('ChannelAll', 'ChannelPlayers', 'ChannelNpc', 'Channel1', 'ChannelPrev', 'ChannelNext', 'DensitySpacious', 'DensityCompact', 'DensityLabel', 'ChannelLabel', 'ChannelPage', 'Width'):
+        for obsolete in ('ChannelAll', 'ChannelPlayers', 'ChannelNpc', 'Channel1', 'ChannelPrev', 'ChannelNext', 'DensitySpacious', 'DensityCompact', 'DensityLabel', 'ChannelLabel', 'ChannelPage', 'Width', 'Previous', 'Next'):
             assert not list(addon.glob(obsolete + '.*')), 'obsolete channel range widget generated'
         panel = ET.parse(addon / 'SettingsPanel.(WidgetPanel).xdb').getroot()
         assert panel.findtext('Visible') == 'false'

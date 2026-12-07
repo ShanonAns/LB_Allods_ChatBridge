@@ -733,7 +733,7 @@ do
               seenPieces[first+index-1]={text=renderedLine(line),gaps=gaps}
             end
           end
-          local before=w.Page.values.value;button('Previous');frames()
+          local before=w.Page.values.value;scrollPage(-1);frames()
           if before==w.Page.values.value then break end
         until false
         local allText,totalGaps={},0
@@ -788,8 +788,8 @@ do
   local row={id='anchored-item-message',sourceId=encoded('capture:items'),channel=77,who='',orig='',
     zh=encoded(string.rep(object,32)),translatedObjects=table.concat(objects,';')}
   fresh({row},{auto=true});saved.windowWidth=420;saved.windowHeight=430;saved.fontSize=30
-  reload();frames();assert(w.Previous.visible,'item-anchor fixture did not span pages')
-  button('Previous');frames()
+  reload();frames();assert(w.ScrollBar.visible and w.ScrollTop.visible,'item-anchor fixture did not span scrollable history')
+  scrollPage(-1);frames()
   local state=avatarSections[avatarKey].LB_Allods_ChatBridgeReader
   local anchor=copy(state.anchors['all:all']);local before=renderedLine(w.Line1)
   assert(not anchor.latest and anchor.id==row.id and anchor.part>1,
@@ -911,7 +911,7 @@ for _,width in ipairs({420,700,875,1400}) do
     fresh(rows,{original=true});saved.windowWidth=width;saved.windowHeight=650;saved.fontSize=font;reload();frames()
     assert(#icons()>0,'icons lost on resized history viewport')
     for _,icon in ipairs(icons()) do local p=icon.placement;assert(p.posX>=0 and p.posY>=0 and p.posX+p.sizeX<w.ScrollBar.placement.posX,'icon overlaps scrollbar');assert(p.posY+p.sizeY<=mainForm.placement.sizeY,'icon escaped panel') end
-    local previousClones=cloneCount;button('Previous');frames();assert(#icons()>0 and cloneCount<=previousClones+4,'history paging leaked icon widgets')
+    local previousClones=cloneCount;scrollPage(-1);frames();assert(#icons()>0 and cloneCount<=previousClones+4,'history slider traversal leaked icon widgets')
     button('Settings');frames()
     for _,icon in ipairs(icons()) do assert(icon.placement.posY>=w.SettingsFooter.placement.posY+w.SettingsFooter.placement.sizeY,'icons overlay settings controls') end
     noProbes()
@@ -925,8 +925,8 @@ do
   repeat
     pages=pages+1;assert(pages<60,'long linked name pagination did not terminate')
     for _,icon in ipairs(icons()) do assert(icon.texture.itemId==4200,'long name changed item identity') end
-    if not w.Previous.visible then break end
-    local page=w.Page.values.value;button('Previous');frames();if page==w.Page.values.value then break end
+    if not w.ScrollTop.visible then break end
+    local page=w.Page.values.value;scrollPage(-1);frames();if page==w.Page.values.value then break end
   until false
 end
 -- Missing/throwing APIs, stale sessions and failed or out-of-range native metrics.

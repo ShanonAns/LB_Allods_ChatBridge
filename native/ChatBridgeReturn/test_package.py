@@ -49,6 +49,18 @@ def verify_scroll_resources(addon):
     form = ET.parse(addon / 'MainForm.(WidgetForm).xdb').getroot()
     refs = [node.get('href').split('#', 1)[0] for node in form.findall('Children/Item')]
     assert refs.count('ScrollBar.(WidgetDiscreteScrollBar).xdb') == 1, 'native scrollbar missing or duplicated'
+    for name in ('ScrollTop', 'ScrollBottom'):
+        resource = name + '.(WidgetButton).xdb'
+        assert refs.count(resource) == 1, 'endpoint scroll arrow missing or duplicated: ' + name
+        arrow = ET.parse(addon / resource).getroot()
+        assert arrow.findtext('Name') == name and arrow.findtext('Visible') == 'false', 'endpoint arrow must await overflow layout: ' + name
+    notice_resource = 'UnreadNotice.(WidgetTextView).xdb'
+    assert refs.count(notice_resource) == 1, 'separate unread TextView missing or duplicated'
+    notice = ET.parse(addon / notice_resource).getroot()
+    assert notice.findtext('Name') == 'UnreadNotice' and notice.findtext('Visible') == 'false', 'unread notice must await a nonzero runtime count'
+    for obsolete in ('Previous', 'Next'):
+        assert not any(ref.startswith(obsolete + '.(') for ref in refs), 'removed paging button is still a native child: ' + obsolete
+        assert not any(path.name.startswith(obsolete + '.') for path in addon.iterdir()), 'removed paging resource remains: ' + obsolete
     for template in ('ScrollSlider.(WidgetDiscreteSlider).xdb', 'ScrollSliderButton.(WidgetButton).xdb'):
         assert template not in refs, 'scrollbar template is a stray top-level widget: ' + template
     bar = ET.parse(addon / 'ScrollBar.(WidgetDiscreteScrollBar).xdb').getroot()
@@ -65,7 +77,7 @@ def verify_scroll_resources(addon):
     thumb = ET.parse(addon / 'ScrollSliderButton.(WidgetButton).xdb').getroot()
     assert thumb.findtext('Placement/X/Align') == 'WIDGET_ALIGN_BOTH', 'thumb width does not scale with track'
     assert thumb.findtext('Placement/Y/Align') == 'WIDGET_ALIGN_LOW', 'native vertical thumb has unsupported centering'
-    print('PASS: scrollbar templates only referenced by native owners, stretch anchors and silent initial visibility')
+    print('PASS: paired endpoint arrows, no obsolete paging resources, independent hidden unread TextView, native scrollbar ownership/stretch anchors and silent initial visibility')
 
 
 def verify_theme_resources(addon):
@@ -94,7 +106,7 @@ def verify_theme_resources(addon):
         assert form.find(global_alpha) is None, 'global transparency would also fade text: ' + global_alpha
     removed = ('DensitySpacious', 'DensityCompact', 'DensityLabel', 'ChannelLabel',
                'ChannelPage', 'ChannelPrev', 'ChannelNext', 'Width', 'Combat',
-               'ReaderAll') + tuple('Channel' + str(i) for i in range(1, 7))
+               'ReaderAll', 'Previous', 'Next') + tuple('Channel' + str(i) for i in range(1, 7))
     for name in removed:
         assert not any(ref.startswith(name + '.(') for ref in child_refs), 'removed setting is still reachable: ' + name
         assert not any(path.name.startswith(name + '.(') for path in addon.iterdir()), 'removed setting resource remains: ' + name

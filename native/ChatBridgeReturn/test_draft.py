@@ -163,7 +163,7 @@ local function forEachHistoryLine(visit)
   local reachedTop=false
   for attempt=1,100 do
     local before=mainForm.children.Page.values.value
-    reactions.button_click{widget=mainForm.children.Previous}
+    scrollPage(-1)
     if before==mainForm.children.Page.values.value then reachedTop=true;break end
   end
   assert(reachedTop,'colored history never reached its first row')
@@ -202,7 +202,7 @@ local function forEachHistoryLine(visit)
     reportedTotal=reportedTotal or count
     assert(not total or total==reportedTotal,'colored history size changed while paging');total=reportedTotal
     assert(start+count-1<=total,'colored viewport escaped its history range')
-    reactions.button_click{widget=mainForm.children.Next}
+    scrollPage(1)
     if caption==mainForm.children.Page.values.value then
       assert(start+count-1==total,'colored history stopped before the last row')
       for rowIndex=1,total do assert(seen[rowIndex],'colored history skipped physical row '..rowIndex) end
