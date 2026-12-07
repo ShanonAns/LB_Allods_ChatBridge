@@ -3,6 +3,9 @@
 *
 !.gitignore
 !README.md
+!docs/
+!docs/knowledge-base/
+!docs/knowledge-base/*.md
 !wizard_ru2.png
 !native/
 !native/ChatBridgeReturn/
