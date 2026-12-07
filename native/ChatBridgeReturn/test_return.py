@@ -21,6 +21,9 @@ with tempfile.TemporaryDirectory(prefix='cb-return-test-') as t:
     print('PASS: compiled installer, CP936 roundtrip, data publish')
     payload=(old/'Initial.lua').read_text('ascii')
     assert 'INJECTED' not in payload and 'error(' not in payload
+    feed=addons/'LB_Allods_ChatBridgeFeed'
+    assert (feed/'Initial.lua').read_bytes()==(old/'Initial.lua').read_bytes(),'published display and feed snapshots differ'
+    assert not ET.parse(feed/'AddonDesc.(UIAddon).xdb').getroot().findall('Form'),'data feed created a native form'
     assert (old/'Initial.lua.previous').exists()
     assert (next(addons.glob('.LB_Allods_ChatBridge-backup-*'))/'prior.txt').read_text()=='PRESERVE PRIOR PLUGIN'
     assert (other/'sentinel').read_text()=='UNTOUCHED'
@@ -31,6 +34,7 @@ with tempfile.TemporaryDirectory(prefix='cb-return-test-') as t:
     (old/'Bridge.lua').write_text('-- old addon version\n',encoding='ascii')
     subprocess.run([str(EXE),'--install-only',str(game)],check=True,capture_output=True)
     assert (old/'Initial.lua').read_bytes()==saved_payload,'upgrade replaced existing translation data'
+    assert (feed/'Initial.lua').read_bytes()==saved_payload,'upgrade did not mirror retained history to the data feed'
     assert (old/'Bridge.lua').read_bytes()==(HERE/'Addon/Bridge.lua').read_bytes()
     assert any((p/'Bridge.lua').read_text('ascii')=='-- old addon version\n' for p in addons.glob('.LB_Allods_ChatBridge-update-*'))
     print('PASS: in-place upgrade preserves data and saves a pre-upgrade snapshot')
@@ -46,6 +50,7 @@ with tempfile.TemporaryDirectory(prefix='cb-return-test-') as t:
     harness+='''
 Global=function(name,value) _G[name]=value end
 local reloads=0
+ADDON_STATE_LOADED=701;ADDON_STATE_NOT_LOADED=703;ADDON_STATE_NOT_INITED=709
 advEvent.RegisterEventHandler=function(_,f,name)
   assert(events[name]==nil,"event registered more than once: "..name)
   events[name]=f
@@ -58,9 +63,10 @@ end
 userMods.GetAvatarConfigSection=function(name) return avatarConfigs[name] end
 userMods.SetAvatarConfigSection=function(name,value) avatarConfigs[name]=value end
 common.LogInfo=function(_,s) logs[#logs+1]=s end
+common.RegisterEventHandler=function(fn,name) assert(events[name]==nil,"event registered more than once: "..name);events[name]=fn end
 common.GetAddonSysName=function() return "UserAddon/LB_Allods_ChatBridge" end
-common.GetAddonInfo=function(name) assert(name=="UserAddon/LB_Allods_ChatBridge");return {managed=true} end
-common.StateReloadManagedAddon=function(name) assert(name=="UserAddon/LB_Allods_ChatBridge");reloads=reloads+1 end
+common.GetAddonInfo=function(name) assert(name=="UserAddon/LB_Allods_ChatBridgeFeed");return {managed=true,state=ADDON_STATE_LOADED} end
+common.StateReloadManagedAddon=function(name) assert(name=="UserAddon/LB_Allods_ChatBridgeFeed");reloads=reloads+1 end
 mainForm=__FORM__
 assert(loadfile(__DATA__))()
 assert(loadfile(__CAPTURE__))()
@@ -75,7 +81,7 @@ for i=1,30 do events.EVENT_SECOND_TIMER() end
 assert(reloads==0,"automatic reload enabled by default")
 reactions.button_click({widget=mainForm.children.Refresh})
 assert(reloads==1,"official scoped refresh not called")
-print("PASS: actual Lua renders generated Chinese; capture/auto off; official self reload scope")
+print("PASS: actual Lua renders generated Chinese; capture/auto off; official formless feed reload scope")
 '''
     harness=harness.replace('__FORM__',fixture.widget_expression(old/'MainForm.(WidgetForm).xdb')).replace('__DATA__',fixture.literal((old/'Initial.lua').as_posix())).replace('__CAPTURE__',fixture.literal((old/'ChatCapture.lua').as_posix())).replace('__BRIDGE__',fixture.literal((old/'Bridge.lua').as_posix())).replace('__CHINESE__',fixture.lua_bytes('你好，朋友。'.encode('gbk')))
     test=Path(t)/'test.lua';test.write_text(harness,encoding='ascii')
@@ -120,6 +126,8 @@ print("PASS: paused automatic mode retains reconnect polling without chat payloa
     subprocess.run([str(EXE),'--remove-fixture',str(game)],check=True,capture_output=True)
     assert (old/'prior.txt').read_text()=='PRESERVE PRIOR PLUGIN'
     assert not (old/'Bridge.lua').exists()
+    assert not feed.exists(),'uninstall left its owned data feed active'
+    assert any((path/'Feed.lua').exists() and not (path/'AddonDesc.(UIAddon).xdb').exists() for path in addons.glob('.LB_Allods_ChatBridgeFeed-removed-*')),'uninstall lost the archived feed or left it loadable'
     assert (other/'sentinel').read_text()=='UNTOUCHED'
     print('PASS: rollback restores prior plugin and preserves removed test files')
 print('Fixture results do not prove live-game rendering.')

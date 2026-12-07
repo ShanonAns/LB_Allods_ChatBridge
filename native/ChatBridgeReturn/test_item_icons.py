@@ -763,8 +763,9 @@ do
     end
   end
 end
--- Repeated three-second managed refreshes retain ALL visible native textures
--- of a stable many-item row, including before its bounded probe batches finish.
+-- Explicit display restarts with retained native children recover ALL item
+-- textures. This models one restart variant only; test_data_feed separately
+-- verifies that periodic data refresh never destroys the display native tree.
 do
   local oldGlobal=Global;Global=function(name,value) _G[name]=value end
   local object=itemOpening..'[Sword]'..itemClosing;local objects={}
@@ -826,7 +827,7 @@ do
   noProbes()
   Global=oldGlobal
 end
--- Managed reload is also allowed to start a fresh Lua VM while the native
+-- An explicit display restart can start a fresh Lua VM while the native
 -- form survives. Global() declares a variable; it does not guarantee that its
 -- value survives an addon reload. Keep avatar state/native widgets, discard
 -- only the transient icon memory, and require stable visible textures anyway.
@@ -1235,7 +1236,7 @@ do
   end
   Global=oldGlobal
 end
-print('PASS: multi-item native-row anchors for 1/2/3/8/20 objects, bilingual names, font14/22/30 x width420/700/1100 and all pages; retained textures across three-second refresh batches, transient-memory loss and native-child recreation with session isolation, native texture verification/repair and ResourceId equality across distinct wrappers, allowlisted metadata-only persistence and denied preference IO fallback; DEFAULT GetTextRect block-width regression, resource-only INTERNAL sizing and actual virtual GetSmartPlacementPlain measurements; distinct-prefix X and independent-row Y with pixel/virtual ratios0.75/1/1.25/2 and DEFAULT-Y probe height regression; official third-argument clone naming, creation-time parent indexing and unguarded SetName regression; first/multiple/repeated/reloaded clone/template identities preserved; official partial SetTextStyle-only API, no invented setters, style-rebuild rebinding and missing/denied style fallbacks; inline native item textures, prior-frame proportional measurements, eight-item native-query batch budget and retirement, original/translation IDs and tooltip hit regions, native bracket placement, screenshot personal pickup stacks and plain money rows, quality/name/quantity preservation, adjacent instances, font14/22/30 x width420/700/875/1400, wrapping/paging/settings/clear, missing/denied API and stale identity fallbacks. Offline contracts only; real game raster/font/hover validation remains required.')
+print('PASS: multi-item native-row anchors for 1/2/3/8/20 objects, bilingual names, font14/22/30 x width420/700/1100 and all pages; restart recovery with retained textures, transient-memory loss and native-child recreation with session isolation, native texture verification/repair and ResourceId equality across distinct wrappers, allowlisted metadata-only persistence and denied preference IO fallback; DEFAULT GetTextRect block-width regression, resource-only INTERNAL sizing and actual virtual GetSmartPlacementPlain measurements; distinct-prefix X and independent-row Y with pixel/virtual ratios0.75/1/1.25/2 and DEFAULT-Y probe height regression; official third-argument clone naming, creation-time parent indexing and unguarded SetName regression; first/multiple/repeated/reloaded clone/template identities preserved; official partial SetTextStyle-only API, no invented setters, style-rebuild rebinding and missing/denied style fallbacks; inline native item textures, prior-frame proportional measurements, eight-item native-query batch budget and retirement, original/translation IDs and tooltip hit regions, native bracket placement, screenshot personal pickup stacks and plain money rows, quality/name/quantity preservation, adjacent instances, font14/22/30 x width420/700/875/1400, wrapping/paging/settings/clear, missing/denied API and stale identity fallbacks. Offline contracts only; real game raster/font/hover validation remains required.')
 '''
 
 def run(addon, directory, base_harness, item_harness):

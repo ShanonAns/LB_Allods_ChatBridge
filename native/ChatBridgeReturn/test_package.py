@@ -353,10 +353,26 @@ def main():
         installed = game / 'data/Mods/Addons/LB_Allods_ChatBridge'
         clean = build_package.generate_addon(temporary / 'expected-addon')
         verify_theme_resources(clean)
-        expected = {path.name: path.read_bytes() for path in clean.iterdir() if path.is_file()}
-        assert {path.name for path in installed.iterdir() if path.is_file()} == set(expected), 'standalone install resource set differs from clean templates'
+        feed_map = {'FeedAddonDesc.(UIAddon).xdb': 'AddonDesc.(UIAddon).xdb', 'FeedInitial.lua': 'Initial.lua',
+                    'Feed.lua': 'Feed.lua', 'FeedAddonName.txt': 'FeedAddonName.txt', 'FeedAddonDescription.txt': 'FeedAddonDescription.txt'}
+        expected = {path.name: path.read_bytes() for path in clean.iterdir() if path.is_file() and path.name not in feed_map}
+        assert {path.name for path in installed.iterdir() if path.is_file()} == set(expected), 'standalone display resource set differs from clean templates'
         for name, content in expected.items():
-            assert (installed / name).read_bytes() == content, 'embedded resource differs: ' + name
+            assert (installed / name).read_bytes() == content, 'embedded display resource differs: ' + name
+        feed = installed.parent / 'LB_Allods_ChatBridgeFeed'
+        expected_feed = {destination: (clean / source).read_bytes() for source, destination in feed_map.items()}
+        expected_feed['cbreturn-owned.txt'] = ('LB_Allods_ChatBridgeFeed ' + build_package.VERSION + ' official formless data feed; no native module.\n').encode('ascii')
+        assert {path.name for path in feed.iterdir() if path.is_file()} == set(expected_feed), 'standalone feed destination map differs'
+        for name, content in expected_feed.items():
+            assert (feed / name).read_bytes() == content, 'embedded feed resource differs: ' + name
+        feed_descriptor = ET.parse(feed / 'AddonDesc.(UIAddon).xdb').getroot()
+        assert feed_descriptor.find('Form') is None, 'refresh data addon has a native window'
+        assert [node.get('href') for node in feed_descriptor.findall('ScriptFileRefs/Item')] == ['Initial.lua', 'Feed.lua'], 'feed script load order is wrong'
+        for path in feed.glob('*.xdb'):
+            for node in ET.parse(path).iter():
+                ref = node.get('href')
+                if ref and not ref.startswith('/'):
+                    assert (feed / ref.split('#', 1)[0]).is_file(), 'missing installed feed resource: ' + ref
         assert not (player / 'Addon').exists(), 'sidecar unexpectedly required or created'
         assert sorted(path.name for path in player.iterdir()) == ['Renamed Player Copy.exe'], 'program wrote beside EXE'
         synthetic = b'Global("CBReturnData",{revision="retained",capture=false,auto=false,rows={}})\n'
@@ -364,10 +380,12 @@ def main():
         (installed / 'Bridge.lua').write_bytes(b'-- older fixture template\n')
         subprocess.run([str(exe), '--install-only', str(game)], check=True, timeout=30)
         assert (installed / 'Initial.lua').read_bytes() == synthetic, 'upgrade overwrote saved data'
+        assert (feed / 'Initial.lua').read_bytes() == synthetic, 'upgrade feed did not receive the retained snapshot'
         assert (installed / 'Bridge.lua').read_bytes() == expected['Bridge.lua']
         assert any((path / 'Bridge.lua').read_bytes() == b'-- older fixture template\n' for path in installed.parent.glob('.LB_Allods_ChatBridge-update-*'))
         assert all(not (path / 'AddonDesc.(UIAddon).xdb').exists() for path in installed.parent.glob('.LB_Allods_ChatBridge-update-*')), 'upgrade snapshots remain loadable addons'
         assert (other / 'sentinel.txt').read_text(encoding='ascii') == 'untouched'
+        assert all(not (path / 'AddonDesc.(UIAddon).xdb').exists() for path in installed.parent.glob('.LB_Allods_ChatBridgeFeed-update-*')), 'feed snapshots remain loadable addons'
     print('PASS: renamed standalone EXE installs/updates from embedded templates, preserves saved data and other addons, and keeps an upgrade snapshot')
     with tempfile.TemporaryDirectory(prefix='lb-legacy-migration-') as temporary:
         game = Path(temporary) / 'game'
@@ -405,6 +423,7 @@ def main():
         subprocess.run([str(release), '--install-only', str(game)], check=True, timeout=30)
         subprocess.run([str(release), '--remove-fixture', str(game)], check=True, timeout=30)
         assert not current.exists() and legacy.exists(), 'uninstall did not restore legacy addon'
+        assert not (addons / 'LB_Allods_ChatBridgeFeed').exists(), 'uninstall retained its active data module'
         assert (legacy / 'Initial.lua').read_bytes() == saved
         assert (legacy / 'AddonDesc.(UIAddon).xdb').read_bytes() == b'LEGACY DESCRIPTOR FIXTURE'
         assert legacy_record.read_bytes() == record_bytes
@@ -428,10 +447,26 @@ def main():
         assert result.returncode != 0, 'conflicting legacy record was overwritten'
         assert not (addons / 'LB_Allods_ChatBridge').exists(), 'failed migration left active current plugin'
         assert not (addons / 'LB_Allods_ChatBridge.install.json').exists(), 'failed migration left a current install record'
+        assert not (addons / 'LB_Allods_ChatBridgeFeed').exists(), 'failed migration left an active feed addon'
         assert {p.relative_to(legacy).as_posix(): p.read_bytes() for p in legacy.rglob('*') if p.is_file()} == before
         assert (addons / 'ChatBridgeReturn.install.json').read_bytes() == b'{"backup":null}'
         assert all(not (path / 'AddonDesc.(UIAddon).xdb').exists() for path in addons.glob('.LB_Allods_ChatBridge-failed-*'))
     print('PASS: failed migration restores legacy bytes and descriptors, keeps the old record, and leaves no active duplicate')
+    with tempfile.TemporaryDirectory(prefix='lb-feed-ownership-') as temporary:
+        game = Path(temporary) / 'game'
+        (game / 'bin').mkdir(parents=True)
+        (game / 'bin/AOgame.exe').write_bytes(b'INERT TEST FIXTURE')
+        addons = game / 'data/Mods/Addons'
+        feed = addons / 'LB_Allods_ChatBridgeFeed'
+        feed.mkdir(parents=True)
+        (feed / 'sentinel.txt').write_bytes(b'UNRELATED PLAYER ADDON')
+        result = subprocess.run([str(release), '--install-only', str(game)], capture_output=True, timeout=30)
+        assert result.returncode != 0, 'unowned feed directory was adopted'
+        assert sorted(path.name for path in feed.iterdir()) == ['sentinel.txt'], 'unowned feed directory was modified'
+        assert (feed / 'sentinel.txt').read_bytes() == b'UNRELATED PLAYER ADDON'
+        assert not (addons / 'LB_Allods_ChatBridge').exists(), 'feed conflict installed a partial display addon'
+        assert not (addons / 'LB_Allods_ChatBridge.install.json').exists(), 'feed conflict created an ownership record'
+    print('PASS: separate formless feed installs and mirrors saved data; upgrade/removal snapshots stay disabled and unrelated feed directories are refused')
     print('SHA256: ' + hashlib.sha256(release.read_bytes()).hexdigest())
 
 

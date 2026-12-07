@@ -15,11 +15,24 @@ namespace ChatBridgeReturn {
 // The executable carries its own clean addon templates. Adjacent files and
 // previous installations are never used as a source for a player's new setup.
 public static class Distribution {
-    public const string Version="1.5.1";
+    public const string Version="1.5.2";
     public const string ProjectUrl="https://github.com/ShanonAns/LB_Allods_ChatBridge";
     public const string ResourcePrefix="ChatBridgeReturn.Addon.";
     public const int MaximumAddonFiles=512;
     static readonly string[] Required={"AddonDesc.(UIAddon).xdb","Initial.lua","ChatCapture.lua","Bridge.lua","MainForm.(WidgetForm).xdb","cbreturn-owned.txt"};
+    static readonly Dictionary<string,string> FeedResources=new Dictionary<string,string>(StringComparer.Ordinal) {
+        {"FeedAddonDesc.(UIAddon).xdb","AddonDesc.(UIAddon).xdb"},{"Feed.lua","Feed.lua"},{"FeedInitial.lua","Initial.lua"},
+        {"FeedAddonName.txt","FeedAddonName.txt"},{"FeedAddonDescription.txt","FeedAddonDescription.txt"}
+    };
+    public static Dictionary<string,byte[]> ReadDisplayFiles() {
+        var files=ReadAddonFiles();foreach(string name in FeedResources.Keys)files.Remove(name);return files;
+    }
+    public static Dictionary<string,byte[]> ReadFeedFiles() {
+        var source=ReadAddonFiles();var files=new Dictionary<string,byte[]>(StringComparer.Ordinal);
+        foreach(var resource in FeedResources)files.Add(resource.Value,source[resource.Key]);
+        files.Add("cbreturn-owned.txt",Encoding.ASCII.GetBytes(Bridge.FeedFolder+" "+Version+" official formless data feed; no native module.\n"));
+        return files;
+    }
     static bool SafeName(string name) {
         return !String.IsNullOrEmpty(name)&&name.Length<=100&&name.IndexOfAny(new[]{'/', '\\', ':'})<0
             &&name!="."&&name!=".."&&Path.GetFileName(name)==name;
@@ -43,6 +56,7 @@ public static class Distribution {
         }
         if(result.Count<8||result.Count>MaximumAddonFiles)throw new IOException("内置插件模板不完整，请重新获取安装程序。");
         foreach(string name in Required)if(!result.ContainsKey(name))throw new IOException("内置插件缺少文件："+name);
+        foreach(string name in FeedResources.Keys)if(!result.ContainsKey(name))throw new IOException("内置数据模块缺少文件："+name);
         return result;
     }
     public static void RunPackageTests() {
@@ -51,6 +65,15 @@ public static class Distribution {
         string initial=Encoding.ASCII.GetString(files["Initial.lua"]).Replace("\r\n","\n");
         if(initial!="Global(\"CBReturnData\",{revision=\"empty\",capture=false,auto=false,provider=\"mymemory\",refreshSeconds=3,settingsRevision=0,channelRevision=0,observedChannels={},hiddenChannels={},rows={}})\n")
             throw new Exception("Embedded initial data is not the clean disabled template.");
+        if(Encoding.ASCII.GetString(files["FeedInitial.lua"]).Replace("\r\n","\n")!=initial)
+            throw new Exception("Embedded feed initial data is not the clean disabled template.");
+        var feed=ReadFeedFiles();var display=ReadDisplayFiles();
+        foreach(string name in FeedResources.Keys)if(display.ContainsKey(name))throw new Exception("Feed resource leaked into the display addon.");
+        if(feed.Count!=6||!feed.ContainsKey("Feed.lua")||!feed.ContainsKey("Initial.lua")||!feed.ContainsKey("AddonDesc.(UIAddon).xdb"))
+            throw new Exception("Embedded feed destination map is incomplete.");
+        var feedDocument=new XmlDocument {XmlResolver=null};feedDocument.LoadXml(Encoding.UTF8.GetString(feed["AddonDesc.(UIAddon).xdb"]));
+        if(feedDocument.SelectSingleNode("/UIAddon/Form")!=null||feedDocument.SelectNodes("/UIAddon/ScriptFileRefs/Item").Count!=2)
+            throw new Exception("The data feed must have two scripts and no form.");
         string marker=Encoding.UTF8.GetString(files["cbreturn-owned.txt"]);
         if(!marker.StartsWith("LB_Allods_ChatBridge "+Version+" ",StringComparison.Ordinal))throw new Exception("Embedded addon version mismatch.");
         foreach(var pair in files) {

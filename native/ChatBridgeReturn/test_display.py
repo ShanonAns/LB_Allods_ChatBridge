@@ -33,6 +33,7 @@ local function switchAvatar(key)
   avatarDisplays[avatarKey]=saved;avatarKey=key;saved=avatarDisplays[avatarKey]
 end
 local reloads=0
+ADDON_STATE_LOADED=701;ADDON_STATE_NOT_LOADED=703;ADDON_STATE_NOT_INITED=709
 local converter={fullVirtualSizeX=1920,fullVirtualSizeY=1080,realSizeX=3840,realSizeY=2160}
 ''' + fixture.WIDGET_HARNESS + r'''
 common={
@@ -41,8 +42,14 @@ common={
   RegisterEventHandler=function(fn,name) events[name]=fn end,
   GetPosConverterParams=function() return converter end,
   GetAddonSysName=function() return 'UserAddon/LB_Allods_ChatBridge' end,
-  GetAddonInfo=function() return {managed=true} end,
-  StateReloadManagedAddon=function() reloads=reloads+1 end,
+  GetAddonInfo=function(name)
+    assert(name=='UserAddon/LB_Allods_ChatBridgeFeed','refresh inspected the persistent display addon')
+    return {managed=true,state=ADDON_STATE_LOADED}
+  end,
+  StateReloadManagedAddon=function(name)
+    assert(name=='UserAddon/LB_Allods_ChatBridgeFeed','refresh would destroy the persistent display addon')
+    reloads=reloads+1
+  end,
 }
 advEvent={RegisterEventHandler=function(_,fn,name) events[name]=fn end}
 userMods={
@@ -732,7 +739,7 @@ for i=1,5 do events.EVENT_SECOND_TIMER() end
 local heartbeat=false
 for _,entry in ipairs(logs) do if entry=='CBRETURN|HEARTBEAT|fixture|0|0' then heartbeat=true end end
 assert(heartbeat,'privacy-safe liveness heartbeat missing')
-click('Refresh');assert(reloads==1,'official self refresh no longer works')
+click('Refresh');assert(reloads==1,'official feed-only refresh no longer works')
 -- Remote preview applies once. Local game choices survive same-revision reloads.
 CBReturnData.settings={fontSize=22};CBReturnData.settingsRevision=100
 assert(loadfile(__BRIDGE__))()
@@ -1194,14 +1201,57 @@ assert(stoppedColor~='FFB45C','a known stopped state was colored as a synchroniz
 -- busy latch and retry once; later attempts require a manual refresh.
 fresh();reloadsBefore=reloads;click('Refresh');assert(reloads==reloadsBefore+1,'manual refresh was not requested')
 tick(12,1000);assert(reloads==reloadsBefore+2,'silent managed-reload failure left the UI permanently busy')
-local retryLogged=false;for _,line in ipairs(logs) do if line=='CBRETURN|REFRESH_RETRY|reload_not_observed' then retryLogged=true end end
+local retryLogged=false;for _,line in ipairs(logs) do if line=='CBRETURN|REFRESH_RETRY|feed_not_observed' then retryLogged=true end end
 assert(retryLogged,'managed-reload watchdog failure was not diagnosed')
--- Automatic refresh also needs a per-instance cap. An engine that ignores every
--- request must not be hammered indefinitely; an explicit click opens a new budget.
-fresh{fields={auto=true}};reloadsBefore=reloads;tick(100,1000)
-assert(reloads==reloadsBefore+2,'silent automatic reload failure exceeded or missed its bounded retry budget')
-tick(30,1000);assert(reloads==reloadsBefore+2,'automatic reload continued after retry budget exhaustion')
-click('Refresh');assert(reloads==reloadsBefore+3,'manual refresh did not restart the exhausted retry budget')
+-- A persistent reader must recover after a long outage. Failed transactions
+-- use a bounded watchdog plus cooldown, then resume polling without reloading
+-- the display or requiring the player to reopen it.
+do
+  fresh{fields={auto=true}};reloadsBefore=reloads
+  local originalReload=common.StateReloadManagedAddon
+  local attempted={}
+  common.StateReloadManagedAddon=function(name)
+    attempted[#attempted+1]=clockMs
+    return originalReload(name)
+  end
+  tick(100,1000)
+  assert(#attempted>2 and #attempted<=8 and reloads==reloadsBefore+#attempted,
+    'silent feed failure stopped recovery or exceeded its bounded retry rate')
+  for index=2,#attempted do
+    assert(attempted[index]-attempted[index-1]>=12000,'stalled feed retry bypassed its watchdog/cooldown')
+  end
+  local stalled=reloads;tick(30,1000)
+  assert(reloads>stalled and reloads<=stalled+2,'cooldown did not resume bounded automatic recovery')
+  local identity=CBReturnData;local recovered=0
+  common.StateReloadManagedAddon=function(name)
+    originalReload(name)
+    recovered=recovered+1
+    local revision='status-recovered-'..recovered
+    local meta={};for key,value in pairs(CBReturnData) do if key~='rows' then meta[key]=value end end
+    meta.revision=revision;meta.publishedAtMs=clockMs
+    local rows=CBReturnData.rows;local count=#rows;local parts=math.ceil(count/16)
+    local function deliver(phase,fields)
+      local event={protocol=1,source='UserAddon/LB_Allods_ChatBridgeFeed',target='UserAddon/LB_Allods_ChatBridge',revision=revision,phase=phase}
+      for key,value in pairs(fields) do event[key]=value end
+      events.SCRIPT_LB_CHATBRIDGE_DATA(event)
+    end
+    deliver('begin',{meta=meta,rowCount=count,parts=parts})
+    for first=1,count,16 do
+      local batch={};for index=first,math.min(first+15,count) do batch[#batch+1]=rows[index] end
+      deliver('rows',{first=first,rows=batch})
+    end
+    deliver('commit',{rowCount=count,parts=parts})
+  end
+  for second=1,45 do tick(1,1000);if recovered>0 then break end end
+  assert(recovered==1 and CBReturnData==identity and CBReturnData.revision=='status-recovered-1',
+    'a healthy feed could not recover the same persistent data owner after an outage')
+  active()
+  local beforeNormal=reloads;tick(3,1000)
+  assert(recovered==2 and reloads==beforeNormal+1,'healthy commit did not restore the configured refresh interval')
+  common.StateReloadManagedAddon=originalReload
+  reloadsBefore=reloads;click('Refresh')
+  assert(reloads==reloadsBefore+1,'manual refresh did not start a fresh data request after recovery')
+end
 clockMs=clockMs+16000;assert(loadfile(__BRIDGE__))();inactive(__STATUS_UNCONFIRMED__)
 CBReturnData.publishedAtMs=clockMs;CBReturnData.revision='status-new-heartbeat'
 assert(loadfile(__BRIDGE__))();active()
@@ -1659,8 +1709,10 @@ do
   link=visibleLinks()[1];hover(link,true);button('Clear')
   assert(tooltips[#tooltips].show==false and #visibleLinks()==0,'clear retained an item tooltip or binding');noOpen(function() clicked(link) end,'cleared equipment remained clickable')
   fresh({(itemRow(4101,'Sword'))});link=visibleLinks()[1];hover(link,true);local before=reloads;button('Refresh')
-  assert(tooltips[#tooltips].show==false and reloads==before+1,'manual refresh failed to hide equipment and invoke native reload')
-  noOpen(function() clicked(link) end,'refresh retained old equipment bindings');reload();noOpen(function() clicked(link) end,'managed reload reused old equipment userdata')
+  assert(tooltips[#tooltips].show==true and reloads==before+1,'manual feed refresh interrupted the persistent equipment tooltip')
+  local tooltipCount=showCount();clicked(link)
+  assert(showCount()==tooltipCount+1 and tooltips[#tooltips].show,'manual feed refresh invalidated current equipment bindings')
+  reload();noOpen(function() clicked(link) end,'manual display restart reused old equipment userdata')
   fresh({(itemRow(4101,'Sword'))},{auto=true});link=visibleLinks()[1];hover(link,true);before=reloads
   for tick=1,59 do events.EVENT_SECOND_TIMER();if tick==30 then hover(link,true) end end
   assert(reloads==before and tooltips[#tooltips].show,'automatic reload interrupted equipment reading')

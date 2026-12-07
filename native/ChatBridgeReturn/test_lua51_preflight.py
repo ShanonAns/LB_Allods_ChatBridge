@@ -27,7 +27,7 @@ class Lua51PreflightTests(unittest.TestCase):
 
     def addon(self, directory, broken=None):
         directory.mkdir(parents=True)
-        for name in ('Initial.lua', 'ChatCapture.lua', 'Bridge.lua'):
+        for name in ('Initial.lua', 'ChatCapture.lua', 'Bridge.lua', 'FeedInitial.lua', 'Feed.lua'):
             # A successful preflight must compile this without executing it.
             text = self.locals_source(201) if name == broken else 'error("COMPILE_ONLY_DO_NOT_EXECUTE")\n'
             (directory / name).write_text(text, encoding='ascii')
@@ -54,7 +54,7 @@ class Lua51PreflightTests(unittest.TestCase):
             lua51_preflight.compile_lua51([path])
 
     def test_each_generated_script_is_checked(self):
-        for name in ('Initial.lua', 'ChatCapture.lua', 'Bridge.lua'):
+        for name in ('Initial.lua', 'ChatCapture.lua', 'Bridge.lua', 'FeedInitial.lua', 'Feed.lua'):
             with self.subTest(script=name):
                 addon = self.addon(self.root / name, broken=name)
                 with self.assertRaisesRegex(lua51_preflight.Lua51PreflightError,

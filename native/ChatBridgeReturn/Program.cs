@@ -35,17 +35,19 @@ public sealed class GameDraft {
 public static class Bridge {
     public const string Folder = "LB_Allods_ChatBridge";
     public const string LegacyFolder = "ChatBridgeReturn";
+    public const string FeedFolder = "LB_Allods_ChatBridgeFeed";
     public const int MaximumHistoryRows=80;
     public const int MaximumRoutineHistoryRows=16,MaximumCombatHistoryRows=8;
     const int MaximumInitialBytes=200000;
     const string Descriptor="AddonDesc.(UIAddon).xdb",ArchivedDescriptor="AddonDesc.(UIAddon).xdb.LB-disabled";
-    public sealed class InstallRecord { public string backup,legacy; }
+    public sealed class InstallRecord { public string backup,legacy; public bool feed; }
     public static readonly Encoding GameEncoding = Encoding.GetEncoding(936);
     // Match the established CP936 Lua string/ToWString bridge. GBK contains
     // Cyrillic too; reject unrepresentable characters instead of guessing.
     public static readonly Encoding GameDraftEncoding = Encoding.GetEncoding(936,EncoderFallback.ExceptionFallback,DecoderFallback.ExceptionFallback);
     public static string Template { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Addon"); } }
     public static string Addon(string root) { return Path.Combine(root, "data", "Mods", "Addons", Folder); }
+    public static string FeedAddon(string root) { return Path.Combine(root, "data", "Mods", "Addons", FeedFolder); }
     public static void Plain(string path) {
         for (var d = new DirectoryInfo(path); d != null; d = d.Parent)
             if (d.Exists && (d.Attributes & FileAttributes.ReparsePoint) != 0)
@@ -77,6 +79,22 @@ public static class Bridge {
         if(!File.Exists(marker)||(File.GetAttributes(marker)&FileAttributes.ReparsePoint)!=0||new FileInfo(marker).Length>1024)return false;
         string value=File.ReadAllText(marker);return value.StartsWith(Folder+" ",StringComparison.Ordinal)||value.StartsWith(LegacyFolder+" ",StringComparison.Ordinal);
     }
+    static bool OwnedFeedMarker(string directory) {
+        string marker=Path.Combine(directory,"cbreturn-owned.txt");Plain(directory);
+        return File.Exists(marker)&&(File.GetAttributes(marker)&FileAttributes.ReparsePoint)==0&&new FileInfo(marker).Length<=1024
+            &&File.ReadAllText(marker).StartsWith(FeedFolder+" ",StringComparison.Ordinal);
+    }
+    static void ValidateInitial(string file) {
+        if(!File.Exists(file)||(File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0||new FileInfo(file).Length>MaximumInitialBytes)
+            throw new IOException("译文数据文件异常，未更改插件。");
+    }
+    static bool TemplateChanged(string target,Dictionary<string,byte[]> files) {
+        foreach(var source in files) {
+            if(source.Key=="Initial.lua")continue;string existing=Path.Combine(target,source.Key);
+            if(!File.Exists(existing)||(File.GetAttributes(existing)&FileAttributes.ReparsePoint)!=0||Convert.ToBase64String(source.Value)!=Convert.ToBase64String(File.ReadAllBytes(existing)))return true;
+        }
+        return false;
+    }
     static InstallRecord ReadInstallRecord(string file) {
         if((File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0||new FileInfo(file).Length>8192)throw new IOException("安装记录异常，未更改插件。");
         try {return new JavaScriptSerializer().Deserialize<InstallRecord>(File.ReadAllText(file))??new InstallRecord();}
@@ -102,53 +120,71 @@ public static class Bridge {
         if(File.Exists(archived)) {if(File.Exists(active))throw new IOException("恢复位置中存在冲突的插件描述文件。");File.Move(archived,active);}
     }
     public static void Install(string root) {
-        Root(root);string target=Addon(root),parent=Path.GetDirectoryName(target);Plain(target);var files=Distribution.ReadAddonFiles();Directory.CreateDirectory(parent);
+        Root(root);string target=Addon(root),parent=Path.GetDirectoryName(target),feedTarget=FeedAddon(root);Plain(target);Plain(feedTarget);
+        var files=Distribution.ReadDisplayFiles();var feedFiles=Distribution.ReadFeedFiles();Directory.CreateDirectory(parent);
         string record=Path.Combine(parent,Folder+".install.json"),legacyTarget=Path.Combine(parent,LegacyFolder),legacyRecord=Path.Combine(parent,LegacyFolder+".install.json");
-        bool existed=Directory.Exists(target),owned=existed&&File.Exists(record)&&OwnedMarker(target);
+        bool existed=Directory.Exists(target),owned=existed&&File.Exists(record)&&OwnedMarker(target),feedExisted=Directory.Exists(feedTarget);
         if(File.Exists(record)&&!owned)throw new IOException("发现不匹配的安装记录，请先恢复原插件目录，未覆盖任何文件。");
         InstallRecord state=owned?ReadInstallRecord(record):new InstallRecord();ValidateSnapshot(parent,state.backup,"backup");ValidateSnapshot(parent,state.legacy,"legacy");
+        if(File.Exists(feedTarget)||feedExisted&&(!owned||!state.feed||!OwnedFeedMarker(feedTarget)))
+            throw new IOException("数据模块目录已被其他文件占用，未覆盖任何文件。");
         bool migrate=Directory.Exists(legacyTarget)&&File.Exists(legacyRecord)&&OwnedMarker(legacyTarget);
         if(migrate) {ReadInstallRecord(legacyRecord);if(state.legacy!=null)throw new IOException("已保留旧版迁移副本；请先在游戏中停用重复安装的 ChatBridgeReturn。");}
-        if(existed)EnsureArchiveable(target);if(migrate)EnsureArchiveable(legacyTarget);
-        bool changed=!owned;foreach(var source in files) {if(source.Key=="Initial.lua")continue;string existing=Path.Combine(target,source.Key);if(!File.Exists(existing)||Convert.ToBase64String(source.Value)!=Convert.ToBase64String(File.ReadAllBytes(existing))) {changed=true;break;}}
-        if(!changed&&!migrate)return;
-        string stage=Path.Combine(parent,"."+Folder+"-staging-"+Guid.NewGuid().ToString("N")),snapshot=null,legacySnapshot=null;bool activated=false,legacyMoved=false,legacyRecordMoved=false;byte[] priorRecord=File.Exists(record)?File.ReadAllBytes(record):null;
+        if(existed)EnsureArchiveable(target);if(migrate)EnsureArchiveable(legacyTarget);if(feedExisted)EnsureArchiveable(feedTarget);
+        bool changed=!owned||TemplateChanged(target,files),feedChanged=!state.feed||!feedExisted||TemplateChanged(feedTarget,feedFiles);
+        if(!changed&&!feedChanged&&!migrate)return;
+        string stage=Path.Combine(parent,"."+Folder+"-staging-"+Guid.NewGuid().ToString("N")),feedStage=Path.Combine(parent,"."+FeedFolder+"-staging-"+Guid.NewGuid().ToString("N"));
+        string snapshot=null,feedSnapshot=null,legacySnapshot=null;bool activated=false,feedActivated=false,legacyMoved=false,legacyRecordMoved=false;byte[] priorRecord=File.Exists(record)?File.ReadAllBytes(record):null;
         try {
             if(owned)CopyDirectory(target,stage);else Directory.CreateDirectory(stage);
             foreach(var source in files) {string destination=Path.Combine(stage,source.Key);if(source.Key=="Initial.lua"&&File.Exists(destination))continue;File.WriteAllBytes(destination,source.Value);}
-            if(!owned&&migrate) {string data=Path.Combine(legacyTarget,"Initial.lua");if(File.Exists(data)) {if((File.GetAttributes(data)&FileAttributes.ReparsePoint)!=0||new FileInfo(data).Length>200000)throw new IOException("旧版译文数据异常，停止迁移。");File.Copy(data,Path.Combine(stage,"Initial.lua"),true);}}
+            if(!owned&&migrate) {string data=Path.Combine(legacyTarget,"Initial.lua");if(File.Exists(data)) {ValidateInitial(data);File.Copy(data,Path.Combine(stage,"Initial.lua"),true);}}
+            ValidateInitial(Path.Combine(stage,"Initial.lua"));
+            if(feedExisted)CopyDirectory(feedTarget,feedStage);else Directory.CreateDirectory(feedStage);
+            foreach(var source in feedFiles)File.WriteAllBytes(Path.Combine(feedStage,source.Key),source.Value);
+            File.Copy(Path.Combine(stage,"Initial.lua"),Path.Combine(feedStage,"Initial.lua"),true);
             if(existed) {string name="."+Folder+(owned?"-update-":"-backup-")+Guid.NewGuid().ToString("N");snapshot=Path.Combine(parent,name);Directory.Move(target,snapshot);ArchiveDescriptor(snapshot);if(!owned)state.backup=name;}
-            Directory.Move(stage,target);activated=true;
+            if(feedExisted) {feedSnapshot=Path.Combine(parent,"."+FeedFolder+"-update-"+Guid.NewGuid().ToString("N"));Directory.Move(feedTarget,feedSnapshot);ArchiveDescriptor(feedSnapshot);}
+            Directory.Move(stage,target);activated=true;Directory.Move(feedStage,feedTarget);feedActivated=true;
             if(migrate) {state.legacy="."+Folder+"-legacy-"+Guid.NewGuid().ToString("N");legacySnapshot=Path.Combine(parent,state.legacy);Directory.Move(legacyTarget,legacySnapshot);legacyMoved=true;ArchiveDescriptor(legacySnapshot);File.Move(legacyRecord,Path.Combine(legacySnapshot,"installation-record.json"));legacyRecordMoved=true;}
-            Atomic(record,new JavaScriptSerializer().Serialize(state));
+            state.feed=true;Atomic(record,new JavaScriptSerializer().Serialize(state));
         } catch {
             if(legacyRecordMoved)File.Move(Path.Combine(legacySnapshot,"installation-record.json"),legacyRecord);
             if(legacyMoved) {RestoreDescriptor(legacySnapshot);Directory.Move(legacySnapshot,legacyTarget);}
-            string failed=Path.Combine(parent,"."+Folder+"-failed-"+Guid.NewGuid().ToString("N"));
+            string failed=Path.Combine(parent,"."+Folder+"-failed-"+Guid.NewGuid().ToString("N")),feedFailed=Path.Combine(parent,"."+FeedFolder+"-failed-"+Guid.NewGuid().ToString("N"));
+            if(feedActivated) {Directory.Move(feedTarget,feedFailed);ArchiveDescriptor(feedFailed);}else if(Directory.Exists(feedStage)) {Directory.Move(feedStage,feedFailed);ArchiveDescriptor(feedFailed);}
             if(activated) {Directory.Move(target,failed);ArchiveDescriptor(failed);}else if(Directory.Exists(stage)) {Directory.Move(stage,failed);ArchiveDescriptor(failed);}
+            if(feedSnapshot!=null&&Directory.Exists(feedSnapshot)) {RestoreDescriptor(feedSnapshot);Directory.Move(feedSnapshot,feedTarget);}
             if(snapshot!=null&&Directory.Exists(snapshot)) {RestoreDescriptor(snapshot);Directory.Move(snapshot,target);}
             if(priorRecord!=null)AtomicBytes(record,priorRecord);else if(File.Exists(record)) {Directory.CreateDirectory(failed);File.Move(record,Path.Combine(failed,"installation-record.json"));}
             throw;
         }
     }
     public static void Remove(string root) {
-        Root(root);string target=Addon(root),parent=Path.GetDirectoryName(target);Plain(target);string record=Path.Combine(parent,Folder+".install.json");
+        Root(root);string target=Addon(root),parent=Path.GetDirectoryName(target),feedTarget=FeedAddon(root);Plain(target);Plain(feedTarget);string record=Path.Combine(parent,Folder+".install.json");
         if(!File.Exists(record)||!OwnedMarker(target))throw new IOException("没有找到 LB_Allods_ChatBridge 安装记录，未更改文件。");
         EnsureArchiveable(target);
         InstallRecord state=ReadInstallRecord(record);ValidateSnapshot(parent,state.backup,"backup");ValidateSnapshot(parent,state.legacy,"legacy");
+        bool removeFeed=state.feed&&Directory.Exists(feedTarget);
+        if(state.feed&&File.Exists(feedTarget)||removeFeed&&!OwnedFeedMarker(feedTarget))throw new IOException("数据模块安装记录不匹配，未更改任何文件。");
+        if(removeFeed)EnsureArchiveable(feedTarget);
         string legacyTarget=Path.Combine(parent,LegacyFolder),legacyRecord=Path.Combine(parent,LegacyFolder+".install.json"),legacySnapshot=state.legacy==null?null:Path.Combine(parent,state.legacy);
         if(legacySnapshot!=null&&(Directory.Exists(legacyTarget)||File.Exists(legacyRecord)||!File.Exists(Path.Combine(legacySnapshot,"installation-record.json"))))throw new IOException("旧版恢复位置被占用，未卸载；请先处理重复旧版。");
         // Keep complete recoverable directories. Never recursively delete user data.
-        string removed=Path.Combine(parent,"."+Folder+"-removed-"+Guid.NewGuid().ToString("N"));bool backupRestored=false,legacyRestored=false,legacyRecordRestored=false;
+        string removed=Path.Combine(parent,"."+Folder+"-removed-"+Guid.NewGuid().ToString("N")),feedRemoved=Path.Combine(parent,"."+FeedFolder+"-removed-"+Guid.NewGuid().ToString("N"));
+        bool backupRestored=false,legacyRestored=false,legacyRecordRestored=false,feedMoved=false;
         Directory.Move(target,removed);
         try {
             ArchiveDescriptor(removed);
+            if(removeFeed) {Directory.Move(feedTarget,feedRemoved);feedMoved=true;ArchiveDescriptor(feedRemoved);}
             if(state.backup!=null) {Directory.Move(Path.Combine(parent,state.backup),target);backupRestored=true;RestoreDescriptor(target);}
             if(legacySnapshot!=null) {File.Move(Path.Combine(legacySnapshot,"installation-record.json"),legacyRecord);legacyRecordRestored=true;Directory.Move(legacySnapshot,legacyTarget);legacyRestored=true;RestoreDescriptor(legacyTarget);}
             File.Move(record,Path.Combine(removed,"installation-record.json"));
         } catch {
             if(legacyRestored) {ArchiveDescriptor(legacyTarget);Directory.Move(legacyTarget,legacySnapshot);}if(legacyRecordRestored)File.Move(legacyRecord,Path.Combine(legacySnapshot,"installation-record.json"));
-            if(backupRestored) {ArchiveDescriptor(target);Directory.Move(target,Path.Combine(parent,state.backup));}RestoreDescriptor(removed);Directory.Move(removed,target);throw;
+            if(backupRestored) {ArchiveDescriptor(target);Directory.Move(target,Path.Combine(parent,state.backup));}
+            if(feedMoved) {RestoreDescriptor(feedRemoved);Directory.Move(feedRemoved,feedTarget);}
+            RestoreDescriptor(removed);Directory.Move(removed,target);throw;
         }
     }
     public static string Hex(string s) {
@@ -306,7 +342,17 @@ public static class Bridge {
         foreach(string encoded in encodedRows)lua.Append(encoded);
         lua.Append("}})\n");string payload=lua.ToString();
         if(Encoding.UTF8.GetByteCount(payload)>MaximumInitialBytes)throw new IOException("译文数据超过安全大小上限，未更新游戏文件。");
-        Atomic(Path.Combine(target,"Initial.lua"),payload);
+        string initial=Path.Combine(target,"Initial.lua"),feedTarget=FeedAddon(root),feedInitial=Path.Combine(feedTarget,"Initial.lua");Plain(feedTarget);
+        bool mirror=Directory.Exists(feedTarget);string installRecord=Path.Combine(Path.GetDirectoryName(target),Folder+".install.json");
+        bool feedRecorded=File.Exists(installRecord)&&ReadInstallRecord(installRecord).feed;
+        if(File.Exists(feedTarget)||feedRecorded&&!mirror||mirror&&(!feedRecorded||!OwnedFeedMarker(feedTarget)))throw new IOException("数据模块安装记录不匹配，请重新安装插件。");
+        byte[] priorInitial=null;
+        if(mirror) {ValidateInitial(initial);ValidateInitial(feedInitial);priorInitial=File.ReadAllBytes(initial);}
+        Atomic(initial,payload);
+        if(mirror) {
+            try {Atomic(feedInitial,payload);}
+            catch {AtomicBytes(initial,priorInitial);throw;}
+        }
         if(retainedRows!=null) {retainedRows.Clear();foreach(Row row in retained)retainedRows.Add(row);}
         return revision;
     }

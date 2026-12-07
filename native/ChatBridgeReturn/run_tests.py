@@ -32,6 +32,7 @@ SUITES = {
     'compose': 'test_compose.py',
     'display': 'test_display.py',
     'icons': 'test_item_icons.py',
+    'feed': 'test_data_feed.py',
     'resize': 'test_resize.py',
     'provider': 'test_provider.py',
     'capture': 'test_capture.py',

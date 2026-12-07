@@ -1,0 +1,130 @@
+-- Formless data transport. Reload this addon, never the persistent reader.
+-- Each validated transaction is staged by the reader and committed atomically.
+local EVENT_NAME="SCRIPT_LB_CHATBRIDGE_DATA"
+local FRAME_EVENT="SCRIPT_LOCAL_LB_CHATBRIDGE_FEED_FRAME"
+local TARGET="UserAddon/LB_Allods_ChatBridge"
+local MAX_ROWS=640
+local ROWS_PER_PART=16
+local MAX_EVENT_KEYS=900
+local MAX_EVENT_STRINGS=200000
+local MAX_EVENT_DEPTH=8
+local feed={events={},nextEvent=1,frameRegistered=false,timerRegistered=false}
+
+local function validRevision(value)
+  return type(value)=="string" and #value>=1 and #value<=80 and value:match("^[%w_-]+$")~=nil
+end
+
+-- Copy only data supported by SendUserModsEvent. The budget includes the
+-- complete outer envelope, table indices, field names and nested metadata.
+local function boundedCopy(value,depth,budget,path)
+  local kind=type(value)
+  if kind=="boolean" then return value end
+  if kind=="number" then
+    if value~=value or value==math.huge or value==-math.huge then error("number",0) end
+    return value
+  end
+  if kind=="string" then
+    budget.strings=budget.strings+#value
+    if budget.strings>MAX_EVENT_STRINGS then error("strings",0) end
+    return value
+  end
+  if kind~="table" or depth>MAX_EVENT_DEPTH or path[value] then error("table",0) end
+  path[value]=true
+  local result={}
+  for key,item in pairs(value) do
+    local keyType=type(key)
+    if keyType=="string" then
+      if #key<1 or #key>512 then error("key",0) end
+      budget.strings=budget.strings+#key
+      if budget.strings>MAX_EVENT_STRINGS then error("strings",0) end
+    elseif keyType~="number" or key~=math.floor(key) or key< -2147483648 or key>2147483647 then
+      error("key",0)
+    end
+    budget.keys=budget.keys+1
+    if budget.keys>MAX_EVENT_KEYS then error("keys",0) end
+    result[key]=boundedCopy(item,depth+1,budget,path)
+  end
+  path[value]=nil
+  return result
+end
+
+local function prepare(data,source)
+  if type(data)~="table" or not validRevision(data.revision) or type(data.rows)~="table" then return nil end
+  local count=0
+  for index,row in pairs(data.rows) do
+    if type(index)~="number" or index~=math.floor(index) or index<1 or index>MAX_ROWS or type(row)~="table" then return nil end
+    count=count+1
+    if count>MAX_ROWS then return nil end
+  end
+  for index=1,count do if type(data.rows[index])~="table" then return nil end end
+  local parts=math.ceil(count/ROWS_PER_PART)
+  local meta={}
+  for key,value in pairs(data) do if key~="rows" then meta[key]=value end end
+  local events={}
+  local function append(phase,extra)
+    local event={protocol=1,source=source,target=TARGET,revision=data.revision,phase=phase}
+    for key,value in pairs(extra) do event[key]=value end
+    local accepted,copy=pcall(boundedCopy,event,1,{keys=0,strings=0},{})
+    if not accepted then return false end
+    events[#events+1]=copy
+    return true
+  end
+  if not append("begin",{meta=meta,rowCount=count,parts=parts}) then return nil end
+  for first=1,count,ROWS_PER_PART do
+    local rows={}
+    for index=first,math.min(first+ROWS_PER_PART-1,count) do rows[#rows+1]=data.rows[index] end
+    if not append("rows",{first=first,rows=rows}) then return nil end
+  end
+  if not append("commit",{rowCount=count,parts=parts}) then return nil end
+  return events
+end
+
+function feed.stop()
+  if feed.frameRegistered then
+    pcall(advEvent.UnRegisterEventHandler,feed,feed.onFrame,FRAME_EVENT,nil,{frame=true})
+    feed.frameRegistered=false
+  end
+  if feed.timerRegistered then
+    pcall(common.UnRegisterEventHandler,feed.onSecond,"EVENT_SECOND_TIMER")
+    feed.timerRegistered=false
+  end
+end
+
+function feed.pump(limit)
+  for index=1,limit do
+    local event=feed.events[feed.nextEvent]
+    if not event then feed.stop();feed.events={};return end
+    local ok,result=pcall(common.SendUserModsEvent,EVENT_NAME,event)
+    if not ok or result==false then feed.stop();feed.events={};return end
+    feed.nextEvent=feed.nextEvent+1
+  end
+  if feed.nextEvent>#feed.events then feed.stop();feed.events={} end
+end
+
+function feed.onFrame(context,deltaMs,absoluteMs)
+  -- At most four row batches per frame, with begin/commit also using a slot.
+  feed.pump(4)
+end
+
+function feed.onSecond()
+  -- A bounded fallback finishes the largest 42-event transaction within two
+  -- timer ticks after startup, before the normal three-second feed reload.
+  feed.pump(16)
+end
+
+local sourceOk,source=pcall(common.GetAddonSysName)
+if sourceOk and type(source)=="string" and #source>=1 and #source<=512 and type(common.SendUserModsEvent)=="function" then
+  local ok,events=pcall(prepare,CBReturnData,source)
+  if ok and events then
+    feed.events=events
+    if advEvent and type(advEvent.RegisterEventHandler)=="function" and type(advEvent.UnRegisterEventHandler)=="function" then
+      local registered=pcall(advEvent.RegisterEventHandler,feed,feed.onFrame,FRAME_EVENT,nil,{frame=true})
+      feed.frameRegistered=registered
+    end
+    if not feed.frameRegistered and type(common.RegisterEventHandler)=="function" and type(common.UnRegisterEventHandler)=="function" then
+      local registered=pcall(common.RegisterEventHandler,feed.onSecond,"EVENT_SECOND_TIMER")
+      feed.timerRegistered=registered
+      if registered then feed.pump(16) end
+    end
+  end
+end

@@ -227,17 +227,24 @@ local function reserveComposeId()
 end
 local composeStates={queued=true,processing=true,ready=true,complete=true,failed=true,cancelled=true}
 if compose.pendingId then compose.state="queued" end
-if composeId(data.composeRequestId) and data.composeRequestId==compose.lastId and composeStates[data.composeState] then
-  compose.state=data.composeRequestId==compose.cancelledId and "cancelled" or data.composeState
-  if memory.text==nil and type(data.composeInputGbk)=="string" then
-    local restored=draftBytes(data.composeInputGbk)
-    if restored and #restored<=3000 then memory.text=restored end
+function compose.sync()
+  local previousState,previousPending=compose.state,compose.pendingId
+  if composeId(data.composeRequestId) and data.composeRequestId==compose.lastId and composeStates[data.composeState] then
+    compose.state=data.composeRequestId==compose.cancelledId and "cancelled" or data.composeState
+    if memory.text==nil and type(data.composeInputGbk)=="string" then
+      local restored=draftBytes(data.composeInputGbk)
+      if restored and #restored<=3000 then memory.text=restored end
+    end
+    if compose.state=="complete" or compose.state=="failed" or compose.state=="cancelled" then compose.pendingId=nil;compose.elapsed=0 end
   end
-  if compose.state=="complete" or compose.state=="failed" or compose.state=="cancelled" then compose.pendingId=nil;compose.elapsed=0;saveCompose() end
+  if compose.pendingId and not data.capture then
+    compose.cancelledId=compose.pendingId;compose.pendingId=nil;compose.state="cancelled";compose.elapsed=0
+  end
+  local changed=previousState~=compose.state or previousPending~=compose.pendingId
+  if changed then saveCompose() end
+  return changed
 end
-if compose.pendingId and not data.capture then
-  compose.cancelledId=compose.pendingId;compose.pendingId=nil;compose.state="cancelled";compose.elapsed=0;saveCompose()
-end
+compose.sync()
 local composeInputReady=false
 local function readComposeInput()
   local w=child("ComposeInput")
@@ -1856,29 +1863,35 @@ function providerControl.message()
   if settings.providerNotice=="timeout" then return bytes("C7D0BBBBB7ADD2EBB7FECEF1B3ACCAB1A3ACB5B1C7B0C8D4CAB9D3C3").." "..current..bytes("A3ACC7EBBCECB2E9D6FACAD6C1ACBDD3BAF3D6D8CAD4") end
   if settings.providerNotice=="failed" then return bytes("CEDEB7A8CCE1BDBBC7D0BBBBC7EBC7F3A3ACC7EBD6D8CAD4") end
 end
-local statusPublishedAt=data.publishedAtMs
--- The game's local Unix-looking clock can carry a timezone offset. Only the
--- helper's explicit acknowledgement may select a same-game-clock anchor;
--- never estimate an offset from loading an arbitrary, possibly old snapshot.
-local statusClockPublishedAt=statusPublishedAt
-if data.gameClockConfirmed==true then
-  statusClockPublishedAt=data.gamePublishedAtMs
-elseif data.capture~=true and composeId(data.clipboardSession)
-  and safeInteger(data.clipboardGamePublishedAtMs,1) then
-  statusClockPublishedAt=data.clipboardGamePublishedAtMs
-end
-local statusLoadedWall=statusWallMs()
-local statusInitialAge=nil
-if safeInteger(statusPublishedAt,1) and safeInteger(statusClockPublishedAt,1)
-  and statusLoadedWall and statusClockPublishedAt<=statusLoadedWall+5000 then
-  statusInitialAge=math.max(0,statusLoadedWall-statusClockPublishedAt)
-end
-local statusLastAge=statusInitialAge
+local statusPublishedAt,statusClockPublishedAt,statusLoadedWall,statusInitialAge,statusLastAge
+local statusLoadedTick=ticks
 local statusLeaseSeconds=math.max(15,refreshSeconds+10)
+function providerControl.anchorStatus()
+  local previousPublished,previousClock,previousAge=statusPublishedAt,statusClockPublishedAt,statusLastAge
+  statusPublishedAt=data.publishedAtMs
+  -- Use only an explicit acknowledgement of the game clock.
+  statusClockPublishedAt=statusPublishedAt
+  if data.gameClockConfirmed==true then statusClockPublishedAt=data.gamePublishedAtMs
+  elseif data.capture~=true and composeId(data.clipboardSession)
+    and safeInteger(data.clipboardGamePublishedAtMs,1) then
+    statusClockPublishedAt=data.clipboardGamePublishedAtMs
+  end
+  statusLoadedWall=statusWallMs();statusLoadedTick=ticks;statusInitialAge=nil
+  if safeInteger(statusPublishedAt,1) and safeInteger(statusClockPublishedAt,1)
+    and statusLoadedWall and statusClockPublishedAt<=statusLoadedWall+5000 then
+    statusInitialAge=math.max(0,statusLoadedWall-statusClockPublishedAt)
+    -- Re-reading one publication or a clock rollback cannot renew its lease.
+    if previousPublished==statusPublishedAt and previousClock==statusClockPublishedAt then
+      statusInitialAge=math.max(statusInitialAge,previousAge or 0)
+    end
+  end
+  statusLastAge=statusInitialAge
+  statusLeaseSeconds=math.max(15,refreshSeconds+10)
+end
+providerControl.anchorStatus()
 local function statusAgeMs()
   if not statusInitialAge then return nil end
-  -- A wall-clock rollback must not renew a stale snapshot.
-  local age=statusInitialAge+ticks*1000
+  local age=statusInitialAge+(ticks-statusLoadedTick)*1000
   local now=statusWallMs()
   if now then age=math.max(age,now-statusClockPublishedAt) end
   statusLastAge=math.max(statusLastAge or 0,age)
@@ -2229,7 +2242,7 @@ function reader.clipboardAge()
   local sample=data.clipboardGamePublishedAtMs;local now=statusWallMs()
   if composeId(data.clipboardSession) and safeInteger(sample,1) and now and sample<=now+5000 then
     local loadedAge=statusLoadedWall and math.max(0,statusLoadedWall-sample) or 0
-    return math.max(0,now-sample,loadedAge+ticks*1000)
+    return math.max(0,now-sample,loadedAge+(ticks-statusLoadedTick)*1000)
   end
   if data.gameClockConfirmed==true then return statusAgeMs() end
 end
@@ -3029,24 +3042,172 @@ render=function()
   log("RENDER|"..tostring(data.revision).."|"..tostring(#(data.rows or {})))
 end
 local busy=false
+-- Only this formless companion is reloaded. The main form, capture VM,
+-- reader controls and native textures retain their original owners.
+local feed={name="UserAddon/LB_Allods_ChatBridgeFeed",event="SCRIPT_LB_CHATBRIDGE_DATA",stage=nil}
+function feed.validRevision(value)
+  return type(value)=="string" and #value>=1 and #value<=80 and value:match("^[%w_-]+$")~=nil
+end
+function feed.integer(value,low,high)
+  return type(value)=="number" and value==value and value%1==0 and value>=low and value<=high
+end
+function feed.copy(value,depth,budget,path)
+  local kind=type(value)
+  if kind=="boolean" then return value end
+  if kind=="number" then
+    if value~=value or value==math.huge or value==-math.huge then error("number",0) end
+    return value
+  end
+  if kind=="string" then
+    budget.strings=budget.strings+#value
+    if budget.strings>200000 then error("strings",0) end
+    return value
+  end
+  if kind~="table" or depth>8 or path[value] then error("table",0) end
+  path[value]=true
+  local result={}
+  for key,item in pairs(value) do
+    if type(key)=="string" then
+      if #key<1 or #key>512 then error("key",0) end
+      budget.strings=budget.strings+#key
+      if budget.strings>200000 then error("strings",0) end
+    elseif not feed.integer(key,-2147483648,2147483647) then error("key",0) end
+    budget.keys=budget.keys+1
+    if budget.keys>900 then error("keys",0) end
+    result[key]=feed.copy(item,depth+1,budget,path)
+  end
+  path[value]=nil
+  return result
+end
+function feed.equal(left,right,depth)
+  if left==right then return true end
+  if type(left)~="table" or type(right)~="table" or (depth or 0)>8 then return false end
+  for key,value in pairs(left) do if not feed.equal(value,right[key],(depth or 0)+1) then return false end end
+  for key in pairs(right) do if left[key]==nil then return false end end
+  return true
+end
+function feed.visualChanged(snapshot)
+  -- Revisions and publication/game-clock receipts change with every heartbeat.
+  -- They must not rebuild valued text or the native item measurement queue.
+  for _,key in ipairs({"rows","rowOrder","capture","assistantConnected","provider",
+    "settingsRevision","highlightRevision","historyLimit","serviceState","serviceMessageGbk",
+    "composeRequestId","composeState","composeLanguage","composeMessageGbk","composeInputGbk",
+    "clipboardSession","clipboardRequestId","clipboardState"}) do
+    if not feed.equal(data[key],snapshot[key]) then return true end
+  end
+  return false
+end
+function feed.remoteSettings()
+  local changed=false
+  local revision=number(data.settingsRevision,0,0,9999999999999)
+  if revision>settings.remoteRevision then
+    settings.fontSize=fontPreset(type(data.settings)=="table" and data.settings.fontSize,22)
+    settings.remoteRevision=revision;changed=true
+  end
+  revision=number(data.highlightRevision,0,0,9999999999999)
+  if revision>settings.highlightRevision then
+    local published=type(data.settings)=="table" and data.settings or {}
+    settings.highlightEnabled=published.highlightEnabled==true
+    settings.highlightKeywords=decodeHighlightKeywords(published.highlightKeywordsGbk) or {}
+    settings.highlightKeywordsGbk=published.highlightKeywordsGbk
+    local color=published.highlightColor
+    settings.highlightColor=(color=="gold" or color=="cyan" or color=="pink" or color=="green") and color or "gold"
+    settings.highlightRevision=revision;changed=true
+  end
+  if changed then saveSettings() end
+  return changed
+end
+function feed.apply(snapshot)
+  feed.pending=nil
+  local repaint=feed.visualChanged(snapshot)
+  -- Capture and display close over this exact table; never replace it.
+  for key in pairs(data) do data[key]=nil end
+  for key,value in pairs(snapshot) do data[key]=value end
+  refreshSeconds=math.floor(number(data.refreshSeconds,3,2,60))
+  MAX_CLEARED_IDS=math.max(160,math.min(640,(tonumber(data.historyLimit) or 80)*2))
+  if feed.remoteSettings() then repaint=true end
+  providerControl.anchorStatus()
+  local pending=providerControl.request
+  providerControl.sync()
+  if pending~=providerControl.request then repaint=true end
+  if reader.syncClipboard() then repaint=true end
+  if compose.sync() then repaint=true end
+  if reader.updateSession() then itemIcons.safeCall("reset",itemIcons.reset,reader.currentSession);repaint=true end
+  applyDraft()
+  if repaint then render() else updateStatus() end
+end
+function feed.received(event)
+  if type(event)~="table" or event.protocol~=1 or event.source~=feed.name
+    or event.target~="UserAddon/LB_Allods_ChatBridge" or not feed.validRevision(event.revision) then return end
+  local budget={keys=0,strings=0}
+  local ok,message=pcall(feed.copy,event,1,budget,{})
+  if not ok then feed.stage=nil;return end
+  if message.phase=="begin" then
+    local meta=message.meta
+    if type(meta)~="table" or meta.rows~=nil or meta.revision~=message.revision
+      or not feed.integer(message.rowCount,0,640) or message.parts~=math.ceil(message.rowCount/16) then return end
+    local latest=feed.latestAt or data.publishedAtMs
+    if feed.stage and safeInteger(feed.stage.meta.publishedAtMs,1) then
+      latest=math.max(tonumber(latest) or 0,feed.stage.meta.publishedAtMs)
+    end
+    if safeInteger(latest,1) and (not safeInteger(meta.publishedAtMs,1) or meta.publishedAtMs<latest) then return end
+    feed.stage={revision=message.revision,meta=meta,rows={},count=message.rowCount,parts=message.parts,
+      nextRow=1,receivedParts=0,strings=budget.strings,started=ticks}
+    return
+  end
+  local stage=feed.stage
+  if not stage or stage.revision~=message.revision then return end
+  if ticks-stage.started>10 then feed.stage=nil;return end
+  if message.phase=="rows" then
+    local rows=message.rows
+    if type(rows)~="table" or message.first~=stage.nextRow or stage.receivedParts>=stage.parts then feed.stage=nil;return end
+    local count=math.min(16,stage.count-stage.nextRow+1)
+    local found=0
+    for index,row in pairs(rows) do
+      if not feed.integer(index,1,count) or type(row)~="table" then feed.stage=nil;return end
+      for key,value in pairs(row) do
+        if type(key)~="string" or (type(value)~="string" and type(value)~="number" and type(value)~="boolean")
+          or type(value)=="string" and #value>16000 then feed.stage=nil;return end
+      end
+      found=found+1
+    end
+    if found~=count then feed.stage=nil;return end
+    stage.strings=stage.strings+budget.strings
+    if stage.strings>260000 then feed.stage=nil;return end
+    for index=1,count do stage.rows[stage.nextRow]=rows[index];stage.nextRow=stage.nextRow+1 end
+    stage.receivedParts=stage.receivedParts+1
+  elseif message.phase=="commit" then
+    if message.rowCount~=stage.count or message.parts~=stage.parts or stage.receivedParts~=stage.parts
+      or stage.nextRow~=stage.count+1 then feed.stage=nil;return end
+    feed.stage=nil;stage.meta.rows=stage.rows;feed.latestAt=stage.meta.publishedAtMs;feed.retryAt=nil
+    busy=false;providerControl.reloadElapsed=0;providerControl.reloadAttempts=0
+    providerControl.refreshRetryPending=false;refreshElapsed=0
+    -- An incoming snapshot cannot interrupt the player's active resize/drop.
+    if drag or draftAttempt then feed.pending=stage.meta else feed.apply(stage.meta) end
+  else feed.stage=nil end
+end
 local function refresh(manual)
   if busy then return end
-  if manual then providerControl.reloadAttempts=0 end
+  if manual then providerControl.reloadAttempts=0;feed.retryAt=nil end
   providerControl.reloadAttempts=(providerControl.reloadAttempts or 0)+1
-  providerControl.refreshRetryPending=false
-  providerControl.reloadElapsed=0
-  refreshElapsed=0
+  providerControl.refreshRetryPending=false;providerControl.reloadElapsed=0;refreshElapsed=0
   itemIcons.safeCall("persist",itemIcons.persist)
-  clearItemBindings()
   busy=true
   local ok=pcall(function()
     if CBReturnFlushCapture then CBReturnFlushCapture() end
-    local name=common.GetAddonSysName()
-    local info=common.GetAddonInfo(name)
-    if not info or not info.managed then error("unmanaged") end
-    common.StateReloadManagedAddon(name)
+    local info=common.GetAddonInfo(feed.name)
+    if not info or not info.managed then error("feed unavailable") end
+    if ADDON_STATE_LOADED~=nil and info.state==ADDON_STATE_LOADED then
+      if common.StateReloadManagedAddon(feed.name)==false then error("feed reload") end
+    elseif (ADDON_STATE_NOT_LOADED~=nil and info.state==ADDON_STATE_NOT_LOADED)
+      or (ADDON_STATE_NOT_INITED~=nil and info.state==ADDON_STATE_NOT_INITED) then
+      if type(common.StateLoadManagedAddon)~="function" or common.StateLoadManagedAddon(feed.name)==false then error("feed load") end
+    else error("feed busy") end
   end)
-  if not ok then busy=false;log("REFRESH_FAILED");render() end
+  if not ok then
+    busy=false;log("REFRESH_FEED_UNAVAILABLE")
+    if providerControl.reloadAttempts>=2 then feed.retryAt=ticks+15 end
+  end
 end
 local function submitCompose()
   if compose.pendingId then return end
@@ -3276,14 +3437,21 @@ local function timer()
   if CBReturnCaptureTick then CBReturnCaptureTick() end
   applyDraft()
   ticks=ticks+1;refreshElapsed=refreshElapsed+1
-  -- StateReloadManagedAddon may be accepted without the engine completing a
-  -- reload. Release the guard and allow one bounded retry rather than
-  -- permanently blocking state/provider synchronization.
+  if feed.pending and not drag and not draftAttempt then
+    local snapshot=feed.pending;feed.pending=nil;feed.apply(snapshot)
+  end
+  if feed.stage and ticks-feed.stage.started>10 then feed.stage=nil end
+  -- A stalled data transaction never clears the currently displayed window.
+  -- Release the guard after a bounded wait so a later feed can recover.
   if busy then providerControl.reloadElapsed=(providerControl.reloadElapsed or 0)+1
   else providerControl.reloadElapsed=0 end
   if busy and providerControl.reloadElapsed>=math.max(10,refreshSeconds*4) then
-    busy=false;providerControl.reloadElapsed=0;log("REFRESH_RETRY|reload_not_observed")
-    if (providerControl.reloadAttempts or 0)<2 then providerControl.refreshRetryPending=true end
+    busy=false;providerControl.reloadElapsed=0;log("REFRESH_RETRY|feed_not_observed")
+    if (providerControl.reloadAttempts or 0)<2 then providerControl.refreshRetryPending=true
+    else feed.retryAt=ticks+15 end
+  end
+  if feed.retryAt and ticks>=feed.retryAt then
+    feed.retryAt=nil;providerControl.reloadAttempts=0
   end
   if providerControl.request then
     providerControl.request.elapsed=(providerControl.request.elapsed or 0)+1
@@ -3318,6 +3486,7 @@ do
   local clickOk=pcall(common.RegisterEventHandler,itemClicked,"EVENT_VALUED_OBJECT_CLICKED")
   itemEventsAvailable=hoverOk and clickOk
 end
+common.RegisterEventHandler(feed.received,feed.event)
 common.RegisterReactionHandler(click,"button_click")
 common.RegisterReactionHandler(function() scrollWheel(1) end,"reader_wheel_up")
 common.RegisterReactionHandler(function() scrollWheel(-1) end,"reader_wheel_down")

@@ -19,7 +19,7 @@ from lua51_preflight import compile_lua51
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-VERSION = '1.5.1'
+VERSION = '1.5.2'
 EXE_NAME = 'LB_Allods_ChatBridge-v' + VERSION + '.exe'
 PACKAGE = ROOT / ('build/LB_Allods_ChatBridge-v' + VERSION)
 ADDON = HERE / 'Addon'
@@ -78,7 +78,7 @@ def build_dependencies():
     """Only actual public build inputs, never installed addon/player state."""
     paths = [HERE / name for name in SOURCE_NAMES]
     paths += [HERE / name for name in ('BuildArtwork.cs', 'Bridge.lua',
-                                      'ChatCapture.lua', 'NativeChatColors.json', 'build_package.py', 'theme_art.py',
+                                      'ChatCapture.lua', 'DataFeed.lua', 'NativeChatColors.json', 'build_package.py', 'theme_art.py',
                                       'lua51_preflight.py')]
     paths.append(ROOT / 'wizard_ru2.png')
     paths += sorted((HERE / 'GameArt').glob('*.bin'))
@@ -200,7 +200,18 @@ def generate_addon(destination):
     write('AddonName.txt', 'LB_Allods_ChatBridge', 'utf-16')
     write('AddonDescription.txt', '玩家聊天中文翻译与中文发言草稿。Alt＋鼠标拖动标题移动，拖动右下角调整窗口大小，点设置调整阅读外观；发言需在游戏中手动确认。翻译服务由外部助手提供。', 'utf-16')
     write('cbreturn-owned.txt', 'LB_Allods_ChatBridge ' + VERSION + ' official Lua file bridge; no native module.\n')
-    write('Initial.lua', 'Global("CBReturnData",{revision="empty",capture=false,auto=false,provider="mymemory",refreshSeconds=3,settingsRevision=0,channelRevision=0,observedChannels={},hiddenChannels={},rows={}})\n')
+    initial = 'Global("CBReturnData",{revision="empty",capture=false,auto=false,provider="mymemory",refreshSeconds=3,settingsRevision=0,channelRevision=0,observedChannels={},hiddenChannels={},rows={}})\n'
+    write('Initial.lua', initial)
+    # Flat embedded resources are mapped by the installer to a separate addon
+    # directory. Only this formless feed is reloaded during normal polling.
+    write('FeedInitial.lua', initial)
+    write('Feed.lua', (HERE / 'DataFeed.lua').read_text(encoding='ascii'), 'ascii')
+    write('FeedAddonName.txt', 'LB_Allods_ChatBridgeFeed', 'utf-16')
+    write('FeedAddonDescription.txt', 'LB_Allods_ChatBridge translation data feed.', 'utf-16')
+    write('FeedAddonDesc.(UIAddon).xdb', '''<?xml version="1.0" encoding="UTF-8"?>
+<UIAddon><Name>LB_Allods_ChatBridgeFeed</Name><AutoStart>true</AutoStart>
+<userAddonInfo><name href="FeedAddonName.txt"/><description href="FeedAddonDescription.txt"/><author>LB</author><version>''' + VERSION + '''</version><apiVersion>18000000</apiVersion><useCommonScripts>true</useCommonScripts></userAddonInfo>
+<ScriptFileRefs><Item href="Initial.lua"/><Item href="Feed.lua"/></ScriptFileRefs></UIAddon>''')
     bridge = (HERE / 'Bridge.lua').read_text(encoding='ascii')
     if bridge.count('__ADDON_VERSION__') != 1:
         raise RuntimeError('Display Lua must contain exactly one build-version placeholder.')
@@ -430,7 +441,9 @@ def generate_addon(destination):
 def preflight_addon_lua(addon):
     """Compile the exact generated sources under reference Lua 5.1, without running them."""
     addon = Path(addon)
-    return compile_lua51(addon / name for name in ('Initial.lua', 'ChatCapture.lua', 'Bridge.lua'))
+    primary = compile_lua51(addon / name for name in ('Initial.lua', 'ChatCapture.lua', 'Bridge.lua'))
+    compile_lua51(addon / name for name in ('FeedInitial.lua', 'Feed.lua'))
+    return primary
 
 
 def make_icon(path):
