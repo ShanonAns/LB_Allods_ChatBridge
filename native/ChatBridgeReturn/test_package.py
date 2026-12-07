@@ -54,11 +54,14 @@ def verify_scroll_resources(addon):
         assert refs.count(resource) == 1, 'endpoint scroll arrow missing or duplicated: ' + name
         arrow = ET.parse(addon / resource).getroot()
         assert arrow.findtext('Name') == name and arrow.findtext('Visible') == 'false', 'endpoint arrow must await overflow layout: ' + name
-    notice_resource = 'UnreadNotice.(WidgetTextView).xdb'
-    assert refs.count(notice_resource) == 1, 'separate unread TextView missing or duplicated'
-    notice = ET.parse(addon / notice_resource).getroot()
-    assert notice.findtext('Name') == 'UnreadNotice' and notice.findtext('Visible') == 'false', 'unread notice must await a nonzero runtime count'
-    for obsolete in ('Previous', 'Next'):
+    unread_resource = 'ReaderUnread.(WidgetButton).xdb'
+    assert refs.count(unread_resource) == 1, 'clickable header unread action missing or duplicated'
+    unread = ET.parse(addon / unread_resource).getroot()
+    assert unread.findtext('Name') == 'ReaderUnread' and unread.findtext('Visible') == 'false', 'header unread action must await runtime layout'
+    assert unread.findtext('TextTag') == 'button_label', 'header unread action cannot receive its dynamic count'
+    for variant in unread.findall('Variants/Item'):
+        assert variant.findtext('Reaction') == 'button_click' and variant.findtext('ReactionOnUp') == 'true', 'header unread action is not clickable in every theme'
+    for obsolete in ('Previous', 'Next', 'UnreadNotice'):
         assert not any(ref.startswith(obsolete + '.(') for ref in refs), 'removed paging button is still a native child: ' + obsolete
         assert not any(path.name.startswith(obsolete + '.') for path in addon.iterdir()), 'removed paging resource remains: ' + obsolete
     for template in ('ScrollSlider.(WidgetDiscreteSlider).xdb', 'ScrollSliderButton.(WidgetButton).xdb'):
@@ -77,7 +80,7 @@ def verify_scroll_resources(addon):
     thumb = ET.parse(addon / 'ScrollSliderButton.(WidgetButton).xdb').getroot()
     assert thumb.findtext('Placement/X/Align') == 'WIDGET_ALIGN_BOTH', 'thumb width does not scale with track'
     assert thumb.findtext('Placement/Y/Align') == 'WIDGET_ALIGN_LOW', 'native vertical thumb has unsupported centering'
-    print('PASS: paired endpoint arrows, no obsolete paging resources, independent hidden unread TextView, native scrollbar ownership/stretch anchors and silent initial visibility')
+    print('PASS: paired endpoint arrows, removed paging/unread-footer resources, clickable dynamic-count header shortcut, native scrollbar ownership/stretch anchors and silent initial visibility')
 
 
 def verify_theme_resources(addon):

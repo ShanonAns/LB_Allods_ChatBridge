@@ -121,7 +121,7 @@ assert(w.Compose.variantResets and w.Settings.variantResets,'button fixtures did
 local function assertHeader()
   assert(w.Title.values.value==__TITLE__,'display title lost the localized name or packaged version')
   local previous={w.Title}
-  for _,name in ipairs({'Clear','Compose','Settings','Compact'}) do
+  for _,name in ipairs({'ReaderUnread','Clear','Compose','Settings','Compact'}) do
     local item=w[name];local p=item.placement
     assert(item.visible and p.posY+p.sizeY<=w.ViewAll.placement.posY,'header action is not above the category tabs: '..name)
     assert(p.posX>=0 and p.posY>=0 and p.posX+p.sizeX<=mainForm.placement.sizeX+1,'header action escapes the frame: '..name)
@@ -150,7 +150,8 @@ assert(loadfile(__BRIDGE__))()
 assert(mainForm.placement.sizeX==700 and mainForm.placement.sizeY<360,'default short-chat window not compact')
 assert(not w.Previous and not w.Next,'deleted paging buttons remain in the reader hierarchy')
 assert(not w.ScrollTop.visible and not w.ScrollBottom.visible and not w.ScrollBar.visible,'scroll controls should stay hidden while all chat history fits')
-assert(not w.UnreadNotice.visible,'zero unread count left a footer notification visible')
+assert(not w.UnreadNotice,'removed unread footer is still a generated child')
+assert(w.ReaderUnread:IsVisibleEx() and w.ReaderUnread.values.button_label==__UNREAD_PREFIX__..'0','zero unread count lost the persistent header shortcut')
 CBReturnData.rows=longFixtureRows;assert(loadfile(__BRIDGE__))()
 for _,name in ipairs({'FontDown','FontUp','ProviderNext','Original','Nickname','Timestamp','Channel','ThemeSelect','ThemeNative','ThemeWarm','ThemeIce','ThemeForest','ThemeViolet','ThemeWine','ThemeGraphite','Restore','Refresh'}) do
   assert(not w[name].visible,'setting button leaked onto reading surface: '..name)
@@ -223,7 +224,7 @@ for _,name in ipairs(themeButtons) do
   assert(p.posX>=m.posX and p.posY>=m.posY and p.posX+p.sizeX<=m.posX+m.sizeX and p.posY+p.sizeY<=m.posY+m.sizeY,'theme option escapes dropdown '..name)
 end
 for i=1,12 do assert(not w['Line'..i].visible,'reader text shows through theme dropdown') end
-assert(not w.Page.visible and not w.UnreadNotice.visible and not w.ScrollTop.visible and not w.ScrollBottom.visible,'reader navigation shows through theme dropdown')
+assert(not w.Page.visible and not w.ReaderUnread.visible and not w.ScrollTop.visible and not w.ScrollBottom.visible,'reader navigation shows through theme dropdown')
 click('ThemeSelect');assert(not w.ThemeMenuPanel.visible,'theme selector did not close its dropdown')
 assert(w.Line1.visible,'closing theme menu did not restore reading text')
 local function selectTheme(name)
@@ -794,7 +795,7 @@ assert(mainForm.placement.posY+mainForm.placement.sizeY<=320,'low-screen setting
 local restoreChoice=w.Restore.placement;local refreshChoice=w.Refresh.placement
 assert(restoreChoice.posX+restoreChoice.sizeX<=refreshChoice.posX,'narrow settings restore control overlaps refresh')
 for i=1,12 do assert(not w['Line'..i].visible,'low-screen card overlaps reading rows') end
-assert(not w.Page.visible and not w.UnreadNotice.visible and not w.ScrollTop.visible and not w.ScrollBottom.visible,'low-screen navigation overlaps settings card')
+assert(not w.Page.visible and not w.ReaderUnread.visible and not w.ScrollTop.visible and not w.ScrollBottom.visible,'low-screen navigation overlaps settings card')
 click('Settings')
 assert(not activeSettingsPanel.visible and w.Line1.visible and w.Line1.placement.posY>=statusBottom() and mainForm.placement.sizeY<=320,'low-screen reading did not resume below all status rows')
 assert(w.Title.placement.sizeX>0,'narrow-screen title has no available width')
@@ -842,22 +843,25 @@ local function noRenderFailure()
 end
 local function footerGeometry()
   local w=mainForm.children
-  assert(not w.Previous and not w.Next,'deleted paging buttons remain in the generated hierarchy')
+  assert(not w.Previous and not w.Next and not w.UnreadNotice,'deleted paging buttons or unread footer remain in the generated hierarchy')
   local function separate(first,second)
     local a,b=w[first],w[second]
     if not a:IsVisibleEx() or not b:IsVisibleEx() then return end
     local p,q=a.placement,b.placement
     assert(p.posX+p.sizeX<=q.posX+1 or q.posX+q.sizeX<=p.posX+1 or p.posY+p.sizeY<=q.posY+1 or q.posY+q.sizeY<=p.posY+1,first..' overlaps '..second)
   end
-  for _,name in ipairs({'Page','UnreadNotice','ScrollTop','ScrollBottom'}) do
+  for _,name in ipairs({'Page','ReaderUnread','ScrollTop','ScrollBottom'}) do
     local item=w[name];local p=item.placement
     if item:IsVisibleEx() then
       assert(p.posX>=0 and p.posY>=0 and p.posX+p.sizeX<=mainForm.placement.sizeX+1 and p.posY+p.sizeY<=mainForm.placement.sizeY+1,'footer/scroll control leaves frame: '..name)
       separate(name,'ResizeHandle');separate(name,'ResizeGrip')
     end
   end
-  separate('Page','UnreadNotice')
-  separate('Page','ScrollBottom');separate('UnreadNotice','ScrollBottom')
+  separate('Page','ReaderUnread')
+  separate('Page','ScrollBottom');separate('ReaderUnread','ScrollBottom')
+  for _,name in ipairs({'Title','BrandGlyph','BrandSubtitle','Clear','Compose','Settings','Compact','Status','ViewAll'}) do
+    separate('ReaderUnread',name)
+  end
   if w.Page:IsVisibleEx() then
     local caption=w.Page.values.value or ''
     local font=tonumber((w.Page.format or ''):match("fontsize='([%d.]+)'"))
@@ -873,9 +877,16 @@ local function footerGeometry()
       assert(mainForm.placement.sizeY-w.Page.placement.posY<=math.max(32,font+12),'footer retained an oversized empty paging-button reserve')
     end
   end
-  if w.UnreadNotice:IsVisibleEx() then
-    assert((w.UnreadNotice.values.value or ''):find(__UNREAD_PREFIX__,1,true),'unread footer lost its explicit new-message caption')
-    assert((w.UnreadNotice.format or ''):find("color='0xFFFFD166'",1,true),'unread footer does not use the bright notification color')
+  if w.ReaderUnread:IsVisibleEx() then
+    local notice=w.ReaderUnread
+    local caption=notice.values.button_label or ''
+    assert(caption:sub(1,#__UNREAD_PREFIX__)==__UNREAD_PREFIX__,'header shortcut lost its explicit new-message caption')
+    local count=tonumber(caption:sub(#__UNREAD_PREFIX__+1))
+    assert(count and count>=0 and count<=512,'header shortcut has an invalid unread count')
+    assert((notice.textAttributes.color=='0xFFFFD166')==(count>0),'header shortcut attention color does not match unread state')
+    local font=tonumber(notice.textAttributes.fontsize)
+    assert(font and font>=15 and notice.placement.sizeX>=font*(4+#tostring(count)*0.6)+10,'header unread caption cannot fit its current count')
+    assert(notice.placement.posY==w.Clear.placement.posY and notice.placement.posX+notice.placement.sizeX<=w.Clear.placement.posX,'new-message shortcut is not directly before Clear in the header action row')
   end
 end
 local function geometry()
@@ -980,26 +991,43 @@ for _,total in ipairs({0,1,2}) do
   fresh(700,390,total);local bar,slider,thumb=controls()
   assert(not bar:IsVisibleEx() and not slider:IsVisibleEx() and not thumb:IsVisibleEx() and not mainForm.children.ScrollTop:IsVisibleEx() and not mainForm.children.ScrollBottom:IsVisibleEx(),'fitting chat exposed scrollbar templates or arrows')
 end
--- The alert has its own bright footer slot and never leaks through a modal
--- or compact reader. It survives on historical pages until the rows are read.
+-- The persistent header shortcut advertises the same count as the compact
+-- strip, keeps a stable three-digit slot, and reaches the latest viewport.
 for _,width in ipairs({420,700,875}) do
   fresh(width,390,80);click('ScrollTop')
-  local notice=mainForm.children.UnreadNotice
-  assert(not notice:IsVisibleEx(),'zero unread footer is visible')
+  local notice=mainForm.children.ReaderUnread
+  local stableWidth=notice.placement.sizeX
+  assert(notice:IsVisibleEx() and notice.values.button_label==__UNREAD_PREFIX__..'0','zero unread count lost its persistent header shortcut')
   CBReturnData.rows[#CBReturnData.rows+1]={id='scroll-81',channel=77,who='',orig='',zh=hex('message-81')}
   CBReturnData.revision='scroll-unread-'..width;assert(loadfile(__BRIDGE__))()
-  assert(notice:IsVisibleEx() and notice.values.value==__UNREAD_PREFIX__..'1','historical arrival lost its independent unread footer')
+  assert(notice:IsVisibleEx() and notice.values.button_label==__UNREAD_PREFIX__..'1','historical arrival lost its clickable header count')
+  assert(notice.placement.sizeX==stableWidth,'first unread arrival moved the header action row')
   footerGeometry()
-  click('Settings');assert(not notice:IsVisibleEx(),'settings leaked the unread footer');click('Settings')
+  click('Settings');assert(not notice:IsVisibleEx(),'settings leaked the header unread action');click('Settings')
   assert(notice:IsVisibleEx(),'closing settings lost retained unread state')
-  click('ReaderTools');assert(not notice:IsVisibleEx(),'reader modal leaked the unread footer');click('ReaderClose')
+  click('ReaderTools');assert(not notice:IsVisibleEx(),'reader modal leaked the header unread action');click('ReaderClose')
   assert(notice:IsVisibleEx(),'closing reader modal lost retained unread state')
-  click('Compact');assert(not notice:IsVisibleEx(),'compact panel leaked the unread footer')
+  click('Compact');assert(not notice:IsVisibleEx(),'compact panel leaked the expanded unread action')
   assert((mainForm.children.Title.format or ''):find("color='0xFFFFD166'",1,true),'compact unread title is not bright')
-  click('Compact');click('ScrollBottom')
-  assert(not notice:IsVisibleEx(),'bottom arrow did not acknowledge the newly displayed message')
+  click('Compact');click('ReaderUnread')
+  local latest=false
+  for index=1,12 do local line=mainForm.children['Line'..index];latest=latest or line.visible and (line.values.value or '')=='message-81' end
+  assert(latest,'header unread action did not show the latest message')
+  assert(notice:IsVisibleEx() and notice.values.button_label==__UNREAD_PREFIX__..'0','reading the only unread row did not restore the zero-count header shortcut')
+  footerGeometry();click('ScrollTop')
+  for index=82,209 do CBReturnData.rows[#CBReturnData.rows+1]={id='scroll-'..index,channel=77,who='',orig='',zh=hex('message-'..index)} end
+  CBReturnData.revision='scroll-unread-large-'..width;assert(loadfile(__BRIDGE__))()
+  assert(notice.values.button_label==__UNREAD_PREFIX__..'128','three-digit unread count was not retained on older history')
+  assert(notice.placement.sizeX==stableWidth,'three-digit unread count resized the header action row')
+  footerGeometry();click('ReaderUnread')
+  latest=false
+  for index=1,12 do local line=mainForm.children['Line'..index];latest=latest or line.visible and (line.values.value or '')=='message-209' end
+  assert(latest,'unread action stopped at the first unread message instead of the latest')
+  local remaining=tonumber((notice.values.button_label or ''):sub(#__UNREAD_PREFIX__+1))
+  assert(remaining and remaining>0 and remaining<128,'jumping to latest incorrectly acknowledged unseen intermediate rows')
+  footerGeometry()
 end
-print('PASS: native scrollbar hierarchy, inherited visibility, partial placements and BOTH stretching, right edge geometry across 1x/2x and 420..875px, font22/30 compact left footer and independent bright unread bounds, symmetric top/bottom arrows clear of track/footer/resize corner, proportional thumbs including short tracks, lossless slider/page transitions and wheel/top/end limits, settings/composer bounds, stale reactions and bounded synchronous/asynchronous echoes')
+print('PASS: native scrollbar hierarchy, inherited visibility, partial placements and BOTH stretching, right edge geometry across 1x/2x and 420..875px, font22/30 compact left footer and persistent bright header unread bounds/count/latest action, symmetric top/bottom arrows clear of track/footer/resize corner, proportional thumbs including short tracks, lossless slider/page transitions and wheel/top/end limits, settings/composer bounds, stale reactions and bounded synchronous/asynchronous echoes')
 '''
 
 
@@ -2188,7 +2216,7 @@ def main():
         for name, resource in (('BrandGlyph', 'WidgetTextView'), ('BrandSubtitle', 'WidgetTextView'),
                                ('ActiveViewTab', 'WidgetPanel'), ('ActiveChannelTab', 'WidgetPanel'),
                                ('ReaderAllChannels', 'WidgetButton'), ('ScrollBottom', 'WidgetButton'),
-                               ('UnreadNotice', 'WidgetTextView')):
+                               ('ReaderUnread', 'WidgetButton')):
             assert name + '.(' + resource + ').xdb' in child_refs, 'main form lacks new navigation/brand widget: ' + name
         for index in range(1, 9):
             name = 'Status' if index == 1 else 'Status' + str(index)
@@ -2206,7 +2234,7 @@ def main():
         assert reader.findtext('Priority') == '10' and reader.findtext('TransparentInput') == 'true'
         assert reader.find('BackLayer').get('href') == 'SettingsBackground.(WidgetLayerTiledTexture).xdb'
         assert not (addon / 'Background.(WidgetLayerTiledTexture).xdb').exists()
-        for obsolete in ('ChannelAll', 'ChannelPlayers', 'ChannelNpc', 'Channel1', 'ChannelPrev', 'ChannelNext', 'DensitySpacious', 'DensityCompact', 'DensityLabel', 'ChannelLabel', 'ChannelPage', 'Width', 'Previous', 'Next'):
+        for obsolete in ('ChannelAll', 'ChannelPlayers', 'ChannelNpc', 'Channel1', 'ChannelPrev', 'ChannelNext', 'DensitySpacious', 'DensityCompact', 'DensityLabel', 'ChannelLabel', 'ChannelPage', 'Width', 'Previous', 'Next', 'UnreadNotice'):
             assert not list(addon.glob(obsolete + '.*')), 'obsolete channel range widget generated'
         panel = ET.parse(addon / 'SettingsPanel.(WidgetPanel).xdb').getroot()
         assert panel.findtext('Visible') == 'false'

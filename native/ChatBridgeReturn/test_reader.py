@@ -88,12 +88,13 @@ end
 local function state() return avatarConfigs.LB_Allods_ChatBridgeReader end
 local function unreadCount() local n=0;for _ in ipairs(state().unread) do n=n+1 end;return n end
 local function unreadNotice(expected)
-  local notice=w.UnreadNotice
-  assert(notice and notice.resourceType=='WidgetTextView','unread notice is not an independent native TextView')
-  if expected==0 then assert(not notice:IsVisibleEx(),'zero unread count left a visible notice');return end
-  assert(notice:IsVisibleEx() and notice.values.value==__NEW_MESSAGES__..expected,'unread notice lost its exact visible count')
-  assert((notice.format or ''):find("color='0xFFFFD166'",1,true),'unread notice lost its distinct attention color')
-  assert(not w.ReaderUnread.visible,'legacy hidden unread action leaked onto the footer')
+  assert(not w.UnreadNotice,'removed bottom unread TextView remains in resources')
+  local notice=w.ReaderUnread
+  assert(notice and notice.resourceType=='WidgetButton','new-message action is not a native button')
+  assert(notice:IsVisibleEx() and notice.values.button_label==__NEW_MESSAGES__..expected,'top new-message button lost its exact visible count')
+  assert((notice.textAttributes.color=='0xFFFFD166')==(expected>0),'top new-message button attention color differs from its count')
+  local p,q=notice.placement,w.Clear.placement
+  assert(p.posY==q.posY and p.sizeY==q.sizeY and p.posX+p.sizeX<=q.posX,'new-message button is not independently placed before Clear')
 end
 local function ticks(n) for i=1,n do events.EVENT_SECOND_TIMER() end end
 
@@ -217,15 +218,33 @@ do
     assert(text():find('translated-1',1,true) and unreadCount()==0 and badge()==__NEW_BADGE__,'hidden-category unread action did not reveal/acknowledge target')
     assert(avatarConfigs.LB_Allods_ChatBridgeDisplay.view==sample[3] and not avatarConfigs.LB_Allods_ChatBridgeDisplay.showRoutine,'unread navigation selected wrong category or changed routine preference')
   end
-  -- Go to the unread row, even when it is older than the latest page. Split
-  -- rows share a source and therefore contribute just one unread count.
+  -- Newest unread determines the dedicated category: an older combat source
+  -- must not override the later routine/system source, nor be falsely read.
+  local mixed={};for i=1,30 do mixed[i]=row(i) end
+  fresh(mixed);click('ScrollTop')
+  mixed[#mixed+1]=row(31,nil,-10200,'combat')
+  mixed[#mixed+1]=row(32,nil,-10101,'system');load()
+  assert(unreadCount()==2,'mixed latest-category fixture lost unread source')
+  click('ReaderUnread')
+  assert(text():find('translated-32',1,true) and avatarConfigs.LB_Allods_ChatBridgeDisplay.view=='system' and unreadCount()==1,'new-message button routed to oldest unread category or acknowledged unseen combat')
+  -- New-message action goes to the latest viewport, not the first unread.
+  -- Split rows share one source; unseen older sources remain unread.
   local history={};for i=1,30 do history[#history+1]=row(i) end
   local split=row(35);split.sourceId=hex('capture:1');table.insert(history,2,split)
   fresh(history)
   seed({{id='capture:1',channel=CHAT_TYPE_PARTY}})
   assert(badge():find('1',1,true) and not badge():find('2',1,true) and not text():find('translated-1 ',1,true),'split/older unread fixture was not offscreen or counted twice')
   click('ReaderUnread')
-  assert(firstText():find('translated-1',1,true) and unreadCount()==0 and state().anchors['all:all'].id=='msg-1','unread button skipped an older target and jumped to latest')
+  assert(text():find('translated-30',1,true) and not text():find('translated-1 ',1,true) and unreadCount()==1 and state().anchors['all:all'].latest,'new-message button did not go to latest or acknowledged unseen older source')
+  click('ScrollTop');assert(unreadCount()==0,'visiting the older source did not acknowledge its split records')
+  -- Two new sources with a long first body distinguish last-message navigation
+  -- from first-unread positioning, even when both are in the same category.
+  fresh(history);click('ScrollTop')
+  local long=row(36);long.zh=hex(string.rep('long unread body ',100))
+  history[#history+1]=long;history[#history+1]=row(37);load()
+  assert(unreadCount()==2 and not text():find('translated-37',1,true),'latest-target fixture did not retain two offscreen arrivals')
+  click('ReaderUnread')
+  assert(text():find('translated-37',1,true) and state().anchors['all:all'].latest,'new-message button stopped at the first unread instead of latest')
   -- A source removed by bounded snapshot retention is no longer navigable.
   fresh(history);seed({{id='capture:1',channel=CHAT_TYPE_PARTY}})
   CBReturnData.rows={};load()
@@ -242,7 +261,7 @@ do
     assert(frame.sizeX<=360 and frame.sizeY==40,'compact panel retained the expanded dimensions')
     assert(title.sizeX>0 and title.posX+title.sizeX<=expand.posX-7,'compact title overlaps its expand control')
     assert(expand.sizeX>=64 and expand.posX+expand.sizeX<=frame.sizeX-7,'compact expand control escaped its short strip')
-    for _,name in ipairs({'ReaderUnread','UnreadNotice','Page','ScrollTop','ScrollBottom','ScrollBar','ReaderInput','ReaderClose','SettingsTitle','SettingsHint','ProviderNext','ServiceAlert'}) do
+    for _,name in ipairs({'ReaderUnread','Page','ScrollTop','ScrollBottom','ScrollBar','ReaderInput','ReaderClose','SettingsTitle','SettingsHint','ProviderNext','ServiceAlert'}) do
       assert(not w[name].visible,'compact panel exposed a hidden reader/settings widget: '..name)
     end
   end
@@ -303,7 +322,7 @@ do
   end
 end
 
--- Footer notices and the paired arrows never draw through settings or a
+-- The top unread button and paired arrows never draw through settings or a
 -- reader modal; closing a card preserves unread state until Bottom reveals it.
 do
   local contexts={
@@ -316,8 +335,8 @@ do
     local history={};for index=1,30 do history[index]=row(index) end
     fresh(history);click('ScrollTop');history[#history+1]=row(31);load();unreadNotice(1)
     context.open()
-    for _,name in ipairs({'UnreadNotice','Page','ScrollTop','ScrollBottom','ScrollBar'}) do
-      assert(not w[name]:IsVisibleEx(),'reader footer leaked into a modal: '..name)
+    for _,name in ipairs({'ReaderUnread','Page','ScrollTop','ScrollBottom','ScrollBar'}) do
+      assert(not w[name]:IsVisibleEx(),'reader navigation leaked into a modal: '..name)
     end
     context.close();unreadNotice(1)
     click('ScrollBottom');assert(text():find('translated-31',1,true) and unreadCount()==0,'bottom arrow did not reveal and acknowledge latest unread source');unreadNotice(0)
@@ -329,9 +348,10 @@ local inbound=row(1,'inbound',CHAT_TYPE_WHISPER,'whisper')
 local outbound=row(2,'outbound',CHAT_TYPE_WHISPER,'whisper');outbound.direction='out';outbound.recipient=hex('Bob')
 fresh({row(3,'party'),inbound,outbound,row(4,'guild',CHAT_TYPE_GUILD)},{auto=true})
 click('ReaderWhisper')
+click('ReaderUnread');assert(state().filter=='whisper' and avatarConfigs.LB_Allods_ChatBridgeDisplay.view=='players' and state().anchors['players:whisper'].latest,'zero-count latest action changed the current channel filter')
 assert(text():find('Alice',1,true) and text():find('Bob',1,true) and text():find('->',1,true),'private direction/counterpart lost')
 assert(not text():find('translated-3',1,true),'private tab leaked normal player messages')
-assert(w.ReaderAllChannels.visible and w.ReaderParty.visible and w.ReaderGuild.visible and w.ReaderWhisper.visible and not w.ReaderUnread.visible,'common channel filters or removed latest shortcut are in the wrong place')
+assert(w.ReaderAllChannels.visible and w.ReaderParty.visible and w.ReaderGuild.visible and w.ReaderWhisper.visible and w.ReaderUnread.visible,'common channel filters or top new-message action are in the wrong place')
 click('ReaderTools');assert(not w.ReaderAllChannels.visible and not w.ReaderParty.visible and not w.ReaderGuild.visible and not w.ReaderWhisper.visible and w.ReaderChannels.visible and not w.Clear.visible and not w.ReaderAll,'More did not keep only infrequent actions')
 click('ReaderClose');click('ReaderParty');assert(text():find('translated-3',1,true) and not text():find('translated-4',1,true),'party shortcut did not select the party view')
 click('ReaderGuild');assert(text():find('translated-4',1,true) and not text():find('translated-3',1,true),'guild shortcut did not select the guild view')
@@ -735,7 +755,7 @@ local function channelBounds()
     if index>1 then local previous=w[tools[index-1]].placement;assert(previous.posX+previous.sizeX<=p.posX,'reader tools are out of order or overlap') end
     assert(tonumber(item.textAttributes.fontsize)>=15,'reader tool font is too small: '..name);toolBottom=math.max(toolBottom,p.posY+p.sizeY)
   end
-  assert(not w.ReaderUnread.visible and not w.ReaderChannels.visible,'removed latest button or More-only channel settings leaked onto the reader')
+  assert(w.ReaderUnread.visible and not w.ReaderChannels.visible,'top new-message action is missing or More-only channel setting leaked')
   for index=1,12 do local line=w['Line'..index];if line.visible then assert(line.placement.posY>=toolBottom,'chat text overlaps the reader tool row') end end
 end
 fresh({row(1),row(2),row(3)});avatarConfigs.LB_Allods_ChatBridgeDisplay.windowWidth=420;load()
@@ -767,9 +787,9 @@ end
 converter.fullVirtualSizeX=1920;converter.realSizeX=3840;converter.realSizeY=2160
 converter.fullVirtualSizeY=1080
 print('PASS: persistent anchored history, trim fallback, save-failure suspension, live/source dedup unread/private badges, directional private/party/guild/custom/search views, literal native copy field, same-shard explicit social actions, no send/opaque-ID rehydration, background-only fade, lock/unlock, true-session separators and ID-only settings privacy. Offline fixtures only.')
-print('PASS: startup current-session/orphan unread badge reconciliation, pending-body deferral, exact older-row navigation, hidden routine/combat routing and split-source deduplication')
+print('PASS: startup current-session/orphan unread badge reconciliation, pending-body deferral, latest-message navigation without acknowledging unseen older rows, hidden routine/combat routing and split-source deduplication')
 print('PASS: Clear acknowledges exact source unread across split rows and settings, repairs legacy cleared badges, preserves other-category/live-only unread and prevents translation/reload resurrection')
-print('PASS: paired first/latest arrows, removed older/newer resources, independent bright nonzero-only unread notice, compact unread color and hidden footer controls in settings and reader modals.')
+print('PASS: paired first/latest arrows, removed older/newer resources, persistent top count button, bright nonzero unread color, removed bottom unread label and hidden navigation controls in settings and reader modals.')
 print('PASS: compact unread survives managed refresh, counts delayed and snapshot-only sources once, never acknowledges hidden rows, resumes refresh after collapsing settings/dialogs and acknowledges only after expansion.')
 print('PASS: official-clock current-session validation, inclusive +/-2000ms bounds, no-message login, unknown/unsafe clocks, VM reload, delayed old live callbacks and same-epoch play rollback; retained all-history stays available.')
 print('PASS: distinct medal kind, same-session clock/name validation, click-only official details/progress, stale/legacy/unknown-kind fallback and zero equipment API calls.')
@@ -789,7 +809,7 @@ def main():
         text = text.replace('__SESSION_EMPTY__', fixture.lua_bytes('本次会话尚无消息'.encode('gbk')))
         text = text.replace('__SESSION_CLOCK__', fixture.lua_bytes('游戏时钟不可用'.encode('gbk')))
         text = text.replace('__SAVE_FAILED__', fixture.lua_bytes('保存失败'.encode('gbk')))
-        text = text.replace('__NEW_BADGE__', fixture.lua_bytes('新消息'.encode('gbk')))
+        text = text.replace('__NEW_BADGE__', fixture.lua_bytes('新消息：0'.encode('gbk')))
         text = text.replace('__EXPAND__', fixture.lua_bytes('展开'.encode('gbk')))
         text = text.replace('__NEW_MESSAGES__', fixture.lua_bytes('新消息：'.encode('gbk')))
         for key, caption in {

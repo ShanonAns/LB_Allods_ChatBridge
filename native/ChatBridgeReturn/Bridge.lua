@@ -576,7 +576,7 @@ local function label(name,text,size,color)
   w:SetVal("value",ws(text));w:Show(true)
   return true
 end
-local function button(name,text,visible)
+local function button(name,text,visible,color)
   local w=child(name)
   if not w then return end
   local flatTabs={ViewAll=true,ViewPlayers=true,ViewSystem=true,ViewNpc=true,ViewCombat=true,
@@ -593,10 +593,12 @@ local function button(name,text,visible)
   local variant=0
   for _,theme in ipairs(themeOrder) do if theme.key==settings.theme then variant=theme.variant end end
   if flat then variant=7+variant end
+  -- The notification keeps a dark pill so gold remains readable in every palette.
+  if name=="ReaderUnread" then variant=6 end
   pcall(function() w:SetVariant(variant) end)
   local colors=uiColors()
-  local textColor=flat and (selected and colors.accent or colors.muted) or colors.buttonText or "0xFFF4E8D9"
-  local fontSize=flat and math.max(15,scaledFont(15)) or math.max(15,scaledFont(17))
+  local textColor=color or (flat and (selected and colors.accent or colors.muted) or colors.buttonText or "0xFFF4E8D9")
+  local fontSize=(flat or name=="ReaderUnread") and math.max(15,scaledFont(15)) or math.max(15,scaledFont(17))
   pcall(function() w:SetTextAttributes(false,ws(""),{[ws("fontsize")]=tostring(fontSize),[ws("color")]=textColor}) end)
   if text then
     -- SetVariant loads its TextFileRef into button_label. Apply dynamic text
@@ -2116,8 +2118,9 @@ end
 function reader.badge()
   local available=reader.availableUnread();local count,private=#available,0
   for _,value in ipairs(available) do if value.private then private=private+1 end end
-  local text=count>0 and (bytes("D0C2CFFBCFA220")..count..(private>0 and (bytes("202F20CBBDC1C420")..private) or "")) or bytes("D0C2CFFBCFA2")
-  button("ReaderUnread",text,false)
+  local text=bytes("D0C2CFFBCFA2A3BA")..count
+  button("ReaderUnread",text,not settingsOpen and not reader.dialog and not settings.compact,
+    count>0 and reader.unreadColor or "0xFFB1C4D6")
   if settings.compact then local compactText,compactColor=reader.compactTitle(count);label("Title",compactText,16,compactColor) end
   return count,private
 end
@@ -2297,16 +2300,15 @@ function reader.handle(name)
   if slot then if reader.slots[slot] then reader.open("message",reader.slots[slot]) end;return true end
   if name=="ReaderUnread" then
     reader.updateSession()
-    local target=reader.availableUnread()[1]
-    reader.dialog=nil;reader.query="";reader.peer=nil;reader.filter="all";settings.view="all"
-    reader.restore=false;page=nil;pageStart=nil;scrollOffset=0
+    local available=reader.availableUnread();local target=available[#available]
     if target then
+      reader.dialog=nil;reader.query="";reader.peer=nil;reader.filter="all";settings.view="all"
       local channel=tonumber(target.row.channel) or -1
-      -- All hides routine and combat; open their existing dedicated view.
+      -- Reveal the newest unread category, including routine/combat views.
       if not include(channel) then settings.view=messageGroup(channel) end
-      reader.anchors[reader.key()]={latest=false,id=rowId(target.row,target.index),part=1}
-      reader.restore=true
     end
+    -- This is always a latest-message action, never a first-unread anchor.
+    reader.restore=false;page=nil;pageStart=nil;scrollOffset=0
     reader.save();saveSettings();render();return true
   end
   if name=="ReaderWhisper" then reader.reset(reader.filter=="whisper" and "all" or "whisper");return true end
@@ -2352,7 +2354,7 @@ function reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
   local gap=(compactStatus and 4 or 6)/layoutScale;local rowHeight=math.max(30,30/layoutScale)
   local toolY=58+serviceReserve+rowHeight+gap
   -- Keep lightweight channel tabs at the left, with search and More at the right.
-  button("ReaderUnread",nil,false)
+  reader.badge()
   button("ReaderChannels",nil,false)
   local shortcuts={"ReaderAllChannels","ReaderParty","ReaderGuild","ReaderWhisper"}
   local font=math.max(15,scaledFont(15))/layoutScale
@@ -2370,7 +2372,6 @@ function reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
   place(child("ReaderSearch"),searchX,toolY,utilityWidth,rowHeight);button("ReaderSearch",nil,visible)
   place(child("ReaderTools"),moreX,toolY,utilityWidth,rowHeight);button("ReaderTools",nil,visible)
   if visible then
-    reader.badge()
     button("ReaderAllChannels",bytes("C8ABB2BFC6B5B5C0"),true)
     button("ReaderParty",bytes("B6D3CEE9"),true)
     button("ReaderGuild",bytes("B9ABBBE1"),true)
@@ -2589,7 +2590,11 @@ render=function()
     header.settingsWidth=math.max(82,((settingsOpen and not header.shortCaption and 4.8 or 2)*actionFont+12)/scale)
     header.composeWidth=math.max(header.shortCaption and 80 or 100,((header.shortCaption and 2 or 4)*actionFont+12)/scale)
     header.clearWidth=math.max(64,(2*actionFont+12)/scale)
+    -- Reserve a stable three-digit count (the source ledger is capped at 512).
+    header.unreadWidth=math.max(114,(6*math.max(15,scaledFont(15))+12)/scale)
+    header.unreadVisible=not settingsOpen and not reader.dialog and not settings.compact
     header.actionsWidth=header.compactWidth+header.settingsWidth+header.composeWidth+header.clearWidth+3*header.gap
+      +(header.unreadVisible and header.unreadWidth+header.gap or 0)
     header.glyphSize=math.max(30,(uiFont(17,18)+4)/scale)
     header.titleX=math.max(52,12+header.glyphSize+8/scale)
     header.narrow=width-header.titleX-24-header.actionsWidth<((4+0.7*(#ADDON_VERSION+2))*uiFont(16,16)+2)/scale
@@ -2619,6 +2624,11 @@ render=function()
   local requestedHeight=customSize and number(settings.windowHeight,300,160*layoutScale,space.fullVirtualSizeY)/layoutScale
     or availableHeight
   local minimumHeight=contentY+2*textLineHeight+footerReserve+composeReserve
+  if customSize and not settingsOpen and not reader.dialog and not compose.open then
+    -- A saved reader size must fit its navigation before history overflows,
+    -- otherwise incoming messages can grow the window after compact restore.
+    minimumHeight=math.max(minimumHeight,contentY+2*scrollArrowSize+32/layoutScale+footerReserve)
+  end
   if reader.dialog then minimumHeight=math.max(minimumHeight,410+serviceReserve) end
   if menuVisible then minimumHeight=math.max(minimumHeight,menuBottom+12) end
   local expandedHeight=customSize and math.min(availableHeight,math.max(requestedHeight,minimumHeight)) or availableHeight
@@ -2777,13 +2787,14 @@ render=function()
   local settingsX=compactX-headerGap-settingsWidth
   local composeX=settingsX-headerGap-composeWidth
   local clearX=composeX-headerGap-clearWidth
-  place(child("DragHandle"),8,4,math.max(1,(header.narrow and width-20 or clearX-20)),header.titleHeight+header.subtitleHeight+2/layoutScale)
+  local unreadX=header.unreadVisible and clearX-headerGap-header.unreadWidth or clearX
+  place(child("DragHandle"),8,4,math.max(1,(header.narrow and width-20 or unreadX-20)),header.titleHeight+header.subtitleHeight+2/layoutScale)
   place(child("Compact"),compactX,header.actionY,compactWidth,header.height);button("Compact",settings.compact and bytes("D5B9BFAA") or bytes("CAD5C6F0"),true)
   local colors=uiColors()
   local titleText=bytes("C1C4CCECB7ADD2EB").." v"..ADDON_VERSION;local titleColor=colors.accent
   if settings.compact then titleText,titleColor=reader.compactTitle(#reader.availableUnread()) end
   label("Title",titleText,16,titleColor)
-  place(child("Title"),header.titleX,4,math.max(1,(header.narrow and width-12 or clearX-12)-header.titleX),header.titleHeight)
+  place(child("Title"),header.titleX,4,math.max(1,(header.narrow and width-12 or unreadX-12)-header.titleX),header.titleHeight)
   label("BrandGlyph",bytes("D2EB"),17,colors.accent)
   place(child("BrandGlyph"),12,5,header.glyphSize,header.glyphSize)
   label("BrandSubtitle",bytes("4C4220A1A420414C4C4F4453"),10,colors.muted)
@@ -2795,6 +2806,7 @@ render=function()
   end
   place(child("Compose"),composeX,header.actionY,composeWidth,header.height)
   button("Compose",bytes(header.shortCaption and (compose.open and "B9D8B1D5" or "B7A2D1D4") or (compose.open and "CAD5C6F0B7A2D1D4" or "D6D0CEC4B7A2D1D4")),true)
+  place(child("ReaderUnread"),unreadX,header.actionY,header.unreadWidth,header.height)
   place(child("Clear"),clearX,header.actionY,clearWidth,header.height)
   button("Clear",bytes("C7E5C6C1"),not settings.compact and not reader.dialog)
   place(child("Settings"),settingsX,header.actionY,settingsWidth,header.height)
@@ -2952,17 +2964,12 @@ render=function()
   local scrollBar=child("ScrollBar");if scrollBar then scrollBar:Show(hasScroll) end
   place(child("ScrollTop"),width-32,contentY,22,scrollArrowSize);button("ScrollTop","^",hasScroll)
   place(child("ScrollBottom"),width-32,readerBottom-footerReserve-scrollArrowSize-2/layoutScale,22,scrollArrowSize);button("ScrollBottom","v",hasScroll)
-  local unreadCount=#reader.availableUnread()
   local pageText=filterName()..(hasScroll and ("  |  "..tostring(visibleStart).."/"..tostring(#pieces)) or "")
-  local unreadWidth=unreadCount>0 and ((4+#tostring(unreadCount)*0.6)*uiTextSize(12)+12/layoutScale) or 0
   local footerY=readerBottom-footerReserve+4/layoutScale
   local footerHeight=footerReserve-8/layoutScale
   label("Page",pageText,12,colors.muted)
-  place(child("Page"),12,footerY,footerRight-12-(unreadWidth>0 and unreadWidth+8/layoutScale or 0),footerHeight)
+  place(child("Page"),12,footerY,footerRight-12,footerHeight)
   child("Page"):Show(showReaderFooter)
-  label("UnreadNotice",bytes("D0C2CFFBCFA2A3BA")..unreadCount,12,reader.unreadColor)
-  place(child("UnreadNotice"),footerRight-unreadWidth,footerY,math.max(1,unreadWidth),footerHeight)
-  child("UnreadNotice"):Show(showReaderFooter and unreadCount>0)
   scrollVisible=hasScroll
   syncScrollBar(barHeight,#pieces,visibleStart-1)
   themedPanels("ResizePanel",width-gripSize-4,height-gripSize-4,gripSize,gripSize,resizeAvailable)
@@ -2983,7 +2990,7 @@ render=function()
       "ReaderAllChannels","ReaderParty","ReaderGuild","ReaderChannels","ReaderSearch","ReaderTools","ReaderLock","ReaderSession",
       "ViewAll","ViewPlayers","ViewSystem","ViewNpc","ViewCombat","ActiveViewTab","ActiveChannelTab",
       "ReaderCopyOriginal","ReaderCopyTranslation","ReaderCopyBoth","ReaderCopyName","ReaderPeer","ReaderFriend",
-      "ReaderIgnore","ReaderInvite","ScrollTop","ScrollBottom","ScrollBar","UnreadNotice",
+      "ReaderIgnore","ReaderInvite","ScrollTop","ScrollBottom","ScrollBar",
       "ResizeHandle","ResizeGrip","FontDown","FontUp","ProviderNext","Original","Nickname","Timestamp","Channel",
       "ReaderOpacity","Routine","Restore","Refresh","ThemeSelect","ThemeNative","ThemeWarm","ThemeIce",
       "ThemeForest","ThemeViolet","ThemeWine","ThemeGraphite"}

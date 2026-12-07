@@ -129,7 +129,7 @@ local function assertHeaderBounds(context)
     end
   end
   assert((w.Title.values.value or ''):find('v'..__ADDON_VERSION__,1,true),context..': title lost its version')
-  for _,name in ipairs({'Clear','Compose','Settings','Compact'}) do
+  for _,name in ipairs({'ReaderUnread','Clear','Compose','Settings','Compact'}) do
     local item=w[name]
     if item.visible then
       within(name);visible[#visible+1]=name
@@ -153,7 +153,7 @@ local function assertHeaderBounds(context)
       bottom=p.posY+p.sizeY
     end
   end
-  for _,name in ipairs({'ServiceAlert','ViewAll','ReaderAllChannels','SettingsPanel','WarmSettingsPanel','IceSettingsPanel','ForestSettingsPanel','VioletSettingsPanel','WineSettingsPanel','GraphiteSettingsPanel','ComposePanel','WarmComposePanel','IceComposePanel','ForestComposePanel','VioletComposePanel','WineComposePanel','GraphiteComposePanel','Page','UnreadNotice'}) do
+  for _,name in ipairs({'ServiceAlert','ViewAll','ReaderAllChannels','SettingsPanel','WarmSettingsPanel','IceSettingsPanel','ForestSettingsPanel','VioletSettingsPanel','WineSettingsPanel','GraphiteSettingsPanel','ComposePanel','WarmComposePanel','IceComposePanel','ForestComposePanel','VioletComposePanel','WineComposePanel','GraphiteComposePanel','Page'}) do
     local item=w[name]
     if item and item.visible then assert(item.placement.posY>=bottom-1,context..': status rows overlap '..name) end
   end
@@ -193,9 +193,15 @@ local function assertReadingBounds()
     approx(panel.placement.sizeX,p.sizeX,name..' width not synchronized')
     approx(panel.placement.sizeY,p.sizeY,name..' height not synchronized')
   end
-  for _,name in ipairs({'ResizeHandle','ResizeGrip','Title','Compose','Clear','Settings','Status','ScrollTop','ScrollBottom','ScrollBar','Page','UnreadNotice','ViewAll','ViewPlayers','ViewSystem','ViewNpc','ViewCombat'}) do within(name) end
+  for _,name in ipairs({'ResizeHandle','ResizeGrip','Title','Compose','Clear','Settings','Status','ScrollTop','ScrollBottom','ScrollBar','Page','ViewAll','ViewPlayers','ViewSystem','ViewNpc','ViewCombat'}) do within(name) end
   assert(not mainForm.children.Previous and not mainForm.children.Next,'removed older/newer native buttons remain after resize')
+  assert(not mainForm.children.UnreadNotice,'removed footer unread resource remains after resize')
   assert(mainForm.children.Compose.visible and mainForm.children.Settings.visible and mainForm.children.Clear.visible,'clear, compose and settings should remain in the header')
+  if mainForm.children.ReaderUnread.visible then
+    separate('ReaderUnread','Clear');separate('ReaderUnread','Title');separate('ReaderUnread','DragHandle')
+    local unread,clear=mainForm.children.ReaderUnread.placement,mainForm.children.Clear.placement
+    assert(unread.posY==clear.posY and unread.posX+unread.sizeX<=clear.posX,'unread action does not precede Clear in the header')
+  end
   separate('Clear','Compose');separate('Compose','Settings');separate('Settings','Compact')
   separate('Title','Clear');separate('DragHandle','Clear');separate('DragHandle','Compose')
   local views={'ViewAll','ViewPlayers','ViewSystem','ViewNpc','ViewCombat'}
@@ -208,7 +214,7 @@ local function assertReadingBounds()
   if mainForm.children.ViewAll.visible then
     -- Channel filters remain available beside Search and More. Their real
     -- readable fonts must fit the row even when the window is narrowed.
-    assert(not mainForm.children.ReaderUnread.visible and not mainForm.children.ReaderChannels.visible,'secondary tools leaked onto the reading surface')
+    assert(mainForm.children.ReaderUnread.visible and not mainForm.children.ReaderChannels.visible,'top unread action is missing or secondary channel tool leaked')
     local category=mainForm.children.ViewAll.placement
     local channelBottom=category.posY+category.sizeY
     local toolY,toolBottom=nil,0
@@ -256,16 +262,16 @@ local function assertReadingBounds()
     assert(thumb.placement.posY>=0 and thumb.placement.posY+thumb.placement.sizeY<=slider.placement.sizeY,'resized thumb leaves track')
     if slider.placement.sizeY>1 then assert(thumb.placement.sizeY<slider.placement.sizeY,'short scrollbar has no thumb travel') end
     assert(mainForm.children.ScrollTop:IsVisibleEx() and mainForm.children.ScrollBottom:IsVisibleEx(),'overflow lost a matching top/bottom arrow')
-    separate('ScrollTop','ScrollBar');separate('ScrollBar','ScrollBottom');separate('ScrollBottom','Page');separate('ScrollBottom','UnreadNotice')
+    separate('ScrollTop','ScrollBar');separate('ScrollBar','ScrollBottom');separate('ScrollBottom','Page');separate('ScrollBottom','ReaderUnread')
     assert(mainForm.children.ScrollTop.values.button_label=='^' and mainForm.children.ScrollBottom.values.button_label=='v','scroll arrow glyphs are not symmetric')
     assert(bar.placement.posY+bar.placement.sizeY<=mainForm.children.ScrollBottom.placement.posY+1,'scroll track overlaps bottom arrow')
     for index=1,12 do separate('ScrollBottom','Line'..index);separate('ScrollBar','Line'..index);separate('ScrollTop','Line'..index) end
   else assert(not slider:IsVisibleEx() and not thumb:IsVisibleEx(),'hidden scrollbar leaked native children during resize') end
-  separate('Page','UnreadNotice')
+  separate('Page','ReaderUnread')
   local handle=mainForm.children.ResizeHandle
   local grip=handle.placement
   if handle.visible then
-    for _,name in ipairs({'ScrollTop','ScrollBottom','ScrollBar','Page','UnreadNotice'}) do
+    for _,name in ipairs({'ScrollTop','ScrollBottom','ScrollBar','Page'}) do
       local item=mainForm.children[name];local q=item.placement
       if item.visible then assert(q.posX+q.sizeX<=grip.posX or q.posY+q.sizeY<=grip.posY or grip.posX+grip.sizeX<=q.posX or grip.posY+grip.sizeY<=q.posY,name..' blocks resize handle: frame='..p.sizeX..'x'..p.sizeY..' control='..q.posX..','..q.posY..','..q.sizeX..','..q.sizeY..' grip='..grip.posX..','..grip.posY..','..grip.sizeX..','..grip.sizeY) end
     end
@@ -282,12 +288,7 @@ local function assertReadingBounds()
     assert(font and page.placement.sizeX>=font*units,'footer page caption cannot fit')
     assert(page.placement.posX<=24,'page caption did not reclaim the removed left button space')
     assert(page.placement.sizeY>=font,'condensed footer clips its readable page caption')
-    local notice=mainForm.children.UnreadNotice
-    if notice:IsVisibleEx() then
-      assert((notice.format or ''):find("color='0xFFFFD166'",1,true),'resized unread notice lost attention color')
-      assert(not (page.values.value or ''):find(__NEW_MESSAGES__,1,true),'unread count is still mixed into the muted page caption')
-      assert(notice.placement.posY==page.placement.posY and notice.placement.sizeY>=font,'unread notice left the compact footer row')
-    end
+    assert(not (page.values.value or ''):find(__NEW_MESSAGES__,1,true),'unread count is still mixed into the muted page caption')
   end
 end
 local function fontSize(name)
@@ -483,7 +484,7 @@ for _,realScale in ipairs({1,2}) do
     assert(fontSize('Title')>=16 and w.Compact.placement.sizeY>=28,'compact controls became too small with the reading width')
     assert(saved.windowWidth==storedWidth and saved.windowHeight==storedHeight,'collapsing replaced the reading-size preference')
     assert(not w.ResizeHandle.visible and not w.ResizeGrip.visible,'compact strip retained its resize corner')
-    for _,name in ipairs({'UnreadNotice','Page','ScrollTop','ScrollBottom','ScrollBar'}) do assert(not w[name]:IsVisibleEx(),'compact strip retained footer control: '..name) end
+    for _,name in ipairs({'ReaderUnread','Page','ScrollTop','ScrollBottom','ScrollBar'}) do assert(not w[name]:IsVisibleEx(),'compact strip retained footer control: '..name) end
     local moveX,moveY=compact.posX+50,compact.posY+30
     events.EVENT_DND_PICK_ATTEMPT{srcId=77,kbFlags=KBF_ALT,posX=100,posY=120}
     events.EVENT_DND_DRAG_TO{srcId=77,posX=100+50*realScale,posY=120+30*realScale}
@@ -594,7 +595,7 @@ local function composerBounds(expected)
   if w.Page.visible then
     assert(w.Page.placement.posY+w.Page.placement.sizeY<=card.posY,'reading footer enters bottom composer')
     for i=1,12 do local line=w['Line'..i];if line.visible then assert(line.placement.posY+line.placement.sizeY<=w.Page.placement.posY+1,'reading text enters paging/composer') end end
-    for _,item in ipairs({'ScrollTop','ScrollBottom','ScrollBar','UnreadNotice'}) do local q=w[item];if q.visible then assert(q.placement.posY+q.placement.sizeY<=card.posY,'reader scrolling control enters composer') end end
+    for _,item in ipairs({'ScrollTop','ScrollBottom','ScrollBar'}) do local q=w[item];if q.visible then assert(q.placement.posY+q.placement.sizeY<=card.posY,'reader scrolling control enters composer') end end
   end
   if expected then
     local rendered=w.ComposeState.values.value
@@ -664,7 +665,7 @@ local function serviceBounds(expected)
   assert(w.ServiceAlert.values.value:gsub('\n','')==expected,'service reason changed across banner wrap')
   separate('ServiceAlert','Status');separate('ServiceAlert','Title')
   for i=1,12 do separate('ServiceAlert','Line'..i) end
-  for _,name in ipairs({'SettingsPanel','ComposePanel','Page','UnreadNotice','ScrollTop','ScrollBottom','ScrollBar'}) do separate('ServiceAlert',name) end
+  for _,name in ipairs({'SettingsPanel','ComposePanel','Page','ScrollTop','ScrollBottom','ScrollBar'}) do separate('ServiceAlert',name) end
   local card=w.SettingsPanel.placement
   for _,name in ipairs({'FontLabel','DisplayLabel','ThemeLabel','ThemeSelect','ReaderOpacity','Restore','Refresh'}) do within(name,card) end
   local lines=0;for line in (w.ServiceAlert.values.value..'\n'):gmatch('(.-)\n') do
@@ -838,8 +839,8 @@ for _,viewport in ipairs({{480,1080,1},{600,1080,1},{480,300,1},{600,320,2}}) do
   assertOnscreen('narrow weighted settings footer');assertResizeAffordance()
 end
 
--- Paired endpoint arrows and separate page/unread labels retain their own
--- compact footer space at the largest font in narrow and normal windows.
+-- Paired endpoint arrows and the top new-message action stay independently
+-- reachable at the largest font in narrow and normal windows.
 for _,realScale in ipairs({1,2}) do
   for _,size in ipairs({{420,170},{700,390}}) do
     fresh(1920,1080,realScale);resize(size[1],size[2])
@@ -848,15 +849,51 @@ for _,realScale in ipairs({1,2}) do
     avatarSections={};CBReturnData.rows=rows;reload()
     assert(mainForm.children.ScrollTop.visible and mainForm.children.ScrollBottom.visible,'largest-font footer regression has no paired scroll arrows')
     click('ScrollTop');rows[#rows+1]={id='footer-unread',sourceId='666F6F7465722D756E72656164',channel=77,who='',orig='',zh='6E6577'};reload()
-    assert(mainForm.children.UnreadNotice:IsVisibleEx() and mainForm.children.UnreadNotice.values.value==__NEW_MESSAGES__..'1','narrow/normal footer lost its independent unread count: visible='..tostring(mainForm.children.UnreadNotice:IsVisibleEx())..' caption='..tostring(mainForm.children.UnreadNotice.values.value)..' page='..tostring(mainForm.children.Page.values.value)..' unread='..tostring(#((avatarSections[avatarKey] or {}).LB_Allods_ChatBridgeReader or {}).unread or {}))
+    assert(mainForm.children.ReaderUnread:IsVisibleEx() and mainForm.children.ReaderUnread.values.button_label==__NEW_MESSAGES__..'1','narrow/normal header lost its exact unread count')
+    assert(mainForm.children.ReaderUnread.textAttributes.color=='0xFFFFD166','header unread count lost attention color')
     assert(fontSize('Line1')==expectedFont(30,size[1]),'footer regression did not use largest reading font')
     assertReadingBounds();assertOnscreen('largest-font footer')
     reload();assertReadingBounds()
     click('Compose');assertReadingBounds();click('Compose');assertReadingBounds()
     click('Settings')
-    for _,name in ipairs({'Page','UnreadNotice','ScrollTop','ScrollBottom','ScrollBar'}) do assert(not mainForm.children[name]:IsVisibleEx(),'settings retained a footer control: '..name) end
+    for _,name in ipairs({'ReaderUnread','Page','ScrollTop','ScrollBottom','ScrollBar'}) do assert(not mainForm.children[name]:IsVisibleEx(),'settings retained a navigation control: '..name) end
     click('Settings');assertReadingBounds()
-    click('ScrollBottom');assert(not mainForm.children.UnreadNotice:IsVisibleEx(),'bottom navigation did not clear the now-visible unread notice');assertReadingBounds()
+    click('ReaderUnread');assert(mainForm.children.ReaderUnread:IsVisibleEx() and mainForm.children.ReaderUnread.values.button_label==__NEW_MESSAGES__..'0','top latest navigation did not clear visible unread or hid the zero-count button');assertReadingBounds()
+  end
+end
+
+
+-- Count width is reserved for all three digits, so a larger published
+-- backlog cannot relayout the header or push adjacent actions out of bounds.
+for _,realScale in ipairs({1,2}) do
+  for _,width in ipairs({420,700,875}) do
+    fresh(1920,1080,realScale);resize(width,500)
+    saved.showOriginal=false;saved.showNickname=false;saved.showChannel=false
+    CBReturnData.rows={{id='badge-start',sourceId='62616467652D7374617274',channel=77,who='',orig='',zh='7374617274'}}
+    avatarSections={};reload();click('ScrollTop')
+    local reserved=deep(mainForm.children.ReaderUnread.placement)
+    -- Collapse so appended rows do not become read merely by refreshing.
+    click('Compact')
+    for index=1,128 do
+      local id='unread-count-'..index
+      local source=(id:gsub('.',function(c) return string.format('%02X',c:byte()) end))
+      CBReturnData.rows[#CBReturnData.rows+1]={id=id,sourceId=source,channel=77,who='',orig='',zh='6E6577'}
+    end
+    reload()
+    -- Restore an explicit old anchor so expansion does not acknowledge the
+    -- newest rows before their top-button count and geometry can be checked.
+    local reader=avatarSections[avatarKey].LB_Allods_ChatBridgeReader
+    reader.anchors['all:all']={latest=false,id='badge-start',part=1}
+    saved.compact=false;reload()
+    local action=mainForm.children.ReaderUnread
+    local caption=action.values.button_label or ''
+    local count=tonumber(caption:sub(#__NEW_MESSAGES__+1))
+    assert(count and count>=100 and count<=128,'three-digit unread geometry fixture was not exercised')
+    assert(action.visible and action.textAttributes.color=='0xFFFFD166','three-digit top badge is hidden or lacks attention color')
+    assertHeaderBounds('three-digit unread width='..width..' scale='..realScale)
+    assert(action.placement.sizeX==reserved.sizeX,'three-digit unread count resized its button')
+    click('ReaderUnread')
+    assert((mainForm.children.Line1.visible or mainForm.children.Line2.visible) and avatarSections[avatarKey].LB_Allods_ChatBridgeReader.anchors['all:all'].latest,'three-digit unread action did not return to latest')
   end
 end
 
@@ -960,7 +997,7 @@ do
       'ViewAll','ViewPlayers','ViewSystem','ViewNpc','ViewCombat',
       'ReaderAllChannels','ReaderParty','ReaderGuild','ReaderWhisper','ReaderSearch','ReaderTools',
       'Status','Status2','Status3','Status4','Status5','Status6','Status7','Status8',
-      'Compose','Clear','Settings','ServiceAlert','Page','UnreadNotice','ScrollTop','ScrollBottom','ScrollBar','ResizeHandle','ResizeGrip'}) do
+      'Compose','Clear','Settings','ReaderUnread','ServiceAlert','Page','ScrollTop','ScrollBottom','ScrollBar','ResizeHandle','ResizeGrip'}) do
       assert(w[name] and not w[name]:IsVisibleEx(),context..': collapsed strip retained '..name)
     end
     for _,theme in ipairs(resizeThemes) do
@@ -1014,7 +1051,7 @@ do
 end
 print('PASS: screenshot guild advert and Russian nickname at font14/22/30, width420/700/1100 and pixel/virtual0.75/1/2; one physical line per native TextView, exact CP936 pagination, row heights/nonoverlap, top clear/version and compact decoration cleanup across timer/reload/restore')
 
-print('PASS: free corner resize, independent DND IDs, 1x/2x coordinates, live scaled fonts/frame, drop persistence/fresh VM, largest-font narrow/normal paired arrows and separate unread/page footer bounds with a clear corner gap, cancel rollback, min/max and small-screen bounds, lossless CP936 pagination, stable custom height, scaled font presets and composer, seven synchronized theme backdrops/corner targets, theme switches during drag and small-screen cards, unsupported/colliding DND hiding, persistent bottom compose errors, safe service banners in all modes, temporary cards with horizontal/vertical reading-height preservation, safe reload suspension, converter cancellation, removed width shortcut/default recovery and UI-only saved fields')
+print('PASS: free corner resize, independent DND IDs, 1x/2x coordinates, live scaled fonts/frame, drop persistence/fresh VM, largest-font narrow/normal paired arrows and top unread action and separate page footer bounds with a clear corner gap, cancel rollback, min/max and small-screen bounds, lossless CP936 pagination, stable custom height, scaled font presets and composer, seven synchronized theme backdrops/corner targets, theme switches during drag and small-screen cards, unsupported/colliding DND hiding, persistent bottom compose errors, safe service banners in all modes, temporary cards with horizontal/vertical reading-height preservation, safe reload suspension, converter cancellation, removed width shortcut/default recovery and UI-only saved fields')
 '''
 
 
