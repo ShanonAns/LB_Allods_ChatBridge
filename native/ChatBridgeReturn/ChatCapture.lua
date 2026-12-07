@@ -277,10 +277,18 @@ local function identity(p,source,body,objects,spans,capturedAtMs)
   elseif _G.CHAT_TYPE_NOTICE~=nil and channel==_G.CHAT_TYPE_NOTICE then channel=-10002
   elseif _G.CHAT_TYPE_DEBUG~=nil and channel==_G.CHAT_TYPE_DEBUG then channel=-10112
   elseif _G.CHAT_TYPE_EMOTE~=nil and channel==_G.CHAT_TYPE_EMOTE then channel=-10001 end
-  local envelope=tostring(channel).."\30"..who.."\30"..text(p.recipient).."\30"..tostring(p.isEcho==true)
-  if channel<=-10003 and channel>=-10006 then envelope="npc:"..channel.."\30"..who end
   local kind=messageKind(channel)
   if _G.CHAT_TYPE_WHISPER~=nil and channel==_G.CHAT_TYPE_WHISPER then kind="whisper" end
+  -- Echoes may omit sender, but recipient is never the sender's identity.
+  -- Resolve only a confirmed personal player echo, through the public API.
+  if who=="" and p.isEcho==true and (kind=="player" or kind=="whisper") and data.capture
+    and type(avatar)=="table" and type(avatar.GetId)=="function"
+    and type(object)=="table" and type(object.GetName)=="function" then
+    local ok,name=pcall(function() local id=avatar.GetId();return id~=nil and text(object.GetName(id)) or "" end)
+    if ok then who=boundedText(name) end
+  end
+  local envelope=tostring(channel).."\30"..who.."\30"..text(p.recipient).."\30"..tostring(p.isEcho==true)
+  if channel<=-10003 and channel>=-10006 then envelope="npc:"..channel.."\30"..who end
   local shard=kind=="whisper" and p.isEcho==true and recipientShard(p) or boundedText(p.shard)
   local nativeStyleKey=nil
   if data.capture and kind=="whisper" and type(family)=="table" and type(avatar)=="table"
@@ -462,7 +470,7 @@ local function nativeInteger(value,format)
   end
   return string.format("%.0f",value)
 end
-local reasonLabel
+local reasonLabel,itemWording
 local function itemTaken(p,capturedAtMs)
   if type(p)~="table" then return end
   if not data.capture then originalEvent(-10102,"","",capturedAtMs);return end
@@ -470,9 +478,10 @@ local function itemTaken(p,capturedAtMs)
   if not ok or name=="" or name:match("^%s*$") then failure("taken_item_text");return end
   local label=itemOpen..name..objectClose
   local itemId,world,play=itemLink(p.itemObject)
-  local spans={{start=#takenPrefix+1,length=#label,color=itemColor(p.itemObject),
+  local prefix,suffix=itemWording(true,p.actionType,takenPrefix)
+  local spans={{start=#prefix+1,length=#label,color=itemColor(p.itemObject),
     itemId=itemId,world=world,play=play}}
-  originalEvent(-10102,"",takenPrefix..label..itemQuantity(p.itemObject)..reasonLabel(p.actionType),capturedAtMs,spans,"item-taken")
+  originalEvent(-10102,"",prefix..label..itemQuantity(p.itemObject)..suffix,capturedAtMs,spans,"item-taken")
 end
 local function currencyChanged(p,capturedAtMs)
   if type(p)~="table" then return end
@@ -635,6 +644,27 @@ reasonLabel=function(actionType)
   local suffix=actionType:match("^ENUM_TakeItemActionType_([%w]+)$")
   return suffix and L[suffix] and (L.source..L[suffix]) or ""
 end
+-- Native TakeItem selects its sentence by BOTH event and actionType.
+-- Spell removal is item use, not a generic loss with "source: skill".
+-- Keep unknown reasons on the readable fallback instead of guessing an action.
+local itemActions={
+  usedItem="\196\227\202\185\211\195\193\203\163\186",
+  boughtItem="\196\227\185\186\194\242\193\203\163\186",
+  soldItem="\196\227\179\246\202\219\193\203\163\186",
+  discardedItem="\196\227\182\170\198\250\193\203\163\186",
+  expiredItem="\206\239\198\183\210\209\181\189\198\218\163\186",
+  questRemovedItem="\183\197\198\250\200\206\206\241\163\172\210\198\179\253\193\203\163\186",
+}
+local itemLossActions={Spell="usedItem",Vendor="soldItem",Drop="discardedItem",SelfAnnihilation="expiredItem",
+  QuestAbandon="questRemovedItem"}
+itemWording=function(gained,actionType,fallback)
+  local action=type(actionType)=="string" and actionType:match("^ENUM_TakeItemActionType_([%w]+)$") or nil
+  local key
+  if gained then key=action=="Vendor" and "boughtItem" or nil
+  elseif action then key=itemLossActions[action] end
+  if key then return itemActions[key],L.sentenceEnd end
+  return fallback,reasonLabel(actionType)
+end
 -- Native ScriptCommonUtility uses shared state/Common money resources. Only
 -- reuse the documented public resource/ValuedText surface; ChatLog's addon
 -- sentence resources are private to that addon and are not read here.
@@ -736,8 +766,10 @@ local function eventItem(p,stamp,prefix,source,party)
   end
   local label=itemOpen..name..objectClose
   local itemId,world,play=itemLink(p.itemObject)
+  local suffix=reasonLabel(p.actionType)
+  if not party then prefix,suffix=itemWording(false,p.actionType,prefix) end
   local spans={{start=#prefix+1,length=#label,color=itemColor(p.itemObject),itemId=itemId,world=world,play=play}}
-  originalEvent(-10102,who,prefix..label..itemQuantity(p.itemObject)..reasonLabel(p.actionType),stamp,spans,source)
+  originalEvent(-10102,who,prefix..label..itemQuantity(p.itemObject)..suffix,stamp,spans,source)
 end
 local function moneyEvent(p,stamp,sign,party)
   if gate(p,-10101,stamp,party and "partyLoot" or nil) then return end

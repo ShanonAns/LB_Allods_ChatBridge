@@ -38,15 +38,15 @@ public static class TranslationServices {
         if(draftReady)return "译文已就绪，但未能填入。请打开助手查看连接状态，或复制译文后手动粘贴。";
         provider=NormalizeProvider(provider);string name=DisplayName(provider);var failure=error as DeepSeekException;
         if(failure!=null) {
-            if(failure.Kind==TranslationFailureKind.RequestInterval)return name+" 请求过于频繁，请稍候重试；可打开助手查看服务状态。";
-            if(failure.Kind==TranslationFailureKind.QuotaExhausted&&provider==MyMemoryProvider)return "MyMemory 今日免费额度已用完，请稍后重试，或在助手服务设置中手动切换服务。";
-            if(failure.Kind==TranslationFailureKind.QuotaOrRateLimited&&provider!=DeepSeekProvider)return name+" 免费额度或请求频率受限，请稍后重试，或在助手服务设置中手动切换服务。";
-            if(provider==DeepSeekProvider&&failure.Status==401)return "DeepSeek 密钥无效，请打开助手，在服务设置中检查密钥后重试。";
-            if(provider==DeepSeekProvider&&failure.Status==402)return "DeepSeek 余额不足，请打开助手检查账户，或在服务设置中手动切换服务。";
-            if(failure.Status==429)return name+" 请求频率受限或服务繁忙，请稍后重试；可打开助手查看服务状态。";
-            return name+" 暂时无法连接，请稍后重试，或打开助手检查连接状态和服务设置。";
+            if(failure.Kind==TranslationFailureKind.RequestInterval)return name+" 请求过于频繁，请稍候重试；也可在游戏设置或助手服务设置中更换服务商。";
+            if(failure.Kind==TranslationFailureKind.QuotaExhausted&&provider==MyMemoryProvider)return "MyMemory 今日免费额度已用完。请更换服务商，或等待额度恢复后重新开始翻译。";
+            if(failure.Kind==TranslationFailureKind.QuotaOrRateLimited&&provider!=DeepSeekProvider)return name+" 免费额度或请求频率受限，请稍后重试，或在游戏设置或助手服务设置中更换服务商。";
+            if(provider==DeepSeekProvider&&failure.Status==401)return "DeepSeek 密钥无效。请在助手服务设置中检查密钥，或更换服务商后开始翻译。";
+            if(provider==DeepSeekProvider&&failure.Status==402)return "DeepSeek 余额不足。请检查账户，或更换服务商后开始翻译。";
+            if(failure.Status==429)return name+" 请求频率受限或服务繁忙，请稍后重试，或在游戏设置或助手服务设置中更换服务商。";
+            return name+" 翻译服务暂时无法访问，请检查网络或稍后重试；可在助手中测试翻译服务。";
         }
-        return "翻译未完成，请打开助手检查连接状态和服务设置后重试。";
+        return name+" 翻译未完成，请稍后重试，或在助手中测试翻译服务。";
     }
     public static async Task<string> Translate(string input,string provider,string key,CancellationToken cancellation=default(CancellationToken),TranslationCache cache=null) {
         cancellation.ThrowIfCancellationRequested();
@@ -400,6 +400,10 @@ public static class TranslationServices {
             string local=ComposeFailureMessage(new DeepSeekException(429,privateError,TranslationFailureKind.RequestInterval),provider);
             if(!local.Contains("请求过于频繁"))throw new Exception("Local interval failure lost its specific cause");
             string generic=ComposeFailureMessage(new IOException(privateError),provider);
+            if(generic.Contains("连接状态")||!generic.Contains("翻译服务"))throw new Exception("A provider failure was described as a game/helper disconnection");
+            string busy=ComposeFailureMessage(new DeepSeekException(429,privateError),provider);
+            string unavailable=ComposeFailureMessage(new DeepSeekException(500,privateError),provider);
+            if(!busy.Contains("更换服务商")||busy.Contains("连接状态")||!unavailable.Contains("网络")||unavailable.Contains("额度")||unavailable.Contains("更换服务商"))throw new Exception("Provider limit/network guidance lost the appropriate next action");
             string fill=ComposeFailureMessage(new IOException(privateError),provider,true);
             if(generic.Contains("PRIVATE")||fill.Contains("PRIVATE")||!fill.Contains("译文已就绪")||!fill.Contains("复制译文")||!fill.Contains("未能填入"))throw new Exception("Unknown/fill failure leaked details or lost completed translation");
         }

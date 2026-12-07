@@ -989,6 +989,10 @@ local function active()
   absent(__STATUS_NOT_STARTED__);absent(__STATUS_WAIT_CONNECTION__);absent(__STATUS_UNCONFIRMED__)
 end
 local function inactive(value) expect(value);absent(__STATUS_ACTIVE__);red() end
+local function serviceNotice(value)
+  expect(value);absent(__STATUS_ACTIVE__);absent(__STATUS_UNCONFIRMED__);absent(__STATUS_WAIT_CONNECTION__)
+  assert((mainForm.children.Status.format or ''):find("color='0xFFFFB45C'",1,true),'translation service issue was colored as a broken helper connection')
+end
 local function fresh(options)
   options=options or {};sequence=sequence+1;clockMs=1796083200000;avatarSections={}
   saved={fontSize=22,showOriginal=false,showNickname=false,showChannel=false,theme='native',inlineVersion=1,displayVersion=5,
@@ -1039,6 +1043,44 @@ end
 for _,value in ipairs({false,1,'true'}) do fresh{fields={capture=value}};inactive(__STATUS_NOT_STARTED__) end
 for _,value in ipairs({false,1,'true'}) do fresh{fields={assistantConnected=value}};inactive(__STATUS_WAIT_CONNECTION__) end
 fresh{omitConnected=true};inactive(__STATUS_WAIT_CONNECTION__)
+-- A service rejection is independent of the game-to-helper connection. A
+-- paused, fresh publication does not confirm a live duplex connection, but
+-- neither should it be presented as that connection failing. Expiry still
+-- wins over a cached service warning.
+local serviceReason=hex('fixture translation service limit')
+fresh{fields={serviceState='warning',serviceMessageGbk=serviceReason}}
+serviceNotice(__STATUS_CONNECTED_SERVICE__)
+fresh{fields={capture=false,assistantConnected=false,serviceState='error',serviceMessageGbk=serviceReason,queueState='paused'}}
+serviceNotice(__STATUS_PAUSED_SERVICE__);expect(__STATUS_QUEUE_PAUSED__)
+absent(__STATUS_CONNECTED_SERVICE__)
+-- A paused helper can acknowledge the game's timezone without claiming an
+-- active capture session. Only its bounded clipboard capability may select
+-- this independent clock anchor, and old/future anchors still expire.
+local gameOffset=28800000
+local pausedClock=1796083200000+gameOffset
+local function pausedServiceAnchor(anchor,token,extra)
+  local fields={capture=false,assistantConnected=false,gameClockConfirmed=false,
+    serviceState='error',serviceMessageGbk=serviceReason,queueState='paused',
+    clipboardSession=token or string.rep('a',32),clipboardGamePublishedAtMs=anchor}
+  for key,value in pairs(extra or {}) do fields[key]=value end
+  fresh{clockOffset=gameOffset,fields=fields}
+end
+pausedServiceAnchor(pausedClock);serviceNotice(__STATUS_PAUSED_SERVICE__);absent(__STATUS_CONNECTED_SERVICE__)
+tick(15,1000);serviceNotice(__STATUS_PAUSED_SERVICE__)
+tick(1,1000);inactive(__STATUS_UNCONFIRMED__)
+pausedServiceAnchor(pausedClock-16000);inactive(__STATUS_UNCONFIRMED__)
+pausedServiceAnchor(pausedClock+5001);inactive(__STATUS_UNCONFIRMED__)
+pausedServiceAnchor(pausedClock,'invalid');inactive(__STATUS_UNCONFIRMED__)
+pausedServiceAnchor(pausedClock,nil,{capture=true});inactive(__STATUS_UNCONFIRMED__)
+fresh{fields={capture=false,assistantConnected=false,serviceState='error',serviceMessageGbk=serviceReason,queueState='paused'}}
+tick(14,1000);serviceNotice(__STATUS_PAUSED_SERVICE__)
+CBReturnData.publishedAtMs=clockMs;CBReturnData.revision='paused-service-still-publishing';assert(loadfile(__BRIDGE__))()
+tick(14,1000);serviceNotice(__STATUS_PAUSED_SERVICE__)
+tick(2,1000);inactive(__STATUS_UNCONFIRMED__)
+fresh{fields={assistantConnected=false,serviceState='warning',serviceMessageGbk=serviceReason}}
+inactive(__STATUS_WAIT_CONNECTION__)
+fresh{fields={capture=false,serviceState='error',serviceMessageGbk='GG'}}
+inactive(__STATUS_NOT_STARTED__)
 fresh{omitTimestamp=true};inactive(__STATUS_UNCONFIRMED__)
 for _,invalid in ipairs({0,-1,1.25,'1796083200000',true,math.huge,0/0,9007199254740992}) do
   fresh{fields={publishedAtMs=invalid}};inactive(__STATUS_UNCONFIRMED__)
@@ -2071,6 +2113,8 @@ def main():
             '__STATUS_ACTIVE__': '自动翻译中', '__STATUS_NOT_STARTED__': '未开启翻译',
             '__STATUS_WAIT_CONNECTION__': '等待助手连接', '__STATUS_UNCONFIRMED__': '连接未确认',
             '__STATUS_INTERACTION_PAUSED__': '界面操作中', '__STATUS_QUEUE_SYNC_PAUSED__': '状态同步暂缓',
+            '__STATUS_CONNECTED_SERVICE__': '助手已连接 · 翻译服务提醒',
+            '__STATUS_PAUSED_SERVICE__': '翻译已暂停 · 查看服务提醒', '__STATUS_QUEUE_PAUSED__': '队列:已暂停',
             '__STATUS_QUEUE_STALE__': '队列:状态待刷新', '__STATUS_QUEUE_IDLE__': '队列:空闲',
             '__STATUS_OLDEST__': '最久', '__STATUS_USED__': '已用', '__STATUS_SECONDS__': '秒',
             '__STATUS_TITLE__': '标题', '__STATUS_RESIZE__': '右下角拉伸',

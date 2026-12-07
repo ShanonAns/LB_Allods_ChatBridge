@@ -228,7 +228,7 @@ public static class Bridge {
         lua.Append("}");
     }
     public static long UnixMilliseconds(DateTime value) {return (long)(value.ToUniversalTime()-new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc)).TotalMilliseconds;}
-    public static string Publish(string root, IList<Row> rows, bool capture, bool auto, int refreshSeconds=3, int gameFontSize=22, long settingsRevision=0, GameDraft draft=null,ComposeStatus compose=null,ServiceStatus service=null,IList<int> observedChannels=null,IList<int> hiddenChannels=null,long channelRevision=0,long highlightRevision=0,bool highlightEnabled=false,string highlightKeywords="",string highlightColor="gold",int queueCount=0,int queueCapacity=200,int oldestWaitSeconds=0,string queueState=null,bool showTimestamp=false,bool showChannel=true,bool showNickname=true,bool assistantConnected=false,long processingStartedAtMs=0,IList<Row> retainedRows=null,bool gameClockConfirmed=false,long gamePublishedAtMs=0,int historyLimit=MaximumHistoryRows,ReaderOptions notifications=null,string provider=TranslationServices.DefaultProvider,string providerAckRevision=null) {
+    public static string Publish(string root, IList<Row> rows, bool capture, bool auto, int refreshSeconds=3, int gameFontSize=22, long settingsRevision=0, GameDraft draft=null,ComposeStatus compose=null,ServiceStatus service=null,IList<int> observedChannels=null,IList<int> hiddenChannels=null,long channelRevision=0,long highlightRevision=0,bool highlightEnabled=false,string highlightKeywords="",string highlightColor="gold",int queueCount=0,int queueCapacity=200,int oldestWaitSeconds=0,string queueState=null,bool showTimestamp=false,bool showChannel=true,bool showNickname=true,bool assistantConnected=false,long processingStartedAtMs=0,IList<Row> retainedRows=null,bool gameClockConfirmed=false,long gamePublishedAtMs=0,int historyLimit=MaximumHistoryRows,ReaderOptions notifications=null,string provider=TranslationServices.DefaultProvider,string providerAckRevision=null,ReaderClipboardStatus clipboard=null) {
         string target=Addon(root);Plain(target);
         if(!OwnedMarker(target)) throw new IOException("请先安装 LB_Allods_ChatBridge。");
         DateTime publishedUtc=DateTime.UtcNow;long publishedAtMs=UnixMilliseconds(publishedUtc);
@@ -248,6 +248,16 @@ public static class Bridge {
         if(providerAckRevision!=null&&!Regex.IsMatch(providerAckRevision,@"\A[a-zA-Z0-9_-]{1,80}\z"))throw new IOException("翻译服务确认标识无效。");
         var lua=new StringBuilder("-- Generated data only; never contains API credentials.\nGlobal(\"CBReturnData\",{revision=\""+revision+"\",capture="+(capture?"true":"false")+",auto="+(auto?"true":"false")+",provider=\""+provider+"\",refreshSeconds="+refreshSeconds+",settingsRevision="+settingsRevision.ToString(CultureInfo.InvariantCulture)+",highlightRevision="+highlightRevision.ToString(CultureInfo.InvariantCulture)+",queueState=\""+queueState+"\",queueCount="+queueCount+",queueCapacity="+queueCapacity+",oldestWaitSeconds="+oldestWaitSeconds+",channelRevision="+channelRevision.ToString(CultureInfo.InvariantCulture));
         if(providerAckRevision!=null)lua.Append(",providerAckRevision=\"").Append(providerAckRevision).Append("\"");
+        if(clipboard!=null) {
+            if(!Regex.IsMatch(clipboard.Session??"",@"\A[a-f0-9]{32}\z"))throw new IOException("复制会话无效。");
+            lua.Append(",clipboardSession=\"").Append(clipboard.Session).Append("\"");
+            if(clipboard.GamePublishedAtMs<0||clipboard.GamePublishedAtMs>ChatObjects.MaximumSafeInteger)throw new IOException("复制会话时间无效。");
+            lua.Append(",clipboardGamePublishedAtMs=").Append(clipboard.GamePublishedAtMs.ToString(CultureInfo.InvariantCulture));
+            if(clipboard.Id!=null) {
+                if(!Regex.IsMatch(clipboard.Id,@"\A[a-f0-9]{32}\z")||!Regex.IsMatch(clipboard.State??"",@"\A(copied|failed|missing)\z"))throw new IOException("复制状态无效。");
+                lua.Append(",clipboardRequestId=\"").Append(clipboard.Id).Append("\",clipboardState=\"").Append(clipboard.State).Append("\"");
+            }
+        }
         lua.Append(",publishedAtMs=").Append(publishedAtMs.ToString(CultureInfo.InvariantCulture))
            .Append(",assistantConnected=").Append(capture&&assistantConnected?"true":"false")
            .Append(",processingStartedAtMs=").Append(processingStartedAtMs.ToString(CultureInfo.InvariantCulture))

@@ -8,6 +8,21 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 namespace ChatBridgeReturn {
+// The log carries only a bounded selection reference, never copied chat text.
+// Resolve it against this helper's current retained rows on the UI thread.
+public sealed class ReaderClipboardStatus {
+    public string Session=Guid.NewGuid().ToString("N"),Id,State;
+    public long GamePublishedAtMs;
+}
+public sealed class ReaderClipboardRequest {
+    static readonly Regex Wire=new Regex(@"CBRETURN\|CLIPBOARD\|(?<id>[a-f0-9]{32})\|(?<session>[a-f0-9]{32})\|(?<revision>[A-Za-z0-9_-]{1,80})\|(?<row>[A-Za-z0-9_-]{1,100})\|(?<mode>original|translation|both|name)\|(?<time>[0-9]{1,16})[ \t\r]*$",RegexOptions.Compiled);
+    public string Id,Session,Revision,RowId,Mode;public long GameTimeMs;
+    public static bool TryRead(string line,out ReaderClipboardRequest request) {
+        request=null;if(line==null||line.Length>700)return false;var match=Wire.Match(line);long time;
+        if(!match.Success||!Bridge.TryCapturedAt(match.Groups["time"].Value,out time)||time<=0)return false;
+        request=new ReaderClipboardRequest {Id=match.Groups["id"].Value,Session=match.Groups["session"].Value,Revision=match.Groups["revision"].Value,RowId=match.Groups["row"].Value,Mode=match.Groups["mode"].Value,GameTimeMs=time};return true;
+    }
+}
 // Favorites are explicit user selections; ordinary reception does not create a
 // second unbounded chat archive. Persist only display data, never live object IDs.
 public sealed class ReaderFavorite {
@@ -49,7 +64,7 @@ public static class ReaderLibrary {
     }
     public static string DisplayTime(long value) {try {return value>0?new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc).AddMilliseconds(value).ToLocalTime().ToString("MM-dd HH:mm:ss"):"时间未知";}catch(ArgumentOutOfRangeException) {return "时间未知";}}
     public static string CopyText(Row row,int mode) {
-        if(row==null)return "";if(mode==0)return row.original??"";if(mode==1)return String.IsNullOrWhiteSpace(row.chinese)?row.original??"":row.chinese;
+        if(row==null)return "";if(mode==3)return row.who??"";if(mode==0)return row.original??"";if(mode==1)return String.IsNullOrWhiteSpace(row.chinese)?row.original??"":row.chinese;
         string original=row.original??"",translated=row.chinese??"";return original+(String.IsNullOrWhiteSpace(translated)||translated==original?"":Environment.NewLine+translated);
     }
 }
@@ -61,6 +76,11 @@ public static class ReaderLibraryTests {
             var row=new Row {id="msg-fixture",who="Alice",recipient="Bob",shard="Server",session="game-123",original="Привет, traveler",chinese="你好，旅行者",channel=17,capturedAtMs=1796170000000L,objects="PRIVATE_LIVE_OBJECT_METADATA",direction="in"};
             Check(ReaderLibrary.Matches(row,"TRAVELER",17,"bob")&&!ReaderLibrary.Matches(row,"travel",18,"bob")&&!ReaderLibrary.Matches(row,"travel",17,"other"),"Reader filtering lost exact channel, participant, or case-insensitive query");
             Check(ReaderLibrary.CopyText(row,0)==row.original&&ReaderLibrary.CopyText(row,1)==row.chinese&&ReaderLibrary.CopyText(row,2)==row.original+Environment.NewLine+row.chinese,"Reader copy modes changed text");row.chinese=row.original;Check(ReaderLibrary.CopyText(row,2)==row.original,"Bilingual copy duplicated original-only message");
+            row.direction="out";row.who="Self sender";row.recipient="";Check(ReaderLibrary.CopyText(row,3)=="Self sender","Outgoing name copy used an empty recipient");row.recipient="Other player";Check(ReaderLibrary.CopyText(row,3)=="Self sender","Outgoing private name copy used its recipient");
+            ReaderClipboardRequest request;string copyWire="CBRETURN|CLIPBOARD|"+new string('a',32)+"|"+new string('b',32)+"|fixture_rev|msg-fixture|original|1796170000000";
+            Check(ReaderClipboardRequest.TryRead(copyWire,out request)&&request.RowId=="msg-fixture"&&request.Mode=="original","Clipboard reference request did not parse");
+            foreach(string invalid in new[]{copyWire+"|PRIVATE CHAT",copyWire.Replace("|original|","|send|"),copyWire.Replace("|msg-fixture|","|../private|"),copyWire.Replace("1796170000000","9007199254740992"),copyWire.Replace("1796170000000","0"),copyWire.Replace(new string('b',32),"old_session")})Check(!ReaderClipboardRequest.TryRead(invalid,out request),"Malformed clipboard reference accepted");
+            row.direction="in";row.who="Alice";row.recipient="Bob";
             Check(ReaderLibrary.DisplayTime(ChatObjects.MaximumSafeInteger)=="时间未知","Unrepresentable historical date crashed display");
             var favorites=new List<ReaderFavorite> {ReaderFavorite.From(row)};ReaderLibrary.Save(path,favorites);var loaded=ReaderLibrary.Load(path);Check(loaded.Count==1&&loaded[0].ToRow().original==row.original&&loaded[0].Direction=="in"&&!File.ReadAllText(path).Contains("PRIVATE_LIVE_OBJECT_METADATA"),"Favorites lost fields or persisted live object identity");
             for(int i=1;i<ReaderLibrary.MaximumFavorites;i++) {var copy=row.Clone();copy.id="favorite-"+i;favorites.Add(ReaderFavorite.From(copy));}ReaderLibrary.Save(path,favorites);string before=File.ReadAllText(path);favorites.Add(ReaderFavorite.From(new Row {id="overflow",original="one too many"}));bool rejected=false;try {ReaderLibrary.Save(path,favorites);}catch(IOException){rejected=true;}Check(rejected&&File.ReadAllText(path)==before,"Favorite cap replaced valid file");
@@ -72,10 +92,52 @@ public static class ReaderLibraryTests {
     }
 }
 public sealed partial class App {
+    ReaderClipboardStatus readerClipboard=new ReaderClipboardStatus();string readerClipboardRoot;
+    bool readerClipboardPublishPending;Action<string> readerClipboardWrite;
+    long readerClipboardGameTime;DateTime readerClipboardHeartbeatUtc=DateTime.MinValue,readerClipboardClockPublishedUtc=DateTime.MinValue;int readerClipboardEpoch=-1;
+    readonly HashSet<string> readerClipboardSeen=new HashSet<string>(StringComparer.Ordinal);readonly Queue<string> readerClipboardSeenOrder=new Queue<string>();
+    void EnsureReaderClipboardRoot(string root) {
+        if(String.Equals(root,readerClipboardRoot,StringComparison.OrdinalIgnoreCase))return;
+        readerClipboardRoot=root;readerClipboard=new ReaderClipboardStatus();ResetReaderClipboardHeartbeat();readerClipboardPublishPending=false;readerClipboardSeen.Clear();readerClipboardSeenOrder.Clear();
+    }
+    void ResetReaderClipboardHeartbeat() {readerClipboardGameTime=0;readerClipboardHeartbeatUtc=readerClipboardClockPublishedUtc=DateTime.MinValue;readerClipboardEpoch=-1;readerClipboard.GamePublishedAtMs=0;}
+    void UpdateReaderClipboardClock(DateTime now) {
+        double age=(now-readerClipboardHeartbeatUtc).TotalMilliseconds;
+        readerClipboard.GamePublishedAtMs=readerClipboardEpoch==captureEpoch&&readerClipboardGameTime>0&&age>=0&&age<=35000&&readerClipboardGameTime<=ChatObjects.MaximumSafeInteger-(long)age?readerClipboardGameTime+(long)age:0;
+    }
+    void ObserveReaderClipboardHeartbeat(string line,DateTime receivedUtc) {
+        var match=Regex.Match(line,@"CBRETURN\|HEARTBEAT\|([A-Za-z0-9_-]{1,80})\|[01]\|([0-9]{1,16})[ \t\r]*$");long time;
+        if(closing||currentRoot==null||!String.Equals(readerClipboardRoot,currentRoot,StringComparison.OrdinalIgnoreCase)||!match.Success||!IsActiveRevision(match.Groups[1].Value)||!Bridge.TryCapturedAt(match.Groups[2].Value,out time)||time<=0)return;
+        readerClipboardGameTime=time;readerClipboardHeartbeatUtc=receivedUtc;readerClipboardEpoch=captureEpoch;
+        if((receivedUtc-readerClipboardClockPublishedUtc).TotalSeconds>=10)readerClipboardPublishPending=true;
+    }
+    void PublishReaderClipboardReceipt() {
+        if(!readerClipboardPublishPending||currentRoot==null||closing||!String.Equals(readerClipboardRoot,currentRoot,StringComparison.OrdinalIgnoreCase))return;
+        try {RecordRevision(PublishRows(currentRoot,rows,capture.Checked),false);readerClipboardPublishPending=false;}
+        catch(IOException) {}catch(UnauthorizedAccessException) {}
+    }
+    void ObserveReaderClipboard(string line) {
+        ReaderClipboardRequest request;DateTime now=DateTime.UtcNow;
+        if(closing||currentRoot==null||!ReaderClipboardRequest.TryRead(line,out request)||!String.Equals(readerClipboardRoot,currentRoot,StringComparison.OrdinalIgnoreCase)||request.Session!=readerClipboard.Session||!IsActiveRevision(request.Revision)||readerClipboardEpoch!=captureEpoch)return;
+        double age=(now-readerClipboardHeartbeatUtc).TotalMilliseconds;
+        if(age<0||age>35000||Math.Abs(request.GameTimeMs-(readerClipboardGameTime+age))>15000||!readerClipboardSeen.Add(request.Id))return;
+        readerClipboardSeenOrder.Enqueue(request.Id);if(readerClipboardSeenOrder.Count>512)readerClipboardSeen.Remove(readerClipboardSeenOrder.Dequeue());
+        Row selected=rows.Find(delegate(Row row){return row.id==request.RowId;});
+        string value=ReaderLibrary.CopyText(selected,request.Mode=="original"?0:request.Mode=="translation"?1:request.Mode=="name"?3:2);
+        string state="missing";
+        if(!String.IsNullOrWhiteSpace(value)) {
+            try {if(readerClipboardWrite==null)throw new InvalidOperationException("Clipboard writer is unavailable.");readerClipboardWrite(value);state="copied";}
+            catch(System.Runtime.InteropServices.ExternalException) {state="failed";}
+            catch(System.Threading.ThreadStateException) {state="failed";}
+            catch(InvalidOperationException) {state="failed";}
+        }
+        readerClipboard.Id=request.Id;readerClipboard.State=state;readerClipboardPublishPending=true;PublishReaderClipboardReceipt();
+    }
     ReaderOptions readerNotifications;int readerHistoryLimit=80;bool readerSoundWhisper,readerSoundKeywords;string readerFavoritesFile;
     readonly HashSet<string> readerNotified=new HashSet<string>(StringComparer.Ordinal);readonly Queue<string> readerNotifiedOrder=new Queue<string>();
     DateTime readerLastSoundUtc=DateTime.MinValue;Action readerSoundAction;
     void InitializeReaderTools(UiPreferences preferences,string local) {
+        readerClipboardWrite=delegate(string value) {if(fixtureMode)throw new InvalidOperationException("Offline fixtures must inject a clipboard writer.");Clipboard.SetText(value);};
         readerNotifications=new ReaderOptions {social=preferences.NotifySocial,progress=preferences.NotifyProgress,partyLoot=preferences.NotifyPartyLoot};
         readerHistoryLimit=preferences.HistoryLimit==160||preferences.HistoryLimit==320?preferences.HistoryLimit:80;
         readerSoundWhisper=preferences.SoundWhisper;readerSoundKeywords=preferences.SoundKeywords;
@@ -149,6 +211,32 @@ public sealed partial class App {
             var failed=new Row {original="Synthetic failed original",who="Fixture",automatic=true,channel=77,id="failed-original",order=++buffer.OrderSequence};PreserveFailedOriginal(failed);var failure=Bridge.ReadRows(root).Find(delegate(Row r){return r.id==failed.id;});if(failure==null||failure.original!=failed.original||failure.chinese!=failed.original||failure.translationState!="failed")throw new InvalidOperationException("Terminal failure lost source text");
             Console.WriteLine("PASS: actual App publishes original before translation, same-ID replacement preserves order and snapshot, failed original retained, private alert once and outbound echo silent; no network");
         }finally {readerSoundWhisper=oldWhisper;readerSoundKeywords=oldKeywords;initialHighlightEnabled=oldHighlight;initialHighlightKeywords=oldWords;readerSoundAction=oldSound;readerLastSoundUtc=oldSoundTime;readerNotified.Clear();readerNotifiedOrder.Clear();foreach(string id in oldIds){readerNotified.Add(id);readerNotifiedOrder.Enqueue(id);}buffer.ClearQueue();translationCache.Clear();rows.Clear();rows.AddRange(previousRows);RecordRevision(PublishRows(root,rows,capture.Checked),false);}
+    }
+    void ReaderClipboardFixture(string root) {
+        var previousRows=Bridge.UpsertRows(new List<Row>(),rows);Action<string> previousWriter=readerClipboardWrite;bool oldCapture=capture.Checked,oldInitializing=initializing;
+        int writes=0;string copied=null;long gameNow=Bridge.UnixMilliseconds(DateTime.UtcNow)+8*60*60*1000L;
+        try {
+            rows.Clear();rows.Add(new Row {id="copy-fixture",who="本人",recipient="Other",original="Привет, traveler\nsource second line",chinese="你好，旅行者\n译文第二行",direction="out",channel=77});
+            readerClipboardWrite=delegate(string value){writes++;copied=value;};EnsureReaderClipboardRoot(root);RecordRevision(PublishRows(root,rows,capture.Checked),false);
+            ObserveReaderClipboardHeartbeat("CBRETURN|HEARTBEAT|"+publishedRevision+"|1|"+gameNow,DateTime.UtcNow);
+            PublishReaderClipboardReceipt();if(readerClipboard.GamePublishedAtMs<gameNow||!File.ReadAllText(Path.Combine(Bridge.Addon(root),"Initial.lua")).Contains("clipboardGamePublishedAtMs="))throw new InvalidOperationException("Independent confirmed clipboard clock was not published");
+            Func<string,string,string,long,string> wire=delegate(string id,string revision,string mode,long time){return "CBRETURN|CLIPBOARD|"+id+"|"+readerClipboard.Session+"|"+revision+"|copy-fixture|"+mode+"|"+time;};
+            string first=wire(Guid.NewGuid().ToString("N"),publishedRevision,"translation",gameNow);ObserveReaderClipboard(first);if(writes!=1||copied!=rows[0].chinese||readerClipboard.State!="copied")throw new InvalidOperationException("Translation reference did not copy its retained translation");ObserveReaderClipboard(first);if(writes!=1)throw new InvalidOperationException("Replayed request overwrote the clipboard");
+            ObserveReaderClipboard(wire(Guid.NewGuid().ToString("N"),publishedRevision,"original",gameNow));if(writes!=2||copied!=rows[0].original)throw new InvalidOperationException("Original after translation copied stale Chinese display text");
+            ObserveReaderClipboard(wire(Guid.NewGuid().ToString("N"),publishedRevision,"name",gameNow));if(writes!=3||copied!="本人")throw new InvalidOperationException("Self name did not copy sender identity");
+            ObserveReaderClipboard(wire(Guid.NewGuid().ToString("N"),publishedRevision,"both",gameNow));if(writes!=4||copied!=rows[0].original+Environment.NewLine+rows[0].chinese)throw new InvalidOperationException("Bilingual copy did not preserve multiline source");
+            ObserveReaderClipboard(wire(Guid.NewGuid().ToString("N"),"old_revision","original",gameNow));ObserveReaderClipboard(wire(Guid.NewGuid().ToString("N"),publishedRevision,"original",gameNow-16000));ObserveReaderClipboard(wire(Guid.NewGuid().ToString("N"),publishedRevision,"original",gameNow).Replace(readerClipboard.Session,new string('f',32)));if(writes!=4)throw new InvalidOperationException("Stale time, revision or foreign clipboard session was accepted");
+            initializing=true;capture.Checked=false;initializing=oldInitializing;ObserveReaderClipboardHeartbeat("CBRETURN|HEARTBEAT|"+publishedRevision+"|0|"+gameNow,DateTime.UtcNow);
+            ObserveReaderClipboard(wire(Guid.NewGuid().ToString("N"),publishedRevision,"original",gameNow));if(writes!=5||copied!=rows[0].original)throw new InvalidOperationException("Paused translation blocked an explicit reader copy");
+            readerClipboardWrite=delegate(string value){throw new System.Runtime.InteropServices.ExternalException("Synthetic clipboard lock");};ObserveReaderClipboard(wire(Guid.NewGuid().ToString("N"),publishedRevision,"name",gameNow));if(readerClipboard.State!="failed")throw new InvalidOperationException("Clipboard lock did not produce a manual-copy fallback receipt");
+            readerClipboardWrite=delegate(string value){writes++;copied=value;};string missing=wire(Guid.NewGuid().ToString("N"),publishedRevision,"original",gameNow).Replace("|copy-fixture|","|trimmed-row|");ObserveReaderClipboard(missing);if(readerClipboard.State!="missing"||writes!=5)throw new InvalidOperationException("Missing retained row copied unrelated content");
+            string file=Path.Combine(Bridge.Addon(root),"Initial.lua"),saved=file+".clipboard-fixture";File.Move(file,saved);Directory.CreateDirectory(file);
+            try {ObserveReaderClipboard(wire(Guid.NewGuid().ToString("N"),publishedRevision,"original",gameNow));if(!readerClipboardPublishPending||writes!=6)throw new InvalidOperationException("Failed receipt publication lost copied state");}
+            finally {Directory.Delete(file);File.Move(saved,file);}
+            PublishReaderClipboardReceipt();if(readerClipboardPublishPending||writes!=6||!File.ReadAllText(file).Contains("clipboardState=\"copied\""))throw new InvalidOperationException("Receipt retry rewrote clipboard or lost success");
+            readerClipboardHeartbeatUtc=DateTime.UtcNow.AddSeconds(-36);ObserveReaderClipboard(wire(Guid.NewGuid().ToString("N"),publishedRevision,"original",gameNow));if(writes!=6)throw new InvalidOperationException("Disconnected helper accepted a stale copy interaction");
+            Console.WriteLine("PASS: explicit reference-only game clipboard bridge resolves retained source independently of display, self sender and bilingual text; session/revision/time/heartbeat/replay checks, paused operation, locked/missing fallback and publication-only retry; injected clipboard, no user clipboard or network");
+        }finally {readerClipboardWrite=previousWriter;initializing=true;capture.Checked=oldCapture;initializing=oldInitializing;rows.Clear();rows.AddRange(previousRows);readerClipboard.Id=readerClipboard.State=null;readerClipboardPublishPending=false;ResetReaderClipboardHeartbeat();RecordRevision(PublishRows(root,rows,capture.Checked),false);}
     }
     void ShowReaderHistory(Action<Form> inspect=null) {
         List<ReaderFavorite> favorites;try {favorites=ReaderLibrary.Load(readerFavoritesFile);}catch(Exception ex) {MessageBox.Show(this,ex.Message,"收藏未读取",MessageBoxButtons.OK,MessageBoxIcon.Information);return;}

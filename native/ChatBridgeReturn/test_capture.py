@@ -480,8 +480,9 @@ all=records()
 assert(#all==4,'pickup source reasons or legitimate identical repeats were suppressed')
 local pickupReasons={hex(" \192\180\212\180\163\186\181\244\194\228"),hex(" \192\180\212\180\163\186\200\206\206\241"),hex(" \192\180\212\180\163\186\201\204\200\203"),hex("")}
 for index,row in ipairs(all) do
-  assert(row.channel==-10102 and row.who=='' and row.body=='C4E3BBF1B5C3C1CB20A1BECEEFC6B7A3BABDE4D6B8A1BF'..pickupReasons[index],'personal pickup source missing or stack count invented')
-  assert(row.spans=='10,14,FFFF8000,'..ITEM_QUALITY_EPIC..',1800000000123,123456','personal pickup lost item color/identity/current-session clocks')
+  local expected=index==3 and hex("\196\227\185\186\194\242\193\203\163\186\161\190\206\239\198\183\163\186\189\228\214\184\161\191\161\163") or 'C4E3BBF1B5C3C1CB20A1BECEEFC6B7A3BABDE4D6B8A1BF'..pickupReasons[index]
+  assert(row.channel==-10102 and row.who=='' and row.body==expected,'personal pickup action missing or stack count invented')
+  assert(row.spans==(index==3 and '11' or '10')..',14,FFFF8000,'..ITEM_QUALITY_EPIC..',1800000000123,123456','personal pickup lost item color/identity/current-session clocks')
   assert(row.capturedAtMs==expectedTime(pickupTime),'pickup event timestamp was invented')
 end
 assert(all[1].seq~=all[2].seq,'legitimate identical pickup ids conflated')
@@ -534,6 +535,33 @@ events.EVENT_AVATAR_ITEM_TAKEN{itemObject=pickup(1002)}
 all=records()
 assert(#all==2 and all[1].spans=='10,14,00000000,1001,1800000000123,123456'
   and all[2].spans=='10,14,00000000,1002,1800000000123,123456','pickup guessed identity from duplicate names')
+-- Native item actions must describe use/sale/discard, not generic losses.
+do
+  local actions={
+    {"Spell","\196\227\202\185\211\195\193\203\163\186"},
+    {"Vendor","\196\227\179\246\202\219\193\203\163\186"},
+    {"Drop","\196\227\182\170\198\250\193\203\163\186"},
+    {"SelfAnnihilation","\206\239\198\183\210\209\181\189\198\218\163\186"},
+    {"QuestAbandon","\183\197\198\250\200\206\206\241\163\172\210\198\179\253\193\203\163\186"},
+  }
+  local stack=itemLib.GetStackInfo
+  itemLib.GetStackInfo=function() return {count=4} end
+  for _,sample in ipairs(actions) do
+    clear();events.EVENT_AVATAR_ITEM_DROPPED{itemObject=pickup(ITEM_QUALITY_EPIC),actionType='ENUM_TakeItemActionType_'..sample[1]}
+    local rows=records();local label="\161\190\206\239\198\183\163\186\189\228\214\184\161\191"
+    assert(#rows==1 and rows[1].body==hex(sample[2]..label.."\161\1934\188\254\161\163"),'item action wording differs: '..sample[1])
+    assert(rows[1].spans==tostring(#sample[2]+1)..',14,FFFF8000,'..ITEM_QUALITY_EPIC..',1800000000123,123456','action prefix moved item identity/color: '..sample[1])
+    assert(rows[1].nativeStyle=='system_items_avatar','item action changed native category')
+  end
+  clear();events.EVENT_AVATAR_ITEM_TAKEN{itemObject=pickup(ITEM_QUALITY_EPIC),actionType='ENUM_TakeItemActionType_Spell'}
+  assert(records()[1].body:find(hex("\196\227\187\241\181\195\193\203 "),1,true)==1,'Spell acquisition was mistaken for item use')
+  for _,reason in ipairs({'FUTURE_REASON','Spell','ENUM_TakeItemActionType_Spell|junk'}) do
+    clear();events.EVENT_AVATAR_ITEM_DROPPED{itemObject=pickup(ITEM_QUALITY_EPIC),actionType=reason}
+    assert(records()[1].body:find(hex("\196\227\202\167\200\165\193\203 "),1,true)==1,'unknown item action guessed a use/sale')
+  end
+  itemLib.GetStackInfo=stack
+  print("PASS: direction-specific item use, purchase/sale, discard, expiry and quest abandonment; quantity, quality and identity retained, unknown actions do not guess")
+end
 local pickupMission=mission
 mission=nil
 clear();events.EVENT_AVATAR_ITEM_TAKEN{itemObject=pickup(ITEM_QUALITY_COMMON)}
@@ -889,6 +917,24 @@ local beforeObserved=#observed
 CBReturnData.capture=false;clear();plain('PRIVATE_OBSERVER');flush()
 assert(#observed==beforeObserved and count('SEEN2')==1,'paused capture called observer')
 CBReturnData.capture=true;CBReturnCaptureObserver=nil
+-- Only confirmed own player echoes may fill a missing sender from public identity.
+do
+  local oldId,oldName=avatar.GetId,object.GetName;local calls=0
+  avatar.GetId=function() return 424242 end
+  object.GetName=function(id) calls=calls+1;assert(id==424242);return 'SelfFixture' end
+  clear();events.EVENT_CHAT_MESSAGE{msg='empty-self-public',sender='',chatType=2,isEcho=true};flush()
+  assert(#records()==1 and records()[1].who==hex('SelfFixture') and records()[1].direction=='out','own public echo sender stayed empty')
+  clear();events.EVENT_CHAT_MESSAGE{msg='empty-self-private',sender='',chatType=CHAT_TYPE_WHISPER,isEcho=true,recipient='OtherFixture'};flush()
+  assert(#records()==1 and records()[1].who==hex('SelfFixture') and records()[1].recipient==hex('OtherFixture'),'own private sender became recipient')
+  local before=calls
+  clear();events.EVENT_CHAT_MESSAGE{msg='unnamed-incoming',sender='',chatType=2,isEcho=false};flush()
+  events.EVENT_CHAT_MESSAGE{msg='named-echo',sender='ConfirmedSender',chatType=2,isEcho=true};flush()
+  assert(#records()==2 and records()[1].who=='' and records()[2].who==hex('ConfirmedSender') and calls==before,'incoming/named echo identity was overwritten')
+  avatar.GetId=function() error('unavailable during login') end
+  clear();events.EVENT_CHAT_MESSAGE{msg='identity-unavailable',sender='',chatType=2,isEcho=true};flush()
+  assert(#records()==1 and records()[1].who=='','unavailable identity getter lost chat')
+  avatar.GetId,object.GetName=oldId,oldName
+end
 -- Native money is copper-based (10000 copper = 1 gold, 100 copper = 1 silver).
 -- Show denominations in live deltas and template values; no balance query.
 local moneyWords={prefix="\199\174\177\210\177\228\182\175\163\186",
@@ -937,7 +983,7 @@ VAL_OBJ_TYPE_ITEM=419;VAL_OBJ_TYPE_MEDAL=619
 mission={GetWorldTimeMs=function() return 1800000000123 end,GetPlayTimeMs=function() return 123456 end}
 clear()
 events.EVENT_AVATAR_ITEM_DROPPED{itemObject=linkedObject(1002),actionType='ENUM_TakeItemActionType_Vendor'}
-all=records();assert(#all==1 and all[1].channel==-10102 and all[1].body:find('C4E3CAA7C8A5C1CB20',1,true)==1 and all[1].spans=='10,14,00000000,1002,1800000000123,123456','item loss direction or identity lost')
+all=records();assert(#all==1 and all[1].channel==-10102 and all[1].body:find(hex("\196\227\179\246\202\219\193\203\163\186"),1,true)==1 and all[1].spans=='11,14,00000000,1002,1800000000123,123456','item sale direction or identity lost')
 assert(all[1].nativeStyle=='system_items_avatar','item loss native style lost')
 -- Optional sources are disabled before reading event fields/resources.
 CBReturnData.notifications=nil

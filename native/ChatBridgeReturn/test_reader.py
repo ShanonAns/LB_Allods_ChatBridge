@@ -364,13 +364,119 @@ do
   end
 end
 
--- The native editline supplies selectable literal text. No clipboard/send API.
+-- Manual fallback always reads the source row, independently of its display.
 fresh({row(1,'source body')});openMessage();click('ReaderCopyOriginal')
 assert(w.ReaderInput:GetText()=='source body' and w.ReaderInput.visible,'copy original is not selectable exact source')
 click('ReaderClose');openMessage();click('ReaderCopyTranslation');assert(w.ReaderInput:GetText()=='translated-1','copy translation differs')
 click('ReaderClose');openMessage();click('ReaderCopyBoth');assert(w.ReaderInput:GetText()=='source body | translated-1','copy bilingual differs')
 click('ReaderClose');openMessage();click('ReaderCopyName');assert(w.ReaderInput:GetText()=='Alice','copy counterpart differs')
 click('ReaderClose');openMessage();click('ReaderPeer');assert(text():find('translated-1',1,true),'peer filter lost selected row')
+do
+  local source=__COPY_RUSSIAN__..'\nsecond source line'
+  local translated=__COPY_CHINESE__..'\r\nsecond translated line'
+  local value=row(1,source);value.zh=hex(translated)
+  fresh({value});assert(not avatarConfigs.LB_Allods_ChatBridgeDisplay.showOriginal,'copy fixture unexpectedly shows source')
+  openMessage();click('ReaderCopyTranslation')
+  assert(w.ReaderInput:GetText()==__COPY_CHINESE__..' | second translated line','Cyrillic/Chinese copy translation differs')
+  click('ReaderClose');openMessage();click('ReaderCopyOriginal')
+  assert(w.ReaderInput:GetText()==__COPY_RUSSIAN__..' | second source line','hidden original reused last translated input')
+  click('ReaderClose');value.zh=hex(__COPY_CHINESE__..' changed');CBReturnData.revision='copy-new-translation';load()
+  openMessage();click('ReaderCopyOriginal');assert(w.ReaderInput:GetText()==__COPY_RUSSIAN__..' | second source line','same-ID translation refresh replaced copy source')
+  click('ReaderClose');click('Settings');click('Original');click('Settings');openMessage();click('ReaderCopyOriginal')
+  assert(w.ReaderInput:GetText()==__COPY_RUSSIAN__..' | second source line','source display toggle changed copy value')
+  click('ReaderClose');openMessage();click('ReaderCopyTranslation');click('ReaderClose')
+  local setText=w.ReaderInput.SetText
+  w.ReaderInput.SetText=function(self,text)
+    if text==__COPY_RUSSIAN__..' | second source line' then error('synthetic editline conversion failure') end
+    return setText(self,text)
+  end
+  openMessage();click('ReaderCopyOriginal');assert(w.ReaderInput:GetText()=='','failed original field update retained the previous Chinese translation')
+  w.ReaderInput.SetText=setText;click('ReaderClose');openMessage();click('ReaderCopyOriginal')
+  assert(w.ReaderInput:GetText()==__COPY_RUSSIAN__..' | second source line','original field could not recover after a transient setter failure')
+  click('ReaderClose');openMessage();click('ReaderCopyTranslation');click('ReaderClose')
+  w.ReaderInput.SetText=function(self,text)
+    if text==__COPY_RUSSIAN__..' | second source line' then return false end
+    return setText(self,text)
+  end
+  openMessage();click('ReaderCopyOriginal');assert(w.ReaderInput:GetText()=='','rejected original field update retained the previous Chinese translation')
+  w.ReaderInput.SetText=setText;events.EVENT_POS_CONVERTER_CHANGED()
+  assert(w.ReaderInput:GetText()==__COPY_RUSSIAN__..' | second source line','false-return setter marked rejected source input as ready')
+  -- Name-copy means the actual author, including outgoing party speech and
+  -- private echoes. Social/person actions continue to refer to the recipient.
+  value=row(1);value.direction='out';value.who=hex('OwnAuthor');value.recipient=hex('OtherPlayer')
+  fresh({value});openMessage();click('ReaderCopyName');assert(w.ReaderInput:GetText()=='OwnAuthor','outgoing name copied recipient instead of author')
+  value.recipient='';fresh({value});openMessage();click('ReaderCopyName');assert(w.ReaderInput:GetText()=='OwnAuthor','outgoing public-channel author copied empty recipient')
+  local previousAvatar,previousObject,previousMission=avatar,object,mission
+  avatar={GetId=function() return 42 end};object={GetName=function(id) assert(id==42);return 'VerifiedSelf' end}
+  mission={GetWorldTimeMs=function() return 1000000 end,GetPlayTimeMs=function() return 500000 end}
+  value.who='';value.session=hex('g-500000-1-1');fresh({value});openMessage();click('ReaderCopyName')
+  assert(w.ReaderInput:GetText()=='VerifiedSelf','current-session legacy own row did not use public avatar name')
+  value.session=hex('g-400000-1-1');fresh({value});openMessage();click('ReaderCopyName')
+  assert(w.ReaderInput:GetText()=='','old-session blank author guessed the current avatar name')
+  avatar,object,mission=previousAvatar,previousObject,previousMission
+end
+-- Only an explicit click emits a bounded IDs-only helper request. Clipboard
+-- execution is tested in the EXE suite; this Lua fixture never touches it.
+do
+  local oldClock=common.GetLocalDateTimeMs;local now=1796600000000
+  common.GetLocalDateTimeMs=function() return now end
+  local token=string.rep('a',32)
+  local function setup()
+    fresh({row(1,'private clipboard source')})
+    CBReturnData.clipboardSession=token;CBReturnData.clipboardGamePublishedAtMs=now;CBReturnData.publishedAtMs=now
+    CBReturnData.assistantConnected=true;load()
+  end
+  local function requests()
+    local values={};for _,line in ipairs(logs) do if line:find('CBRETURN|CLIPBOARD|',1,true) then values[#values+1]=line end end;return values
+  end
+  setup();assert(#requests()==0,'loading copied without a click');openMessage();click('ReaderCopyOriginal')
+  local first=state().clipboard
+  assert(first and first.state=='pending' and first.mode=='original' and w.ReaderHint.values.value==__COPY_PENDING__,'copy click did not await helper receipt')
+  local allowed={id=true,session=true,rowId=true,mode=true,state=true,elapsed=true,startedAtMs=true,open=true}
+  for key,value in pairs(first) do assert(allowed[key] and value~='private clipboard source' and value~='Alice','clipboard preferences persisted message text or an unbounded field') end
+  assert(requests()[1]=='CBRETURN|CLIPBOARD|'..first.id..'|'..token..'|reader-fixture|msg-1|original|'..string.format('%.0f',now),'clipboard request changed framing or leaked text')
+  ticks(2);assert(reloads>0,'pending copy modal blocked its receipt reload')
+  CBReturnData.clipboardRequestId=first.id;CBReturnData.clipboardState='copied';load()
+  assert(#requests()==1 and w.ReaderInput:GetText()=='private clipboard source' and w.ReaderHint.values.value==__COPY_DONE__,'matching receipt was not restored or reload resent copy')
+  click('ReaderClose');openMessage();click('ReaderCopyTranslation');local second=state().clipboard
+  assert(second.id~=first.id and second.mode=='translation' and w.ReaderHint.values.value==__COPY_PENDING__,'new copy reused nonce or stale success receipt')
+  load();assert(#requests()==2 and w.ReaderHint.values.value==__COPY_PENDING__,'old receipt overwrote a new request or reload reissued it')
+  CBReturnData.clipboardRequestId=second.id;CBReturnData.clipboardState='failed';load()
+  assert(w.ReaderInput:GetText()=='translated-1' and w.ReaderHint.values.value==__COPY_FAILED__,'failed helper copy lost manual fallback')
+  click('ReaderClose');openMessage();click('ReaderCopyBoth');local third=state().clipboard
+  CBReturnData.clipboardRequestId=third.id;CBReturnData.clipboardState='missing';load()
+  assert(w.ReaderInput:GetText()=='private clipboard source | translated-1' and w.ReaderHint.values.value==__COPY_MISSING__,'missing retained row hid manual fallback')
+  click('ReaderClose');load();assert(not w.ReaderInput.visible,'closed copy modal reopened from saved clipboard metadata')
+  setup();CBReturnData.capture=false;CBReturnData.assistantConnected=false;load();openMessage();click('ReaderCopyOriginal')
+  assert(#requests()==1,'paused translation blocked an otherwise fresh helper clipboard request')
+  local utc=now;now=utc+8*60*60*1000
+  setup();CBReturnData.capture=false;CBReturnData.assistantConnected=false;CBReturnData.publishedAtMs=utc
+  CBReturnData.gameClockConfirmed=false;CBReturnData.gamePublishedAtMs=0;load();openMessage();click('ReaderCopyOriginal')
+  assert(#requests()==1 and state().clipboard.state=='pending','paused clipboard compared local game time to UTC instead of its independent confirmed anchor')
+  now=utc
+  setup();CBReturnData.clipboardGamePublishedAtMs=0;CBReturnData.gameClockConfirmed=true;CBReturnData.gamePublishedAtMs=now;load();openMessage();click('ReaderCopyOriginal')
+  assert(#requests()==1,'confirmed active game clock did not provide a clipboard freshness fallback')
+  setup();CBReturnData.clipboardGamePublishedAtMs=0;CBReturnData.gameClockConfirmed=false;load();openMessage();click('ReaderCopyOriginal')
+  assert(#requests()==0,'unconfirmed game clock emitted an automatic clipboard request')
+  setup();CBReturnData.clipboardGamePublishedAtMs=now+6000;load();openMessage();click('ReaderCopyOriginal')
+  assert(#requests()==0,'unconfirmed future clipboard clock anchor emitted a request')
+  setup();click('ReaderSearch');w.ReaderInput:SetText('private clipboard source');click('ReaderApply')
+  openMessage();click('ReaderCopyOriginal');ticks(2);assert(reloads>0,'search result copy blocked its helper receipt reload')
+  local searched=state().clipboard;CBReturnData.clipboardRequestId=searched.id;CBReturnData.clipboardState='copied';load()
+  assert(w.ReaderHint.values.value==__COPY_DONE__ and w.ReaderInput:GetText()=='private clipboard source','search copy lost its exact row or receipt')
+  setup();openMessage();click('ReaderPeer');openMessage();click('ReaderCopyOriginal');ticks(2)
+  assert(reloads>0,'person-filtered copy blocked its helper receipt reload')
+  setup();openMessage();click('ReaderCopyOriginal');ticks(20)
+  assert(state().clipboard.state=='failed' and w.ReaderHint.values.value==__COPY_FAILED__,'clipboard timeout claimed success or remained pending')
+  setup();openMessage();click('ReaderCopyOriginal');CBReturnData.clipboardSession=string.rep('b',32);load()
+  assert(state().clipboard.state=='failed' and #requests()==1,'new helper session reused or resent old clipboard request')
+  setup();CBReturnData.publishedAtMs=now-120000;CBReturnData.clipboardGamePublishedAtMs=now-120000;load();openMessage();click('ReaderCopyOriginal')
+  assert(#requests()==0 and w.ReaderInput:GetText()=='private clipboard source','stale helper emitted clipboard request or lost manual copy')
+  setup();CBReturnData.clipboardSession=nil;load();openMessage();click('ReaderCopyOriginal');assert(#requests()==0,'missing helper capability emitted clipboard request')
+  for _,line in ipairs(logs) do assert(not line:find('private clipboard source',1,true) and not line:find('Alice',1,true),'copy text or author escaped through logs') end
+  common.GetLocalDateTimeMs=oldClock
+end
+print('PASS: hidden-source and author copy, Cyrillic/Chinese multiline separation, stale editline clearing, explicit ID-only clipboard requests, independent paused game-clock anchor, search/person receipt reloads, nonce/session isolation and manual fallback without clipboard access')
 -- Never reinterpret opaque UniqueId text as a live object identity.
 local socialCalls={}
 avatar={GetId=function() return 100 end};unit={GetPlayerShardName=function() return 'ShardA' end}
@@ -651,6 +757,13 @@ def main():
         text = text.replace('__NEW_BADGE__', fixture.lua_bytes('新消息'.encode('gbk')))
         text = text.replace('__EXPAND__', fixture.lua_bytes('展开'.encode('gbk')))
         text = text.replace('__NEW_MESSAGES__', fixture.lua_bytes('新消息：'.encode('gbk')))
+        for key, caption in {
+            'RUSSIAN': 'Привет, путешественник', 'CHINESE': '你好，旅行者',
+            'PENDING': '正在复制到剪贴板…', 'DONE': '已复制到剪贴板。',
+            'FAILED': '复制未完成，请选中文本后按 Ctrl+C。',
+            'MISSING': '消息已不在助手记录中，请选中文本后按 Ctrl+C。',
+        }.items():
+            text = text.replace('__COPY_' + key + '__', fixture.lua_bytes(caption.encode('gbk')))
         for key, caption in {'PRIVATE': '私聊', 'PARTY': '队伍', 'GUILD': '公会', 'CUSTOM': '自定义', 'PEER': '查看此人消息'}.items():
             text = text.replace('__CHANNEL_' + key + '__', fixture.lua_bytes(caption.encode('gbk')))
         text = text.replace('__MEDAL_OPEN__', fixture.lua_bytes('【成就：'.encode('gbk')))

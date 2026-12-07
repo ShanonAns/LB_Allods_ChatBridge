@@ -490,6 +490,7 @@ for _,realScale in ipairs({1,2}) do
     CBReturnData.serviceState='error';CBReturnData.serviceMessageGbk=__SERVICE_ERROR_HEX__;reload()
     assert(mainForm.placement.sizeX<=360,'compact service warning expanded to the full reader width')
     within('Title');within('Compact');separate('Title','Compact')
+    assert(mainForm.children.Title.format:find("color='0xFFFFD391'",1,true),'compact service rejection looks like a helper connection failure')
     CBReturnData.serviceState=nil;CBReturnData.serviceMessageGbk=nil
     click('Compact')
     approx(mainForm.placement.sizeX,expanded.sizeX,'expanded width after compact reload/drag')
@@ -665,6 +666,7 @@ end
 for _,viewport in ipairs({{1920,1080},{600,320},{480,300}}) do
   fresh(viewport[1],viewport[2]);CBReturnData.serviceState='error';CBReturnData.serviceMessageGbk=__SERVICE_ERROR_HEX__
   reload();assertOnscreen('service reading banner');serviceBounds(__SERVICE_ERROR__)
+  assert(mainForm.children.ServiceAlert.format:find("color='0xFFFFD391'",1,true),'quota/key service rejection looks like a helper connection failure')
   for _,name in ipairs({'Settings','Compose'}) do
     click(name);assertOnscreen('service '..name);serviceBounds(__SERVICE_ERROR__)
     click(name);assertOnscreen('service '..name..' close');serviceBounds(__SERVICE_ERROR__)

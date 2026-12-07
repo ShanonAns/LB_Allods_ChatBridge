@@ -1845,7 +1845,12 @@ local statusPublishedAt=data.publishedAtMs
 -- helper's explicit acknowledgement may select a same-game-clock anchor;
 -- never estimate an offset from loading an arbitrary, possibly old snapshot.
 local statusClockPublishedAt=statusPublishedAt
-if data.gameClockConfirmed==true then statusClockPublishedAt=data.gamePublishedAtMs end
+if data.gameClockConfirmed==true then
+  statusClockPublishedAt=data.gamePublishedAtMs
+elseif data.capture~=true and composeId(data.clipboardSession)
+  and safeInteger(data.clipboardGamePublishedAtMs,1) then
+  statusClockPublishedAt=data.clipboardGamePublishedAtMs
+end
 local statusLoadedWall=statusWallMs()
 local statusInitialAge=nil
 if safeInteger(statusPublishedAt,1) and safeInteger(statusClockPublishedAt,1)
@@ -1877,11 +1882,17 @@ local function statusParts()
       or reader.dialog~=nil or reader.query~="" or reader.peer~=nil or settingsOpen
       or (compose.open and compose.pendingId==nil) or draftAttempt or drag~=nil or tooltipBinding~=nil)
   local running=fresh and data.capture==true and data.assistantConnected==true
+  -- A current service failure can pause capture without losing the helper's
+  -- ability to publish. It is not a failed game connection. Never promote a
+  -- paused publication into an acknowledged connection, or hide stale data.
+  local serviceNotice=(data.serviceState=="error" or data.serviceState=="warning") and statusBytes(data.serviceMessageGbk)~=nil
   local mode=not fresh and interactionPaused and bytes("BDE7C3E6B2D9D7F7D6D0")
     or not fresh and bytes("C1ACBDD3CEB4C8B7C8CF")
+    or data.capture~=true and serviceNotice and bytes("B7ADD2EBD2D1D4DDCDA320A1A420B2E9BFB4B7FECEF1CCE1D0D1")
     or data.capture~=true and bytes("CEB4BFAAC6F4B7ADD2EB")
-    or not running and bytes("B5C8B4FDD6FACAD6C1ACBDD3") or bytes("D7D4B6AFB7ADD2EBD6D0")
-  local color=(not fresh and interactionPaused) and "0xFFFFB45C" or running and "0xFF72D5A4" or "0xFFFF8787"
+    or not running and bytes("B5C8B4FDD6FACAD6C1ACBDD3")
+    or serviceNotice and bytes("D6FACAD6D2D1C1ACBDD320A1A420B7ADD2EBB7FECEF1CCE1D0D1") or bytes("D7D4B6AFB7ADD2EBD6D0")
+  local color=(not fresh and interactionPaused or fresh and serviceNotice and (data.capture~=true or running)) and "0xFFFFB45C" or running and "0xFF72D5A4" or "0xFFFF8787"
   if saveFailed then mode=bytes("C9E8D6C3B1A3B4E6CAA7B0DC");color="0xFFFFB45C" end
   local state=data.queueState
   if state~="idle" and state~="waiting" and state~="processing" and state~="paused" then state=data.capture and "idle" or "paused" end
@@ -1948,7 +1959,7 @@ function reader.validId(id) return type(id)=="string" and #id>0 and #id<=100 and
 function reader.save()
   local unread={}
   for id,value in pairs(reader.unread) do if #unread<512 and reader.validId(id) then unread[#unread+1]={id=id,channel=value.channel,private=value.private==true} end end
-  reader.storageOk=preferenceConfig.write(reader.section,{version=1,seen=reader.seenOrder,unread=unread,anchors=reader.anchors,filter=reader.filter,channels=reader.channels or "",opacity=reader.opacity,locked=reader.locked,currentOnly=reader.currentOnly})
+  reader.storageOk=preferenceConfig.write(reader.section,{version=1,seen=reader.seenOrder,unread=unread,anchors=reader.anchors,filter=reader.filter,channels=reader.channels or "",opacity=reader.opacity,locked=reader.locked,currentOnly=reader.currentOnly,clipboard=reader.clipboard})
 end
 function reader.remember(id)
   if not reader.validId(id) or reader.seen[id] then return false end
@@ -1984,6 +1995,14 @@ do
     if settings.view~="players" then reader.filter="all" end
   end
   if reader.restored then
+    local request=value.clipboard
+    if type(request)=="table" and composeId(request.id) and reader.validId(request.rowId)
+      and (request.mode=="original" or request.mode=="translation" or request.mode=="both" or request.mode=="name")
+      and (request.state=="pending" or request.state=="copied" or request.state=="failed" or request.state=="missing") then
+      reader.clipboard={id=request.id,session=composeId(request.session) and request.session or "",rowId=request.rowId,mode=request.mode,state=request.state,
+        elapsed=number(request.elapsed,0,0,20),startedAtMs=number(request.startedAtMs,0,0,9007199254740991),open=request.open==true}
+      reader.restoreClipboard=true
+    end
     for _,id in ipairs(type(value.seen)=="table" and value.seen or {}) do reader.remember(id) end
     for _,entry in ipairs(type(value.unread)=="table" and value.unread or {}) do if type(entry)=="table" and reader.seen[entry.id] and type(entry.channel)=="number" then reader.unread[entry.id]={channel=entry.channel,private=entry.private==true} end end
     for key,entry in pairs(type(value.anchors)=="table" and value.anchors or {}) do
@@ -2087,11 +2106,11 @@ function reader.compactTitle(count)
   local hasWarning=hasError or state=="warning" or settings.providerNotice~=nil
   if count>0 then
     local text=bytes("D0C2CFFBCFA2A3BA")..count
-    if hasError then text=text.." | "..bytes("B7FECEF1B4EDCEF3")
+    if hasError then text=text.." | "..bytes("B7FECEF1D0E8B4A6C0ED")
     elseif hasWarning then text=text.." | "..bytes("B7FECEF1CCE1D0D1") end
-    return text,hasError and "0xFFFFB4B4" or hasWarning and "0xFFFFD391" or uiColors().accent
+    return text,hasWarning and "0xFFFFD391" or uiColors().accent
   end
-  if hasError then return bytes("B7ADD2EBB7FECEF1D2ECB3A3"),"0xFFFFB4B4" end
+  if hasError then return bytes("B7ADD2EBB7FECEF1D0E8B4A6C0ED"),"0xFFFFD391" end
   if hasWarning then return bytes("B7ADD2EBB7FECEF1CCE1D0D1"),"0xFFFFD391" end
   if providerControl.request then return bytes("B7ADD2EBC7D0BBBBD6D0"),uiColors().accent end
   return bytes("D0C2CFFBCFA2A3BA").."0",uiColors().accent
@@ -2135,6 +2154,7 @@ function reader.input()
   return nil
 end
 function reader.open(mode,row,value)
+  if reader.clipboard and mode~="copy" then reader.clipboard.open=false;reader.save() end
   reader.dialog=mode;reader.selected=row or reader.selected;reader.inputReady=false;reader.notice=""
   reader.inputValue=value or (mode=="search" and reader.query or mode=="channels" and reader.channels or "")
   settingsOpen=false;themeMenuOpen=false;compose.open=false;saveCompose();render()
@@ -2159,12 +2179,101 @@ function reader.canSocial(row)
   local ok,localShard=pcall(function() return userMods.FromWString(unit.GetPlayerShardName(avatar.GetId())) end)
   return ok and type(localShard)=="string" and localShard~="" and localShard==shard
 end
-function reader.copy(mode)
-  local row=reader.selected or {};local original=bytes(row.orig or "");local translated=bytes(row.zh or "")
+function reader.copyValue(row,mode)
+  row=row or {};local original=bytes(row.orig or "");local translated=bytes(row.zh or "")
   if translated=="" then translated=original end
-  local value=mode=="original" and original or mode=="translation" and translated or mode=="name" and (reader.peerInfo(row) or "")
-    or original..(original~=translated and (" | "..translated) or "")
+  if mode=="original" then return original
+  elseif mode=="translation" then return translated
+  elseif mode=="name" then
+    -- Copy the author. Counterpart selection is only for person/social tools;
+    -- an outgoing public-channel message normally has no recipient at all.
+    local author=bytes(row.who or "")
+    if author~="" then return author end
+    if row.direction=="out" and reader.currentSession~="" and bytes(row.session or "")==reader.currentSession
+      and type(avatar)=="table" and type(avatar.GetId)=="function" and type(object)=="table" and type(object.GetName)=="function" then
+      local ok,name=pcall(function() return userMods.FromWString(object.GetName(avatar.GetId())) end)
+      if ok and type(name)=="string" and #name<=240 and not name:find("[%z\1-\31\127]") then return name end
+    end
+    return ""
+  end
+  return original..(original~=translated and (" | "..translated) or "")
+end
+function reader.clipboardNotice()
+  local request=reader.clipboard
+  if not request then return bytes("D6FACAD6D4DDB2BBBFC9D3C3A3ACC7EBD1A1D6D0CEC4B1BEBAF3B0B4204374726C2B43A1A3") end
+  if request.state=="copied" then return bytes("D2D1B8B4D6C6B5BDBCF4CCF9B0E5A1A3") end
+  if request.state=="pending" then return bytes("D5FDD4DAB8B4D6C6B5BDBCF4CCF9B0E5A1AD") end
+  if request.state=="missing" then return bytes("CFFBCFA2D2D1B2BBD4DAD6FACAD6BCC7C2BCD6D0A3ACC7EBD1A1D6D0CEC4B1BEBAF3B0B4204374726C2B43A1A3") end
+  return bytes("B8B4D6C6CEB4CDEAB3C9A3ACC7EBD1A1D6D0CEC4B1BEBAF3B0B4204374726C2B43A1A3")
+end
+function reader.clipboardAge()
+  -- This helper-confirmed anchor uses the game's clock even while online
+  -- translation is paused. Its timezone need not match the EXE's UTC clock.
+  local sample=data.clipboardGamePublishedAtMs;local now=statusWallMs()
+  if composeId(data.clipboardSession) and safeInteger(sample,1) and now and sample<=now+5000 then
+    local loadedAge=statusLoadedWall and math.max(0,statusLoadedWall-sample) or 0
+    return math.max(0,now-sample,loadedAge+ticks*1000)
+  end
+  if data.gameClockConfirmed==true then return statusAgeMs() end
+end
+function reader.syncClipboard()
+  local request=reader.clipboard;if not request then return end
+  local previous=reader.notice
+  if request.session~=data.clipboardSession then
+    local changed=request.state~="failed" or request.open
+    request.state="failed";request.open=false;reader.restoreClipboard=false;if changed then reader.save() end;return false
+  end
+  if request.state=="pending" then
+    local receipt=data.clipboardRequestId==request.id and data.clipboardState or nil
+    local now=statusWallMs();local age=request.elapsed or 0
+    if now and request.startedAtMs>0 and now>=request.startedAtMs then age=math.max(age,(now-request.startedAtMs)/1000) end
+    if receipt=="copied" or receipt=="failed" or receipt=="missing" then request.state=receipt;reader.save()
+    elseif age>=20 then request.state="failed";reader.save() end
+  end
+  if reader.restoreClipboard then
+    reader.restoreClipboard=false
+    if request.open and not settings.compact then
+      for _,row in ipairs(data.rows or {}) do
+        if row.id==request.rowId then
+          reader.selected=row;reader.dialog="copy";reader.inputReady=false
+          reader.inputValue=reader.copyValue(row,request.mode):gsub("[\r\n]+"," | "):sub(1,15000)
+          settingsOpen=false;themeMenuOpen=false;compose.open=false;break
+        end
+      end
+    end
+  end
+  if not reader.restoreClipboard and reader.dialog~="copy" and request.open then request.open=false;reader.save() end
+  if reader.dialog=="copy" and request.open then reader.notice=reader.clipboardNotice() end
+  return previous~=reader.notice
+end
+function reader.copy(mode)
+  local row=reader.selected or {};local value=reader.copyValue(row,mode)
+  reader.clipboard=nil;reader.save()
   reader.open("copy",row,value:gsub("[\r\n]+"," | "):sub(1,15000))
+  if value=="" then reader.notice=bytes(mode=="name" and "B4CBCFFBCFA2C3BBD3D0BFC9B8B4D6C6B5C4C3FBD7D6A1A3" or "B4CBCFFBCFA2C3BBD3D0BFC9B8B4D6C6B5C4C4DAC8DDA1A3");reader.save();render();return end
+  local revision=data.revision;local age=reader.clipboardAge();local now=statusWallMs()
+  local available=composeId(data.clipboardSession) and now~=nil and age~=nil and age<=statusLeaseSeconds*1000
+    and reader.validId(row.id) and type(revision)=="string" and #revision>=1 and #revision<=80 and revision:match("^[%w_-]+$")
+    and (mode~="name" or bytes(row.who or "")~="")
+  if available and composeConfigOk then
+    -- Reuse the persisted 128-bit monotonic counter without changing the
+    -- compose request. Only IDs and the chosen copy mode enter the log.
+    local counter={unpack(compose.counter)};local index=4
+    while index>0 and counter[index]==4294967295 do counter[index]=0;index=index-1 end
+    if index>0 then
+      counter[index]=counter[index]+1;compose.counter=counter
+      if saveCompose() then
+        local id=string.format("%08x%08x%08x%08x",unpack(counter))
+        reader.clipboard={id=id,session=data.clipboardSession,rowId=row.id,mode=mode,state="pending",elapsed=0,startedAtMs=now,open=true}
+        reader.save();local ok,saved=preferenceConfig.read(reader.section)
+        if reader.storageOk and ok and type(saved)=="table" and type(saved.clipboard)=="table" and saved.clipboard.id==id then
+          local sent=pcall(function() common.LogInfo("common","CBRETURN|CLIPBOARD|"..id.."|"..data.clipboardSession.."|"..revision.."|"..row.id.."|"..mode.."|"..string.format("%.0f",now)) end)
+          if not sent then reader.clipboard.state="failed";reader.save() end
+        else reader.clipboard=nil end
+      end
+    end
+  end
+  reader.notice=reader.clipboardNotice();render()
 end
 function reader.medal(link)
   if not link or link.kind~=2 or type(mission)~="table" or type(medalsLib)~="table"
@@ -2337,7 +2446,14 @@ function reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
     if input then
       place(input,28,actionY,width-56,inputHeight);input:Show(true)
       pcall(function() input:SetTextAttributes(false,ws(""),{[ws("fontsize")]=tostring(uiFont(16,16)),[ws("color")]="0xFFFFFFFF"}) end)
-      if not reader.inputReady then pcall(function() input:SetText(ws(reader.inputValue or "")) end);reader.inputReady=true end
+      if not reader.inputReady then
+        local ok,result=pcall(function() return input:SetText(ws(reader.inputValue or "")) end)
+        reader.inputReady=ok and result~=false
+        if not reader.inputReady then
+          pcall(function() input:SetText(ws("")) end)
+          reader.notice=bytes("CEC4B1BEBFF2D4DDB2BBBFC9D3C3A3ACC7EBB9D8B1D5BAF3D6D8CAD4A1A3")
+        end
+      end
     end
     actionY=actionY+inputHeight+gap
   end
@@ -2419,6 +2535,7 @@ end
 render=function()
   providerControl.sync()
   local sessionChanged=reader.updateSession()
+  reader.syncClipboard()
   if sessionChanged then itemIcons.safeCall("reset",itemIcons.reset,reader.currentSession) end
   clearItemBindings()
   itemIcons.currentSession=reader.currentSession
@@ -2697,7 +2814,7 @@ render=function()
   for index,name in ipairs({"Status","Status2","Status3","Status4","Status5","Status6","Status7","Status8"}) do
     place(child(name),12,statusY+(index-1)*statusLineHeight,width-24,statusLineHeight)
   end
-  label("ServiceAlert",serviceLines,14,data.serviceState=="error" and "0xFFFFB4B4" or "0xFFFFD391")
+  label("ServiceAlert",serviceLines,14,"0xFFFFD391")
   place(child("ServiceAlert"),16,57+header.brandReserve+header.statusExtra+header.extra,width-32,math.max(1,serviceHeight))
   local alert=child("ServiceAlert");if alert then alert:Show(serviceText~=nil) end
   local filterWidth=math.floor((width-24-4*(#readingViews-1))/#readingViews)
@@ -3181,10 +3298,15 @@ local function timer()
       if compose.elapsed==360 then compose.state="timeout";render() end
     end
   end
+  if reader.clipboard and reader.clipboard.state=="pending" then
+    reader.clipboard.elapsed=math.min(20,(reader.clipboard.elapsed or 0)+1)
+    if reader.syncClipboard() then render() end
+  end
   if ticks%5==0 then heartbeat() end
   -- Do not interrupt reading, changing settings, or dragging the window.
-  local refreshDue=providerControl.refreshRetryPending or ((data.auto or providerControl.request~=nil) and (providerControl.reloadAttempts or 0)<2)
-  if refreshDue and refreshElapsed>=refreshSeconds and (reader.storageOk or (pageStart==nil and (page==nil or page==totalPages))) and not reader.dialog and reader.query=="" and not reader.peer and not settingsOpen and (not compose.open or compose.pendingId~=nil) and not draftAttempt and not drag and not tooltipBinding then refreshElapsed=0;if compose.pendingId then saveCompose() end;refresh() end
+  local clipboardPending=reader.clipboard and reader.clipboard.state=="pending"
+  local refreshDue=providerControl.refreshRetryPending or ((data.auto or providerControl.request~=nil or clipboardPending) and (providerControl.reloadAttempts or 0)<2)
+  if refreshDue and refreshElapsed>=refreshSeconds and (reader.storageOk or (pageStart==nil and (page==nil or page==totalPages))) and (not reader.dialog or clipboardPending and reader.dialog=="copy") and (clipboardPending or reader.query=="" and not reader.peer) and not settingsOpen and (not compose.open or compose.pendingId~=nil) and not draftAttempt and not drag and not tooltipBinding then refreshElapsed=0;if compose.pendingId then saveCompose() end;if clipboardPending then reader.save() end;refresh() end
 end
 -- Startup-only temporaries must not remain live in the main chunk. The
 -- game uses Lua 5.1's 200-local limit, which differs from our LuaJIT fixtures.

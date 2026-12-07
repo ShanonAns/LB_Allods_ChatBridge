@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Diagnostics;
@@ -211,9 +211,10 @@ public sealed partial class App : Form {
         var links=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true,Margin=Padding.Empty};
         links.Controls.Add(ProjectLink("版本下载与完整记录 ↗",Distribution.ProjectUrl+"/releases","打开已发布版本下载与更新记录"));links.Controls.Add(ProjectLink("反馈问题与建议 ↗",Distribution.ProjectUrl+"/issues","打开项目问题反馈"));project.Controls.Add(links);
         var changes=Card(body,"本次更新 · "+Distribution.Version);
-        changes.Controls.Add(Muted("补充货币数量上限、物品来源、成长红利和升级剩余，完善声望与灵魂经验提示；区分挚友、移动端在线及公会离开／移出，修正相关提示颜色。"));
+        changes.Controls.Add(Muted("支持游戏内一键复制名字、原文和译文；区分翻译服务受限与助手连接提醒，修正物品使用、购买、出售等提示。"));
         aboutHistory=Expandable(body,"历史更新记录");
         string[] versions={
+            "1.4.7 · 系统消息完善",
             "1.4.6 · 货币现有数量",
             "1.4.5 · 刷新稳定性与翻译恢复",
             "1.4.4 · 界面显示与文字换行",
@@ -234,6 +235,7 @@ public sealed partial class App : Form {
             "0.9.5–0.9.10 · 阅读外观与帮助",
         };
         string[] notes={
+            "补充货币数量上限、成长红利、升级剩余、声望与灵魂经验；完善好友、公会消息和相关颜色。",
             "特殊货币变动消息增加变动后的现有数量。",
             "修复标题与物品图标刷新闪烁，改善连接与翻译服务状态同步，服务恢复后重试未完成消息。",
             "修复游戏内界面无法正常显示的问题，改善窄窗口文字换行，保留版本号和顶部清屏按钮。",
@@ -269,12 +271,14 @@ public sealed partial class App : Form {
     void SelectProvider(string provider) {providerChoice.SelectedIndex=Array.IndexOf(TranslationServices.ProviderIds,TranslationServices.NormalizeProvider(provider));}
     void UpdateProvider() {bool deep=TranslationServices.RequiresKey(Provider);keyArea.Visible=deep;providerHint.Text=TranslationServices.Description(Provider);privacyNotice.Text="开始后，俄语／英语候选玩家聊天发送到 "+TranslationServices.DisplayName(Provider)+(deep?"，按账户用量计费；中文、其他文字脚本、系统及 NPC 保留原文。":"；不会自动转付费，中文、其他文字脚本、系统及 NPC 保留原文。");UpdateKeyState();ReflowReading();}
     string PublishRows(string root,IList<Row> values,bool enabled) {
+        EnsureReaderClipboardRoot(root);UpdateReaderClipboardClock(DateTime.UtcNow);
         GameDraft draft=enabled&&pendingDraft!=null&&DateTime.UtcNow<pendingDraftExpiresUtc&&String.Equals(root,pendingDraftRoot,StringComparison.OrdinalIgnoreCase)?pendingDraft:null;
         DateTime now=DateTime.UtcNow;string queueState=!enabled?"paused":activeAutomaticRow!=null?"processing":buffer.Count>0?"waiting":"idle";
         bool connected=HasGameConnection(root,enabled,now);long gamePublishedAtMs;bool gameClockConfirmed=TryGamePublicationClock(root,enabled,now,out gamePublishedAtMs);
         long processingStartedAtMs=enabled&&activeAutomaticRow!=null&&activeAutomaticStartedUtc!=DateTime.MinValue?Math.Min(Bridge.UnixMilliseconds(now),Bridge.UnixMilliseconds(activeAutomaticStartedUtc)):0;
         var retained=new List<Row>();
-        string revision=Bridge.Publish(root,values,enabled,true,(int)refreshSeconds.Value,(int)fontSize.Value,settingsRevision,draft,String.Equals(root,composeStatusRoot,StringComparison.OrdinalIgnoreCase)?composeStatus:null,String.Equals(root,serviceStatusRoot,StringComparison.OrdinalIgnoreCase)?serviceStatus:null,new List<int>(buffer.Channels.Keys),null,channelRevision,highlightRevision,initialHighlightEnabled,initialHighlightKeywords,initialHighlightColor,buffer.Count,buffer.Capacity,buffer.OldestWaitSeconds(now),queueState,initialShowTimestamp,initialShowChannel,initialShowNickname,connected,processingStartedAtMs,retained,gameClockConfirmed,gamePublishedAtMs,readerHistoryLimit,readerNotifications,Provider,gameProviderAckRevision);
+        string revision=Bridge.Publish(root,values,enabled,true,(int)refreshSeconds.Value,(int)fontSize.Value,settingsRevision,draft,String.Equals(root,composeStatusRoot,StringComparison.OrdinalIgnoreCase)?composeStatus:null,String.Equals(root,serviceStatusRoot,StringComparison.OrdinalIgnoreCase)?serviceStatus:null,new List<int>(buffer.Channels.Keys),null,channelRevision,highlightRevision,initialHighlightEnabled,initialHighlightKeywords,initialHighlightColor,buffer.Count,buffer.Capacity,buffer.OldestWaitSeconds(now),queueState,initialShowTimestamp,initialShowChannel,initialShowNickname,connected,processingStartedAtMs,retained,gameClockConfirmed,gamePublishedAtMs,readerHistoryLimit,readerNotifications,Provider,gameProviderAckRevision,readerClipboard);
+        if(readerClipboard.GamePublishedAtMs>0)readerClipboardClockPublishedUtc=now;
         var mutable=values as List<Row>;if(mutable!=null) {mutable.Clear();mutable.AddRange(retained);}
         lastPublishedQueueDepth=enabled?buffer.Count:0;lastPublishedQueueState=queueState;lastPublishedAssistantConnected=connected;nextQueueAgePublishUtc=now.AddSeconds(5);queueStatusPublishPending=false;
         if(String.Equals(root,currentRoot,StringComparison.OrdinalIgnoreCase))servicePublishPending=false;
@@ -443,19 +447,20 @@ public sealed partial class App : Form {
     }
     void UpdateHome() {
         if(homeState.Parent==null)return;legacyHint.Visible=SelectedRoot!=null&&File.Exists(Path.Combine(SelectedRoot,"data","Mods","Addons","ChatBridge","AddonDesc.(UIAddon).xdb"));legacyHint.Text="检测到旧 ChatBridge。请在游戏中停用它，避免同时显示两个设置窗口。";bool found=SelectedRoot!=null,installed=currentRoot!=null&&String.Equals(currentRoot,SelectedRoot,StringComparison.OrdinalIgnoreCase);
+        bool showServiceAlert=serviceStatus!=null&&(serviceStatusRoot==null||currentRoot==null||String.Equals(serviceStatusRoot,currentRoot,StringComparison.OrdinalIgnoreCase));
         finderHint.Text=discovering?"正在查找游戏…":found?"已找到游戏，下次自动选中":"没有找到时，选择含 bin 和 data 的游戏文件夹";
         start.Text=capture.Checked?"暂停翻译":InstalledRoot!=null?"开始翻译":"安装并开始翻译";
         if(discovering) {homeState.Text="正在寻找游戏";homeDetail.Text="通常只需几秒，找到后会显示在游戏位置中。";}
+        else if(showServiceAlert) {homeState.Text=installed&&capture.Checked&&gameReady?"助手已连接 · 翻译服务需处理":installed&&!capture.Checked?"翻译已暂停 · 服务需处理":"翻译服务需处理";homeDetail.Text=serviceStatus.Message;}
         else if(lastFailure!=null) {homeState.Text="还差一步";homeDetail.Text=lastFailure;}
         else if(!installed) {homeState.Text=!found?"先找到游戏":Provider=="deepseek"&&!DeepSeekSettings.ValidKey(key.Text.Trim())?"填好密钥就能开始":"准备好了";homeDetail.Text="点开始会自动安装插件。第一次请在游戏内启用 LB_Allods_ChatBridge。";}
         else if(!capture.Checked) {homeState.Text="已暂停";homeDetail.Text="点开始即可继续。游戏内设置会在下一次自动刷新时生效。";}
         else if(!gameReady) {homeState.Text="等待游戏连接";homeDetail.Text=(migratedLegacy?"旧版已迁移。请重启游戏，启用 ":"请在游戏插件管理中启用 ")+"LB_Allods_ChatBridge，并开启用户插件日志。";}
         else {homeState.Text=busy?"正在翻译…":"已连接 · 翻译运行中";homeDetail.Text=buffer.Count>0&&DateTime.UtcNow<next?TranslationServices.DisplayName(Provider)+" 正在排队，请求至少间隔 "+TranslationServices.MinimumIntervalSeconds(Provider)+" 秒；游戏每 "+refreshSeconds.Value+" 秒检查已有译文。":"使用 "+TranslationServices.DisplayName(Provider)+"；游戏每 "+refreshSeconds.Value+" 秒检查已有译文。在线翻译时间另计，阅读历史页时暂缓刷新。";}
-        homeState.ForeColor=lastFailure!=null?Color.FromArgb(166,64,54):installed&&capture.Checked&&gameReady?Color.FromArgb(38,131,103):Theme.Accent;
+        homeState.ForeColor=showServiceAlert?Color.FromArgb(142,84,17):lastFailure!=null?Color.FromArgb(166,64,54):installed&&capture.Checked&&gameReady?Color.FromArgb(38,131,103):Theme.Accent;
         homeService.Text="翻译服务  ·  "+TranslationServices.DisplayName(Provider);homeGame.Text=found?"游戏位置  ·  "+SelectedRoot:"游戏位置  ·  自动查找中，也可在服务设置中手动选择";
-        bool showServiceAlert=serviceStatus!=null&&(serviceStatusRoot==null||currentRoot==null||String.Equals(serviceStatusRoot,currentRoot,StringComparison.OrdinalIgnoreCase));
         homeServiceAlert.Visible=showServiceAlert;
-        if(showServiceAlert) {homeServiceAlert.Text=(serviceStatus.State=="error"?"翻译服务异常  ·  ":"翻译服务提醒  ·  ")+serviceStatus.Message;homeServiceAlert.ForeColor=serviceStatus.State=="error"?Color.FromArgb(153,48,42):Color.FromArgb(142,84,17);homeServiceAlert.BackColor=serviceStatus.State=="error"?Color.FromArgb(255,235,232):Color.FromArgb(255,244,222);}
+        if(showServiceAlert) {homeServiceAlert.Text="翻译服务提醒  ·  "+serviceStatus.Message;homeServiceAlert.ForeColor=Color.FromArgb(142,84,17);homeServiceAlert.BackColor=Color.FromArgb(255,244,222);}
         numbers.Text="已翻译  "+buffer.Translated+"    排队  "+buffer.Count+(cacheHits>0?"    重复复用  "+cacheHits:"")+(buffer.Dropped>0?"    未排入  "+buffer.Dropped:"");if(lifetime!=null)lifetime.RefreshStatus();ReflowReading();
     }
     static void WrapLabels(Control parent) {foreach(Control control in parent.Controls) {if(control is Label||control is CheckBox) {var maximum=new Size(Math.Max(90,parent.ClientSize.Width-parent.Padding.Horizontal-control.Margin.Horizontal-8),0);if(control.MaximumSize!=maximum)control.MaximumSize=maximum;}if(control.HasChildren)WrapLabels(control);}}
@@ -684,7 +689,7 @@ public sealed partial class App : Form {
     // Pausing capture invalidates work still waiting to apply. Keep an already
     // completed provider receipt until the game can read it, even if the new
     // service immediately pauses capture on an authentication/balance error.
-    void RecordRevision(string revision,bool reset) {if(reset) {pendingGameProviderSwitch=null;ClearGameClockSample();activeRevisions.Clear();revisionOrder.Clear();confirmedRevision=null;}publishedRevision=revision;if(activeRevisions.Add(revision))revisionOrder.Enqueue(revision);if(revisionOrder.Count>128)activeRevisions.Remove(revisionOrder.Dequeue());}
+    void RecordRevision(string revision,bool reset) {if(reset) {pendingGameProviderSwitch=null;ClearGameClockSample();ResetReaderClipboardHeartbeat();activeRevisions.Clear();revisionOrder.Clear();confirmedRevision=null;}publishedRevision=revision;if(activeRevisions.Add(revision))revisionOrder.Enqueue(revision);if(revisionOrder.Count>128)activeRevisions.Remove(revisionOrder.Dequeue());}
     bool IsActiveRevision(string revision) {return activeRevisions.Contains(revision)||String.Equals(confirmedRevision,revision,StringComparison.Ordinal);}
     void ResetGameProviderSwitch() {pendingGameProviderSwitch=null;gameProviderAckRevision=null;}
     void ObserveProviderRequest(string line) {
@@ -715,7 +720,7 @@ public sealed partial class App : Form {
     async Task Tick() {
         if(currentRoot==null||reading||closing)return;reading=true;
         try {foreach(string line in tail.Read()) {
-            ObserveDraftReceipt(line);ObserveCompose(line);ObserveProviderRequest(line);
+            ObserveReaderClipboardHeartbeat(line,DateTime.UtcNow);ObserveReaderClipboard(line);ObserveDraftReceipt(line);ObserveCompose(line);ObserveProviderRequest(line);
             CaptureEvent item;if(CaptureProtocol.TryRead(line,out item)) {
                 if(CaptureBelongsToCurrentRun(item)) {bool newChannel=!buffer.Channels.ContainsKey(item.Channel);buffer.Observe(item,capture.Checked);if(newChannel&&buffer.Channels.ContainsKey(item.Channel))PublishChannelState(true);}
                 continue;
@@ -725,6 +730,7 @@ public sealed partial class App : Form {
             if(line.Contains("CBRETURN|CAPTURE_ERROR")||line.Contains("CBRETURN|REFRESH_FAILED"))if((DateTime.UtcNow-lastWarning).TotalSeconds>10) {Say("游戏插件暂未完成采集或刷新，请查看游戏内状态。");lastWarning=DateTime.UtcNow;}
         }if(gameReady&&!HasGameConnection(currentRoot,capture.Checked,DateTime.UtcNow)) {gameReady=false;ClearGameClockSample();}UpdateDiagnostics();}
         catch(IOException ex) {if((DateTime.UtcNow-lastWarning).TotalSeconds>10) {lastFailure="暂未读到游戏日志，请检查用户插件日志是否开启。";Say(lastFailure+ex.Message);lastWarning=DateTime.UtcNow;UpdateHome();}}finally {reading=false;}
+        PublishReaderClipboardReceipt();
         ApplyPendingProviderSwitch();
         PublishOriginalRows();
         ExpireDraft();RetryDraftCleanup();if(channelStatePublishPending)PublishChannelState();if(composePublishPending)PublishCompose();if(servicePublishPending)PublishService();
@@ -792,6 +798,7 @@ public sealed partial class App : Form {
             ProcessFailure(new Row {automatic=true,channel=-2,original="Please translate this service failure fixture sentence."},epoch,root,error);SetBusy(false);
             string expected=TranslationServices.ComposeFailureMessage(error,TranslationServices.DeepSeekProvider),payload=File.ReadAllText(file);
             if(capture.Checked||!key.Enabled||lastFailure!=expected||serviceStatus==null||serviceStatus.State!="error"||!payload.Contains("capture=false")||!payload.Contains("serviceState=\"error\"")||!payload.Contains("serviceMessageGbk=\""+Bridge.Hex(expected)+"\""))throw new Exception("Credential/balance failure was lost while pausing capture");
+            if(!homeState.Text.Contains("翻译已暂停")||homeState.Text.Contains("已连接")||homeState.ForeColor!=Color.FromArgb(142,84,17)||homeServiceAlert.ForeColor!=Color.FromArgb(142,84,17)||!homeServiceAlert.Text.Contains("翻译服务提醒"))throw new Exception("Paused provider rejection looks like a broken or confirmed helper connection");
             PublishReading();ProcessFailure(new Row {automatic=true,channel=-2,original="Please translate this service failure fixture sentence."},epoch,root,new Exception("STALE_SERVICE_FAILURE"));
             if(lastFailure!=expected||!File.ReadAllText(file).Contains(Bridge.Hex(expected)))throw new Exception("Paused/stale request replaced persistent service cause");
             if(payload.Contains(privateError)||payload.Contains(Bridge.Hex(privateError))||status.Text.Contains("PRIVATE_SERVICE_ERROR"))throw new Exception("Private service exception leaked");
@@ -806,6 +813,7 @@ public sealed partial class App : Form {
         if(serviceStatus!=null||File.ReadAllText(file).Contains("serviceState="))throw new Exception("Switching provider retained old quota failure");
         capture.Checked=true;ProcessFailure(new Row {automatic=true,channel=-2,original="Please translate this service failure fixture sentence."},captureEpoch,root,new DeepSeekException(429,privateError,TranslationFailureKind.QuotaOrRateLimited));
         if(!capture.Checked||serviceStatus==null||serviceStatus.State!="warning"||serviceStatus.Message.Contains("今日")||(next-DateTime.UtcNow).TotalSeconds<25)throw new Exception("Temporary limit was treated as a daily quota or not backed off");
+        gameReady=true;UpdateHome();if(homeState.Text!="助手已连接 · 翻译服务需处理"||homeState.ForeColor!=Color.FromArgb(142,84,17)||!serviceStatus.Message.Contains("更换服务商"))throw new Exception("Connected helper lost the separate rate-limit guidance");
         buffer.ClearQueue();Process(new Row {original="DPS",channel=-2,automatic=true}).GetAwaiter().GetResult();
         if(serviceStatus==null||lastFailure!=serviceStatus.Message||!File.ReadAllText(file).Contains("serviceState="))throw new Exception("Local glossary result falsely cleared remote service failure");
         capture.Checked=false;SelectProvider(TranslationServices.DeepSeekProvider);capture.Checked=true;
@@ -1341,7 +1349,7 @@ public sealed partial class App : Form {
             next=DateTime.UtcNow.AddSeconds(46);DateTime cooldown=next;long translatedBefore=buffer.Translated;
             buffer.Observe(new CaptureEvent {Id="cooldown-remote",Channel=2,Row=new Row {original="An untranslated quest sentence"}},true);buffer.Observe(new CaptureEvent {Id="cooldown-local",Channel=2,Row=new Row {original="DPS"}},true);
             Tick().GetAwaiter().GetResult();if(buffer.Translated!=translatedBefore+1||buffer.Count!=1||next!=cooldown)throw new InvalidOperationException("Local glossary blocked by cooldown or reset remote rate limit.");buffer.ClearQueue();
-            CacheFixture();ObjectFixture(log,temporary);OriginalDisplayFixture(log,temporary);buffer.ClearQueue();AllChannelFixture(log,temporary);LocalLanguageFixture(temporary);DiagnosticsFixture(directory);ReaderToolsFixture(temporary);ReaderWindowFixture(directory);
+            CacheFixture();ObjectFixture(log,temporary);OriginalDisplayFixture(log,temporary);buffer.ClearQueue();AllChannelFixture(log,temporary);LocalLanguageFixture(temporary);DiagnosticsFixture(directory);ReaderToolsFixture(temporary);ReaderClipboardFixture(temporary);ReaderWindowFixture(directory);
             long olderOrder=++buffer.OrderSequence,newerOrder=++buffer.OrderSequence;
             Process(new Row {original="DPS",channel=77,automatic=true,order=newerOrder}).GetAwaiter().GetResult();
             Process(new Row {original="хил",channel=-2,automatic=true,order=olderOrder}).GetAwaiter().GetResult();
