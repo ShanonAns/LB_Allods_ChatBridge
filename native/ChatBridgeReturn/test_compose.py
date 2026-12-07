@@ -13,6 +13,12 @@ HARNESS = r'''
 local store={}
 local configFail,ignoreWrite,deniedRead,returnFalse=false,false,false,false
 local fills,sends=0,0
+local nativeFeedReload=common.StateReloadManagedAddon
+common.StateReloadManagedAddon=function(name)
+  nativeFeedReload(name)
+  -- The no-form companion commits into this VM while the editor stays alive.
+  deliverFeedSnapshot()
+end
 local function deep(value)
   if type(value)~='table' then return value end
   local result={};for k,v in pairs(value) do result[k]=deep(v) end;return result
@@ -100,19 +106,25 @@ for _,name in ipairs({'ComposeInput','ComposeRu','ComposeEn','ComposeTranslate',
   local p=w[name].placement;local card=w.ComposePanel.placement
   assert(p.posX>=card.posX and p.posY>=card.posY and p.posX+p.sizeX<=card.posX+card.sizeX and p.posY+p.sizeY<=card.posY+card.sizeY,'composer control outside card: '..name)
 end
-text(__CHINESE__);ticks(10)
-assert(reloads==0 and requestCount()==0,'typing refreshed or sent a request')
+text(__CHINESE__);w.ComposeInput:SetFocus(true)
+local typingForm,typingInput=mainForm,w.ComposeInput
+local beforeTyping=reloads;ticks(10)
+assert(reloads==beforeTyping+3,'typing blocked the independent three-second feed polls')
+assert(mainForm==typingForm and mainForm.children.ComposeInput==typingInput and typingInput.focus==true and typingInput.visible and typingInput:GetText()==__CHINESE__,'feed polling rebuilt, blurred, hid or changed the unsubmitted editor')
+assert(requestCount()==0 and fills==0 and sends==0 and store.LB_Allods_ChatBridgeCompose.pendingId==nil,'feed polling submitted, filled or sent an unsubmitted draft')
 reactions.compose_enter{widget=w.ComposeInput};reactions.compose_escape{widget=w.ComposeInput}
 assert(requestCount()==0 and fills==0 and sends==0,'Enter or Escape submitted game chat')
-click('ComposeEn');assertLanguage('en');click('ComposeTranslate')
+click('ComposeEn');assertLanguage('en');local firstRevision=CBReturnData.revision;click('ComposeTranslate')
 assert(requestCount()==1,'explicit translate did not emit request')
 local id=store.LB_Allods_ChatBridgeCompose.pendingId
-assert(#id==32 and id:match('^%x+$') and lastRequest()=='CBRETURN|COMPOSE|'..id..'|en|active_revision|'..__CHINESE_HEX__,'request ID/language/revision/body contract failed')
+assert(#id==32 and id:match('^%x+$') and lastRequest()=='CBRETURN|COMPOSE|'..id..'|en|'..firstRevision..'|'..__CHINESE_HEX__,'request ID/language/revision/body contract failed')
 assert(w.ComposeInput.enabled==false and w.ComposeTranslate.enabled==false and w.ComposeCancel.visible,'pending request did not lock duplicate submission')
 assert(w.ComposeTranslate.values.button_label==__PROCESSING__,'processing label overwritten by static skin label')
 assertLanguage('en')
-click('ComposeTranslate');click('ComposeRu');ticks(3)
-assert(requestCount()==1 and reloads==1 and store.LB_Allods_ChatBridgeCompose.language=='en','duplicate request, target changed while pending or pending import blocked')
+local pendingForm,pendingInput=mainForm,w.ComposeInput
+local beforePending=reloads;click('ComposeTranslate');click('ComposeRu');ticks(3)
+assert(requestCount()==1 and reloads==beforePending+1 and store.LB_Allods_ChatBridgeCompose.language=='en','duplicate request, target changed while pending or pending feed import blocked')
+assert(mainForm==pendingForm and mainForm.children.ComposeInput==pendingInput and pendingInput:GetText()==__CHINESE__ and not pendingInput.enabled and fills==0 and sends==0,'pending feed import rebuilt, unlocked or submitted the draft')
 CBReturnData.composeRequestId=id;CBReturnData.composeState='processing';CBReturnData.composeLanguage='en';CBReturnData.composeInputGbk=__CHINESE_HEX__
 reload(true);w=mainForm.children
 assert(w.ComposeInput.editText==__CHINESE__ and not w.ComposeInput.enabled and requestCount()==1,'fresh VM lost source or replayed request')
@@ -124,16 +136,16 @@ CBReturnData.composeState='complete';CBReturnData.composeMessageGbk=__COMPLETE_H
 reload(true);w=mainForm.children
 assert(w.ComposeInput.editText==__CHINESE__ and w.ComposeInput.enabled and not w.ComposeCancel.visible and w.ComposeState.values.value==__COMPLETE__,'completed reply did not restore editable draft/status')
 assert(w.ComposeTranslate.values.button_label==__TRANSLATE__,'terminal result did not restore translate label')
-text(__SECOND__);click('ComposeRu');assertLanguage('ru');click('ComposeTranslate')
+text(__SECOND__);click('ComposeRu');assertLanguage('ru');local secondRevision=CBReturnData.revision;click('ComposeTranslate')
 local secondId=store.LB_Allods_ChatBridgeCompose.pendingId
-assert(secondId~=id and lastRequest():find('|ru|active_revision|',1,true),'request counter repeated after fresh VM or Russian target missing')
+assert(secondId~=id and lastRequest():find('|ru|'..secondRevision..'|',1,true),'request counter repeated after fresh VM or Russian target missing')
 -- A stale terminal result for an older ID cannot unlock a newer request.
 reload(false)
 assert(not mainForm.children.ComposeInput.enabled and store.LB_Allods_ChatBridgeCompose.pendingId==secondId,'old reply consumed a newer request')
-click('ComposeCancel')
+local cancelRevision=CBReturnData.revision;click('ComposeCancel')
 assert(store.LB_Allods_ChatBridgeCompose.pendingId==nil and store.LB_Allods_ChatBridgeCompose.cancelledId==secondId,'cancel did not persist suppression ID')
 local sawCancel=false
-for _,value in ipairs(logs) do if value=='CBRETURN|COMPOSE_CANCEL|'..secondId..'|active_revision' then sawCancel=true end end
+for _,value in ipairs(logs) do if value=='CBRETURN|COMPOSE_CANCEL|'..secondId..'|'..cancelRevision then sawCancel=true end end
 assert(sawCancel and mainForm.children.ComposeInput.enabled,'cancel protocol missing or UI still locked')
 -- A result already published before Cancel must never fill on a later reload.
 CBReturnData.composeRequestId=secondId;CBReturnData.composeState='ready';CBReturnData.gameEncoding=936
@@ -190,7 +202,7 @@ click('ComposeCancel');click('Compose')
 assert(not mainForm.children.ComposePanel.visible and mainForm.placement.sizeY==baseHeight,'collapsed composer consumed default reading space')
 assert(mainForm.children.Compose.values.button_label==__COMPOSE_CLOSED__,'closing composer did not restore its label')
 assert(fills==2 and sends==0,'compose controls unexpectedly filled or sent game chat beyond the two explicit EXE drafts')
-print('PASS: collapsed native editor, safe CP936 1500/3000 limits, explicit RU/EN request, active revision, durable 128-bit counter/readback, no Enter send, duplicate suppression, fresh-VM source restore, stale reply isolation, cancel/late-draft suppression with precise association and independent EXE drafts, denied config, counter carry/exhaustion, pause and timeout without automatic resend')
+print('PASS: independent live feed polls preserve editor identity/focus and unsubmitted source without translation, fill or send; collapsed native editor, safe CP936 1500/3000 limits, explicit RU/EN request, active revision, durable 128-bit counter/readback, no Enter send, duplicate suppression, fresh-VM source restore, stale reply isolation, cancel/late-draft suppression with precise association and independent EXE drafts, denied config, counter carry/exhaustion, pause and timeout without automatic resend')
 '''
 
 

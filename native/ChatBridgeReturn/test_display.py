@@ -51,6 +51,29 @@ common={
     reloads=reloads+1
   end,
 }
+-- Feed events update the existing VM; they never execute Bridge.lua again.
+local feedSequence=0
+local function deliverFeedSnapshot(fields)
+  feedSequence=feedSequence+1
+  local meta={};for key,value in pairs(CBReturnData) do if key~='rows' then meta[key]=value end end
+  meta.revision='fixture-feed-'..feedSequence
+  local rows=CBReturnData.rows or {}
+  for key,value in pairs(fields or {}) do if key=='rows' then rows=value else meta[key]=value end end
+  local revision=meta.revision;local count=#rows;local parts=math.ceil(count/16)
+  local function deliver(phase,extra)
+    local event={protocol=1,source='UserAddon/LB_Allods_ChatBridgeFeed',target='UserAddon/LB_Allods_ChatBridge',revision=revision,phase=phase}
+    for key,value in pairs(extra) do event[key]=value end
+    assert(type(events.SCRIPT_LB_CHATBRIDGE_DATA)=='function','persistent feed receiver is unavailable')
+    events.SCRIPT_LB_CHATBRIDGE_DATA(event)
+  end
+  deliver('begin',{meta=meta,rowCount=count,parts=parts})
+  for first=1,count,16 do
+    local batch={};for index=first,math.min(first+15,count) do batch[#batch+1]=rows[index] end
+    deliver('rows',{first=first,rows=batch})
+  end
+  deliver('commit',{rowCount=count,parts=parts})
+  assert(CBReturnData.revision==revision,'complete feed transaction was not consumed')
+end
 advEvent={RegisterEventHandler=function(_,fn,name) events[name]=fn end}
 userMods={
   ToWString=function(value) return value end,
@@ -752,45 +775,53 @@ assert(loadfile(__BRIDGE__))();assert(saved.fontSize==18 and saved.remoteRevisio
 click('Settings');click('FontUp');local fontBeforeChannelSync=saved.fontSize
 CBReturnData.channelRevision=4;CBReturnData.hiddenChannels={3027};assert(loadfile(__BRIDGE__))()
 assert(saved.fontSize==fontBeforeChannelSync and saved.remoteRevision==101 and bodyValue(w.Line1)=='AAA','obsolete channel publication overwrote font or hid player chat')
--- Configurable automatic reload never interrupts settings, dragging, or history.
-CBReturnData.auto=true;CBReturnData.refreshSeconds=7;assert(loadfile(__BRIDGE__))();click('Settings')
-for i=1,10 do events.EVENT_SECOND_TIMER() end
-assert(reloads==1,'automatic reload interrupted settings')
-click('Settings');events.EVENT_DND_PICK_ATTEMPT{srcId=77,kbFlags=KBF_ALT,posX=0,posY=0}
-for i=1,10 do events.EVENT_SECOND_TIMER() end
-assert(reloads==1,'automatic reload interrupted dragging')
-events.EVENT_DND_DRAG_CANCELLED();events.EVENT_SECOND_TIMER()
-assert(reloads==2,'automatic refresh did not resume after dragging')
-assert(loadfile(__BRIDGE__))()
-for i=1,6 do events.EVENT_SECOND_TIMER() end
-assert(reloads==2,'configured seven-second refresh happened too early')
-events.EVENT_SECOND_TIMER();assert(reloads==3,'configured seven-second refresh missing')
--- A durable reader anchor permits safe reloads on older pages. If its
--- avatar save fails, keep the conservative reading suspension until latest.
+-- Independent feed polling continues through settings, dragging and history.
+-- These requests receive actual commits; a silent mock is tested separately
+-- against the watchdog rather than expected to reload every interval.
 do
+  local nativeReload=common.StateReloadManagedAddon
+  common.StateReloadManagedAddon=function(name) nativeReload(name);deliverFeedSnapshot() end
+  CBReturnData.auto=true;CBReturnData.refreshSeconds=7;assert(loadfile(__BRIDGE__))();click('Settings')
+  local beforeReloads=reloads;local font=saved.fontSize
+  for i=1,10 do events.EVENT_SECOND_TIMER() end
+  assert(reloads==beforeReloads+1,'settings blocked independent feed polling')
+  assert(w.SettingsTitle.visible and saved.fontSize==font,'feed refresh closed settings or changed the local font')
+  click('Settings');events.EVENT_DND_PICK_ATTEMPT{srcId=77,kbFlags=KBF_ALT,posX=0,posY=0}
+  beforeReloads=reloads;local position=copy(mainForm.placement)
+  for i=1,10 do events.EVENT_SECOND_TIMER() end
+  assert(reloads>beforeReloads,'dragging blocked independent feed polling')
+  assert(w.DragHandle.picked and mainForm.placement.posX==position.posX and mainForm.placement.posY==position.posY,'feed refresh interrupted the active drag')
+  events.EVENT_DND_DRAG_CANCELLED()
+  assert(loadfile(__BRIDGE__))();beforeReloads=reloads
+  for i=1,6 do events.EVENT_SECOND_TIMER() end
+  assert(reloads==beforeReloads,'configured seven-second refresh happened too early')
+  events.EVENT_SECOND_TIMER();assert(reloads==beforeReloads+1,'configured seven-second refresh missing')
+  -- An unsaved historical anchor belongs to the persistent reader. It must
+  -- survive transport, rather than disabling heartbeat/status receipts.
   local nativeAvatarWrite=userMods.SetAvatarConfigSection
   userMods.SetAvatarConfigSection=function(name,value)
     if name=='LB_Allods_ChatBridgeReader' then error('fixture anchor save unavailable') end
     return nativeAvatarWrite(name,value)
   end
-  -- Keep this fixture longer than the current page budget at every font
-  -- selected above; the assertion below must exercise a genuinely historical page.
   CBReturnData.rows={{channel=77,who='',zh=__CHINESE_HEX__..__CHINESE_HEX__,orig=''}}
   assert(loadfile(__BRIDGE__))();click('ScrollTop')
+  local pageBefore=w.Page.values.value;beforeReloads=reloads
   for i=1,10 do events.EVENT_SECOND_TIMER() end
-  assert(reloads==3,'automatic reload interrupted history with an unsaved anchor')
+  assert(reloads>beforeReloads,'unsaved historical anchor blocked feed polling')
+  assert(w.Page.values.value==pageBefore,'feed polling moved an unsaved historical viewport')
   userMods.SetAvatarConfigSection=nativeAvatarWrite
-  click('ScrollBottom')
+  click('ScrollBottom');beforeReloads=reloads
   for i=1,7 do events.EVENT_SECOND_TIMER() end
-  assert(reloads==4,'automatic refresh did not resume on latest page')
+  assert(reloads>beforeReloads,'latest viewport stopped independent feed polling')
+  CBReturnData.refreshSeconds=-99;assert(loadfile(__BRIDGE__))();beforeReloads=reloads
+  events.EVENT_SECOND_TIMER();assert(reloads==beforeReloads,'minimum interval was not clamped')
+  events.EVENT_SECOND_TIMER();assert(reloads==beforeReloads+1,'minimum two-second interval missing')
+  CBReturnData.refreshSeconds=9999;assert(loadfile(__BRIDGE__))();beforeReloads=reloads
+  for i=1,59 do events.EVENT_SECOND_TIMER() end
+  assert(reloads==beforeReloads,'maximum interval was not clamped')
+  events.EVENT_SECOND_TIMER();assert(reloads==beforeReloads+1,'maximum sixty-second interval missing')
+  common.StateReloadManagedAddon=nativeReload
 end
-CBReturnData.refreshSeconds=-99;assert(loadfile(__BRIDGE__))()
-events.EVENT_SECOND_TIMER();assert(reloads==4,'minimum interval was not clamped')
-events.EVENT_SECOND_TIMER();assert(reloads==5,'minimum two-second interval missing')
-CBReturnData.refreshSeconds=9999;assert(loadfile(__BRIDGE__))()
-for i=1,59 do events.EVENT_SECOND_TIMER() end
-assert(reloads==5,'maximum interval was not clamped')
-events.EVENT_SECOND_TIMER();assert(reloads==6,'maximum sixty-second interval missing')
 -- A low virtual screen keeps the settings controls in view; reading resumes
 -- after closing the card without losing the current source rows.
 converter.fullVirtualSizeX=600;converter.fullVirtualSizeY=320
@@ -1181,17 +1212,49 @@ tick(15);inactive(__STATUS_UNCONFIRMED__)
 fresh();clockMs=clockMs+20000;tick();inactive(__STATUS_UNCONFIRMED__)
 clockMs=clockMs-20000;tick();inactive(__STATUS_UNCONFIRMED__)
 fresh();tick(16);inactive(__STATUS_UNCONFIRMED__)
--- Expired data while an interaction intentionally defers managed reload is a
--- synchronization delay, not proof that the companion is disconnected.
+-- An open settings panel never hides a real stale transport. The default
+-- engine mock accepts calls without committing, so its watchdog stays bounded.
 fresh{fields={auto=true}};click('Settings');local reloadsBefore=reloads;tick(16,1000)
-expect(__STATUS_INTERACTION_PAUSED__);expect(__STATUS_QUEUE_SYNC_PAUSED__)
-assert(reloads==reloadsBefore,'open settings did not defer background reload')
-local pausedColor=(mainForm.children.Status.format or ''):match("color='0xFF(%x%x%x%x%x%x)'")
-assert(pausedColor=='FFB45C','deferred status was presented as a connection failure')
-click('Settings');tick(3,1000)
-assert(reloads==reloadsBefore+1,'closing settings did not resume status synchronization')
+inactive(__STATUS_UNCONFIRMED__);expect(__STATUS_QUEUE_STALE__)
+absent(__STATUS_INTERACTION_PAUSED__);absent(__STATUS_QUEUE_SYNC_PAUSED__)
+assert(reloads>reloadsBefore and reloads<=reloadsBefore+2,'settings blocked polling or bypassed the stalled-feed watchdog')
+assert(mainForm.children.SettingsTitle.visible,'background polling closed the settings panel')
 CBReturnData.revision='status-interaction-recovered';CBReturnData.publishedAtMs=clockMs
 assert(loadfile(__BRIDGE__))();active()
+-- Healthy committed receipts stay fresh during more than one lease of UI
+-- work, even when input reactions occur every second. Preserve native owners.
+do
+  local nativeReload=common.StateReloadManagedAddon
+  common.StateReloadManagedAddon=function(name)
+    nativeReload(name);deliverFeedSnapshot{publishedAtMs=clockMs,gamePublishedAtMs=clockMs,gameClockConfirmed=true}
+  end
+  for _,context in ipairs({'settings','search','compose','history','typing','drag'}) do
+    fresh{fields={auto=true}}
+    local owner,dataOwner=mainForm,CBReturnData
+    local input,expectedInput
+    if context=='settings' then click('Settings')
+    elseif context=='search' then
+      click('ReaderSearch');input=mainForm.children.ReaderInput;expectedInput='unsubmitted search';input:SetText(expectedInput)
+    elseif context=='compose' then
+      click('Compose');input=mainForm.children.ComposeInput;expectedInput='unsubmitted draft';input:SetText(expectedInput);reactions.compose_changed()
+    elseif context=='history' then click('ScrollTop')
+    elseif context=='drag' then events.EVENT_DND_PICK_ATTEMPT{srcId=mainForm.children.ResizeHandle.dndId,posX=500,posY=300} end
+    local before=reloads;local pageBefore=mainForm.children.Page.values.value
+    for second=1,21 do
+      if context=='typing' and reactions.reader_input_changed then reactions.reader_input_changed() end
+      if context=='compose' then reactions.compose_changed() end
+      tick(1,1000)
+      active()
+      assert(mainForm==owner and CBReturnData==dataOwner,'feed replaced a native/data owner during '..context)
+      if input then assert(input.visible and input:GetText()==expectedInput,'feed changed an unsubmitted '..context..' input') end
+    end
+    assert(reloads==before+7,'UI work starved the three-second feed scheduler: '..context)
+    if context=='settings' then assert(mainForm.children.SettingsTitle.visible,'feed closed settings') end
+    if context=='history' then assert(mainForm.children.Page.values.value==pageBefore,'heartbeat changed the historical viewport') end
+    if context=='drag' then assert(mainForm.children.ResizeHandle.picked,'feed cancelled an active resize');events.EVENT_DND_DRAG_CANCELLED() end
+  end
+  common.StateReloadManagedAddon=nativeReload
+end
 -- A stopped translator remains stopped, even when a settings panel is open.
 fresh{fields={auto=true,capture=false}};click('Settings')
 inactive(__STATUS_NOT_STARTED__);absent(__STATUS_INTERACTION_PAUSED__)
@@ -1251,6 +1314,137 @@ do
   common.StateReloadManagedAddon=originalReload
   reloadsBefore=reloads;click('Refresh')
   assert(reloads==reloadsBefore+1,'manual refresh did not start a fresh data request after recovery')
+end
+-- Diagnose transport failures without logging arbitrary exception/player data,
+-- querying another addon, or treating transitional engine states as failures.
+do
+  local nativeInfo,nativeReload=common.GetAddonInfo,common.StateReloadManagedAddon
+  local nativeLoad,nativeListing=common.StateLoadManagedAddon,common.GetStateManagedAddons
+  local nativeFlush=CBReturnFlushCapture
+  local function countLog(prefix,first)
+    local count=0
+    for index=first or 1,#logs do if logs[index]:find(prefix,1,true)==1 then count=count+1 end end
+    return count
+  end
+  local function noPrivate(first)
+    for index=first,#logs do assert(not logs[index]:find('PRIVATE_FAILURE_SENTINEL',1,true),'transport diagnostic leaked exception contents') end
+  end
+  fresh();local before=reloads;local first=#logs+1
+  CBReturnFlushCapture=function() error('PRIVATE_FAILURE_SENTINEL capture flush') end
+  click('Refresh')
+  assert(reloads==before+1 and countLog('CBRETURN|REFRESH_CAPTURE_FLUSH_FAILED',first)==1,'capture flush failure disabled or mislabeled the independent feed')
+  noPrivate(first);CBReturnFlushCapture=nativeFlush
+
+  for _,failure in ipairs({'throw','false','missing'}) do
+    fresh();first=#logs+1;before=reloads
+    if failure=='throw' then common.StateReloadManagedAddon=function() error('PRIVATE_FAILURE_SENTINEL reload') end
+    elseif failure=='false' then common.StateReloadManagedAddon=function() return false end
+    else common.StateReloadManagedAddon=nil end
+    click('Refresh')
+    local reason=failure=='throw' and 'control_failed' or failure=='false' and 'control_rejected' or 'control_api_missing'
+    local prefix='CBRETURN|REFRESH_FEED_UNAVAILABLE|'..reason..'|state=loaded:'..ADDON_STATE_LOADED
+    assert(countLog(prefix,first)==1 and reloads==before,'failed managed control was not diagnosed with its exact fixed stage: '..failure)
+    click('Refresh');assert(countLog(prefix,first)==1,'identical immediate failure spammed diagnostics')
+    tick(15,1000);click('Refresh');assert(countLog(prefix,first)==2,'rate-limited diagnostic never became reportable again')
+    noPrivate(first);common.StateReloadManagedAddon=nativeReload
+  end
+
+  -- An unavailable direct getter may use only the exact owned entry in the
+  -- official managed-addon listing. A foreign entry never authorizes control.
+  fresh();before=reloads
+  common.GetAddonInfo=function(name) assert(name=='UserAddon/LB_Allods_ChatBridgeFeed');return false end
+  common.GetStateManagedAddons=function() return {
+    {name='UserAddon/PRIVATE_FAILURE_SENTINEL',state=ADDON_STATE_LOADED},
+    {name='UserAddon/LB_Allods_ChatBridgeFeed',state=ADDON_STATE_LOADED}} end
+  click('Refresh');assert(reloads==before+1,'exact managed listing did not recover the missing direct getter')
+  for _,failure in ipairs({'absent','throw','missing','unmanaged'}) do
+    fresh();first=#logs+1;before=reloads
+    common.GetStateManagedAddons=function() return {{name='UserAddon/PRIVATE_FAILURE_SENTINEL',state=ADDON_STATE_LOADED}} end
+    if failure=='absent' then common.GetAddonInfo=function() return false end
+    elseif failure=='throw' then common.GetAddonInfo=function() error('PRIVATE_FAILURE_SENTINEL info') end
+    elseif failure=='missing' then common.GetAddonInfo=nil
+    else common.GetAddonInfo=function() return {managed=false,state=ADDON_STATE_LOADED} end end
+    click('Refresh')
+    local reason=failure=='absent' and 'feed_not_found' or failure=='throw' and 'info_failed' or failure=='missing' and 'info_api_missing' or 'feed_unmanaged'
+    assert(countLog('CBRETURN|REFRESH_FEED_UNAVAILABLE|'..reason..'|state=unknown|attempt=1',first)==1 and reloads==before,
+      'missing/unmanaged feed was not diagnosed safely: '..failure)
+    noPrivate(first)
+  end
+  common.GetAddonInfo=nativeInfo;common.GetStateManagedAddons=nativeListing
+  for _,state in ipairs({ADDON_STATE_NOT_LOADED,ADDON_STATE_NOT_INITED}) do
+    fresh();local loads=0;local identity,owner=CBReturnData,mainForm
+    common.GetAddonInfo=function() return {managed=true,state=state} end
+    common.StateLoadManagedAddon=function(name)
+      assert(name=='UserAddon/LB_Allods_ChatBridgeFeed');loads=loads+1
+      deliverFeedSnapshot{publishedAtMs=clockMs,gamePublishedAtMs=clockMs,gameClockConfirmed=true}
+    end
+    click('Refresh')
+    assert(loads==1 and CBReturnData==identity and mainForm==owner,'unloaded feed did not load without replacing persistent owners')
+  end
+  common.StateLoadManagedAddon=nativeLoad
+
+  local previousLoading,previousUnloading,previousReloading=ADDON_STATE_LOADING,ADDON_STATE_UNLOADING,ADDON_STATE_RELOADING
+  ADDON_STATE_LOADING=719;ADDON_STATE_UNLOADING=727;ADDON_STATE_RELOADING=733
+  for _,state in ipairs({ADDON_STATE_LOADING,ADDON_STATE_UNLOADING,ADDON_STATE_RELOADING}) do
+    local currentState=state
+    common.GetAddonInfo=function(name) assert(name=='UserAddon/LB_Allods_ChatBridgeFeed');return {managed=true,state=currentState} end
+    fresh{fields={auto=true}};first=#logs+1;before=reloads
+    tick(20,1000)
+    assert(reloads==before and countLog('CBRETURN|REFRESH_FEED_UNAVAILABLE|state_wait|',first)>=1,'transitional engine state was controlled instead of awaited')
+    for index=first,#logs do if logs[index]:find('CBRETURN|REFRESH_FEED_UNAVAILABLE|state_wait|',1,true)==1 then
+      assert(logs[index]:match('|attempt=0$'),'a normal lifecycle wait consumed a control failure attempt')
+    end end
+    inactive(__STATUS_UNCONFIRMED__)
+    common.StateReloadManagedAddon=function(name)
+      nativeReload(name);deliverFeedSnapshot{publishedAtMs=clockMs,gamePublishedAtMs=clockMs,gameClockConfirmed=true}
+    end
+    currentState=ADDON_STATE_LOADED
+    events.EVENT_ADDON_LOAD_STATE_CHANGED{name='UserAddon/Unrelated',state=ADDON_STATE_LOADED}
+    assert(reloads==before,'foreign addon lifecycle event controlled the owned feed')
+    events.EVENT_ADDON_LOAD_STATE_CHANGED{name='UserAddon/LB_Allods_ChatBridgeFeed',state=ADDON_STATE_LOADED}
+    tick(1,1000);assert(reloads==before+1,'owned loaded-state event did not wake waiting feed transport');active()
+    events.EVENT_ADDON_LOAD_STATE_CHANGED{name='UserAddon/LB_Allods_ChatBridgeFeed',state=ADDON_STATE_LOADED}
+    tick(1,1000);assert(reloads==before+1,'completed loaded-state event caused a reload loop')
+    common.StateReloadManagedAddon=nativeReload
+  end
+  ADDON_STATE_LOADING,ADDON_STATE_UNLOADING,ADDON_STATE_RELOADING=previousLoading,previousUnloading,previousReloading
+  common.GetAddonInfo=nativeInfo
+
+  -- In the real client, absent enum globals can throw rather than return nil.
+  -- Their numeric identities stay opaque; only the official API may validate.
+  fresh();first=#logs+1;before=reloads
+  local enums={ADDON_STATE_LOADED,ADDON_STATE_NOT_LOADED,ADDON_STATE_NOT_INITED}
+  ADDON_STATE_LOADED=nil;ADDON_STATE_NOT_LOADED=nil;ADDON_STATE_NOT_INITED=nil
+  local oldMeta=getmetatable(_G);local strictMeta={}
+  for key,value in pairs(oldMeta or {}) do strictMeta[key]=value end
+  strictMeta.__index=function(table,key)
+    if type(key)=='string' and key:match('^ADDON_STATE_') then error('PRIVATE_FAILURE_SENTINEL undefined enum') end
+    if oldMeta and type(oldMeta.__index)=='function' then return oldMeta.__index(table,key) end
+    if oldMeta and type(oldMeta.__index)=='table' then return oldMeta.__index[key] end
+  end
+  common.GetAddonInfo=function() return {managed=true,state=947} end
+  setmetatable(_G,strictMeta);click('Refresh');setmetatable(_G,oldMeta)
+  ADDON_STATE_LOADED,ADDON_STATE_NOT_LOADED,ADDON_STATE_NOT_INITED=enums[1],enums[2],enums[3]
+  assert(reloads==before+1 and countLog('CBRETURN|REFRESH_FEED_UNAVAILABLE|state_opaque|state=unknown:947|attempt=1',first)==1,
+    'missing strict enum constants prevented official bounded reload validation')
+  noPrivate(first)
+
+  -- One opaque-state request can report both a fixed state diagnostic and a
+  -- fixed control failure. Alternating them never bypasses per-reason limits.
+  fresh();first=#logs+1
+  common.GetAddonInfo=function() return {managed=true,state=947} end
+  common.StateReloadManagedAddon=function() error('PRIVATE_FAILURE_SENTINEL opaque reload') end
+  local opaque='CBRETURN|REFRESH_FEED_UNAVAILABLE|state_opaque|state=unknown:947|'
+  local failed='CBRETURN|REFRESH_FEED_UNAVAILABLE|control_failed|state=unknown:947|'
+  click('Refresh');click('Refresh')
+  assert(countLog(opaque,first)==1 and countLog(failed,first)==1,'alternating fixed failure reasons bypassed the diagnostic rate limit')
+  tick(14,1000);click('Refresh')
+  assert(countLog(opaque,first)==1 and countLog(failed,first)==1,'opaque/control diagnostic repeated before its own 15-second window')
+  tick(1,1000);click('Refresh')
+  assert(countLog(opaque,first)==2 and countLog(failed,first)==2,'per-reason diagnostic did not recover after 15 seconds')
+  noPrivate(first)
+  common.GetAddonInfo=nativeInfo;common.StateReloadManagedAddon=nativeReload
+  common.StateLoadManagedAddon=nativeLoad;common.GetStateManagedAddons=nativeListing;CBReturnFlushCapture=nativeFlush
 end
 clockMs=clockMs+16000;assert(loadfile(__BRIDGE__))();inactive(__STATUS_UNCONFIRMED__)
 CBReturnData.publishedAtMs=clockMs;CBReturnData.revision='status-new-heartbeat'
@@ -1357,7 +1551,7 @@ local function guardedTicks(count)
   assert(writes==0,'status timer mutated reading/controls/layout')
   assert(statusWrites>=count,'status did not update every second')
   assert(mainForm.children.Page.values.value==pageBefore,'status timer moved the selected history page')
-  assert(reloads==reloadsBefore,'status timer bypassed managed refresh blocking')
+  assert(reloads==reloadsBefore,'auto=false with no control request unexpectedly polled a feed')
 end
 fresh();guardedTicks(3);waitFor(20);processingFor(8)
 fresh();click('ScrollTop');guardedTicks(3)
@@ -1715,11 +1909,15 @@ do
   reload();noOpen(function() clicked(link) end,'manual display restart reused old equipment userdata')
   fresh({(itemRow(4101,'Sword'))},{auto=true});link=visibleLinks()[1];hover(link,true);before=reloads
   for tick=1,59 do events.EVENT_SECOND_TIMER();if tick==30 then hover(link,true) end end
-  assert(reloads==before and tooltips[#tooltips].show,'automatic reload interrupted equipment reading')
-  events.EVENT_SECOND_TIMER();assert(reloads==before+1 and tooltips[#tooltips].show==false,'60-second tooltip limit did not release automatic refresh')
+  assert(reloads>before and reloads<=before+6 and tooltips[#tooltips].show,'equipment tooltip blocked polling or lost its native binding')
+  events.EVENT_SECOND_TIMER();assert(tooltips[#tooltips].show==false,'60-second tooltip limit did not close the tooltip')
   fresh({(itemRow(4101,'Sword'))},{auto=true});link=visibleLinks()[1];hover(link,true);before=reloads
-  for tick=1,5 do events.EVENT_SECOND_TIMER() end;assert(reloads==before,'automatic refresh ignored active equipment tooltip')
-  hover(link,false);events.EVENT_SECOND_TIMER();assert(reloads==before+1,'automatic refresh did not resume after equipment mouse leave')
+  local nativeObject,values=link.object,w.Line1.classValues
+  for tick=1,5 do events.EVENT_SECOND_TIMER() end
+  assert(reloads==before+1 and tooltips[#tooltips].show,'active equipment tooltip blocked the first independent feed request')
+  assert(visibleLinks()[1].object==nativeObject and w.Line1.classValues==values,'feed request rebuilt active equipment bindings')
+  hover(link,false);events.EVENT_SECOND_TIMER()
+  assert(reloads==before+1 and tooltips[#tooltips].show==false,'mouse leave bypassed the in-flight feed watchdog or failed to hide tooltip')
   fresh({(itemRow(4101,'Sword'))},{auto=true});link=visibleLinks()[1];hover(link,true);before=reloads
   nativeItems[4101].isItem=false;events.EVENT_SECOND_TIMER();events.EVENT_SECOND_TIMER()
   assert(reloads==before+1 and tooltips[#tooltips].show==false,'invalidated native item blocked automatic refresh');nativeItems[4101].isItem=nil
@@ -1728,8 +1926,8 @@ do
   events.EVENT_SECOND_TIMER();events.EVENT_SECOND_TIMER();common.CallTooltip=nativeTooltip
   assert(reloads==before+1,'failed native tooltip suppressed automatic refresh')
 end
--- Active heartbeat counters keep ticking while a genuine item tooltip blocks
--- automatic managed refresh; they must not rebuild valued-object bindings.
+-- Active heartbeat counters and feed requests continue through a genuine item
+-- tooltip; neither may rebuild the current valued-object bindings.
 common.GetLocalDateTimeMs=function() return 1796083200000 end
 fresh({(itemRow(4101,'Sword'))},{auto=true})
 CBReturnData.assistantConnected=true;CBReturnData.publishedAtMs=1796083200000
@@ -1745,12 +1943,12 @@ do
   for index=1,8 do local item=w[index==1 and 'Status' or ('Status'..index)];if item.visible then statusText[#statusText+1]=item.values.value or '' end end
   assert(table.concat(statusText):find(oldest..'20'..seconds,1,true),'queue timer froze while equipment tooltip was open')
   assert(#tooltips==calls and tooltips[#tooltips].show and #created==createdBefore and w.Line1.classValues==values,'status update rebuilt or hid active equipment tooltip')
-  assert(reloads==reloadsBefore,'status update interrupted tooltip reading with addon reload')
+  assert(reloads==reloadsBefore+1,'active tooltip blocked independent feed polling')
   hover(link,false)
 end
 assert(common.CreateValuedObject==nativeCreate and common.CallTooltip==nativeTooltip,'equipment fixture leaked native UI overrides')
 assert(itemLib.IsItem==nativeIsItem and itemLib.GetValuedObject==nativeObject and mission.GetWorldTimeMs==nativeWorld and mission.GetPlayTimeMs==nativePlay,'equipment fixture leaked native identity overrides')
-print('PASS: native equipment hover/click IDs, distinct same-name instances, translated/original links, lossless long CP936 links across pages, forged/stale event rejection, legacy and invalid API/session/identity fallbacks, cleanup and bounded tooltip refresh suspension. Offline Lua fixture; live-game tooltips remain to confirm.')
+print('PASS: native equipment hover/click IDs, distinct same-name instances, translated/original links, lossless long CP936 links across pages, forged/stale event rejection, legacy and invalid API/session/identity fallbacks, cleanup and bounded feed polling through active tooltips. Offline Lua fixture; live-game tooltips remain to confirm.')
 '''
 
 

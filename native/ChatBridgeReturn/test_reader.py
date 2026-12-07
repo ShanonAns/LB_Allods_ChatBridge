@@ -119,10 +119,21 @@ click('ReaderUnread');assert(text():find('translated-31',1,true) and unreadCount
 -- Trimming an older anchor is explicit: stay at oldest retained row.
 reactions.reader_wheel_up();rows={};for i=50,80 do rows[#rows+1]=row(i) end;CBReturnData.rows=rows;load()
 assert(firstText():find('translated-50',1,true),'trimmed anchor jumped to latest instead of oldest retained')
--- Failure to persist an anchor must retain the conservative reload suspension.
+-- A failed anchor save cannot stop the independent Feed or replace the
+-- persistent reader VM. A newly published row must retain the live anchor.
 click('ScrollBottom')
 userMods.SetAvatarConfigSection=function() error('fixture storage unavailable') end
-reactions.reader_wheel_up();local reloadBefore=reloads;ticks(4);assert(reloads==reloadBefore,'unsafe reload continued after reader state save failed')
+reactions.reader_wheel_up();local reloadBefore=reloads
+local anchorText,anchorPage,readerOwner,dataOwner=firstText(),(w.Page.values.value or ''):match('(%d+)%s*/%s*%d+%s*$'),mainForm,CBReturnData
+local snapshotRows=deep(CBReturnData.rows);snapshotRows[#snapshotRows+1]=row(81)
+local originalFeedReload=common.StateReloadManagedAddon
+common.StateReloadManagedAddon=function(name) originalFeedReload(name);deliverFeedSnapshot{rows=snapshotRows} end
+ticks(4)
+assert(reloads==reloadBefore+2,'failed reader save stopped independent Feed polling')
+assert(mainForm==readerOwner and CBReturnData==dataOwner and firstText()==anchorText and (w.Page.values.value or ''):match('(%d+)%s*/%s*%d+%s*$')==anchorPage,
+  'Feed replaced the reader or moved its in-memory anchor after a save failure')
+assert(CBReturnData.rows[#CBReturnData.rows].id=='msg-81','failed anchor save prevented the newest snapshot from committing')
+common.StateReloadManagedAddon=originalFeedReload
 userMods.SetAvatarConfigSection=function(name,value) avatarConfigs[name]=deep(value) end
 
 -- Clearing a source must acknowledge its unread badge as well as hide its row.
@@ -297,8 +308,8 @@ do
   assert(w.Line1.visible and text():find('replacement-2',1,true) and text():find('translated-6',1,true),'expanding did not reveal the pending messages')
   assert(unreadCount()==0 and w.ReaderUnread.values.button_label==__NEW_BADGE__,'expanding did not acknowledge the messages actually displayed')
 
-  -- Settings and modal reader cards suspend refresh while they are visible.
-  -- Collapsing them must leave no hidden editor state that blocks refresh.
+  -- Feed commits continue through settings and modal reader cards without
+  -- replacing their native controls or erasing an unsubmitted input value.
   local contexts={
     {name='settings',open=function() click('Settings');assert(w.SettingsTitle.visible,'settings fixture did not open') end},
     {name='tools',open=function() click('ReaderTools');assert(w.ReaderClose.visible,'tools fixture did not open') end},
@@ -307,8 +318,21 @@ do
   }
   for _,context in ipairs(contexts) do
     fresh({row(1),row(2)},{auto=true});context.open()
+    if context.name=='search' then w.ReaderInput:SetText('unsubmitted-reader-query') end
+    local owner,dataOwner,inputOwner=mainForm,CBReturnData,w.ReaderInput
+    local inputValue=w.ReaderInput:GetText();local modalVisibility={}
+    for _,name in ipairs({'SettingsTitle','ReaderClose','ReaderInput'}) do modalVisibility[name]=w[name].visible end
+    local originalReload=common.StateReloadManagedAddon
+    common.StateReloadManagedAddon=function(name)
+      originalReload(name)
+      local snapshot=deep(CBReturnData.rows);snapshot[1].zh=hex('updated-same-reader-source')
+      deliverFeedSnapshot{rows=snapshot}
+    end
     local before=reloads;ticks(2)
-    assert(reloads==before,'visible '..context.name..' fixture did not suspend refresh')
+    assert(reloads==before+1,'visible '..context.name..' stopped independent Feed polling')
+    assert(mainForm==owner and CBReturnData==dataOwner and w.ReaderInput==inputOwner and w.ReaderInput:GetText()==inputValue,
+      'Feed replaced '..context.name..' controls or erased its unsubmitted input')
+    for name,visible in pairs(modalVisibility) do assert(w[name].visible==visible,'Feed closed the active '..context.name..' card: '..name) end
     click('Compact');compactFrame()
     CBReturnCaptureObserver{id='capture:3',channel=CHAT_TYPE_PARTY,kind='player',direction='in'}
     CBReturnData.rows[#CBReturnData.rows+1]=row(3)
@@ -319,6 +343,7 @@ do
     click('Compact')
     assert(w.Line1.visible and not w.ReaderInput.visible and not w.ReaderClose.visible and not w.SettingsTitle.visible,'expanding '..context.name..' restored a stale hidden editor')
     assert(unreadCount()==0,'expanded '..context.name..' left its visible source unread')
+    common.StateReloadManagedAddon=originalReload
   end
 end
 
@@ -368,7 +393,19 @@ local accepted=state().channels;click('ReaderChannels');w.ReaderInput:SetText('1
 assert(w.ReaderInput.visible and state().channels==accepted,'invalid channel string mutated saved filters');click('ReaderClose')
 click('ViewPlayers');click('ReaderSearch');w.ReaderInput:SetText('outbound');reactions.reader_input_enter()
 assert(text():find('translated-2',1,true) and not text():find('translated-1',1,true),'source text search did not filter snapshot')
-reloadBefore=reloads;ticks(5);assert(reloads==reloadBefore,'active search was erased by automatic reload')
+do
+  local originalReload=common.StateReloadManagedAddon
+  local owner,dataOwner,searchText,searchPage=mainForm,CBReturnData,text(),w.Page.values.value
+  local snapshot=deep(CBReturnData.rows);snapshot[#snapshot+1]=row(5,'outside-the-active-filter')
+  common.StateReloadManagedAddon=function(name) originalReload(name);deliverFeedSnapshot{rows=snapshot} end
+  reloadBefore=reloads;ticks(5)
+  assert(reloads==reloadBefore+2,'active search stopped independent Feed polling')
+  assert(mainForm==owner and CBReturnData==dataOwner and text()==searchText and w.Page.values.value==searchPage,
+    'Feed replaced the search reader or changed its filtered page')
+  assert(CBReturnData.rows[#CBReturnData.rows].id=='msg-5' and not text():find('translated-5',1,true),'new snapshot bypassed the active search filter')
+  click('ReaderSearch');assert(w.ReaderInput:GetText()=='outbound','Feed erased the accepted search query');click('ReaderClose')
+  common.StateReloadManagedAddon=originalReload
+end
 click('ReaderUnread');click('ReaderSearch');w.ReaderInput:SetText('Alice');click('ReaderApply');assert(text():find('translated-1',1,true),'player-name search missing')
 for _,value in ipairs(logs) do assert(not value:find('CBRETURN|COMPOSE|',1,true),'reader editline emitted compose/send request') end
 
@@ -786,11 +823,11 @@ for _,screenSize in ipairs({{1920,240},{480,240},{600,300}}) do
 end
 converter.fullVirtualSizeX=1920;converter.realSizeX=3840;converter.realSizeY=2160
 converter.fullVirtualSizeY=1080
-print('PASS: persistent anchored history, trim fallback, save-failure suspension, live/source dedup unread/private badges, directional private/party/guild/custom/search views, literal native copy field, same-shard explicit social actions, no send/opaque-ID rehydration, background-only fade, lock/unlock, true-session separators and ID-only settings privacy. Offline fixtures only.')
+print('PASS: persistent anchored history, trim fallback, live anchor preservation through save failure, live/source dedup unread/private badges, directional private/party/guild/custom/search views, literal native copy field, same-shard explicit social actions, no send/opaque-ID rehydration, background-only fade, lock/unlock, true-session separators and ID-only settings privacy. Offline fixtures only.')
 print('PASS: startup current-session/orphan unread badge reconciliation, pending-body deferral, latest-message navigation without acknowledging unseen older rows, hidden routine/combat routing and split-source deduplication')
 print('PASS: Clear acknowledges exact source unread across split rows and settings, repairs legacy cleared badges, preserves other-category/live-only unread and prevents translation/reload resurrection')
 print('PASS: paired first/latest arrows, removed older/newer resources, persistent top count button, bright nonzero unread color, removed bottom unread label and hidden navigation controls in settings and reader modals.')
-print('PASS: compact unread survives managed refresh, counts delayed and snapshot-only sources once, never acknowledges hidden rows, resumes refresh after collapsing settings/dialogs and acknowledges only after expansion.')
+print('PASS: compact unread survives managed refresh, counts delayed and snapshot-only sources once, never acknowledges hidden rows, keeps independent Feed polling through settings/dialogs, preserves native inputs and acknowledges only after expansion.')
 print('PASS: official-clock current-session validation, inclusive +/-2000ms bounds, no-message login, unknown/unsafe clocks, VM reload, delayed old live callbacks and same-epoch play rollback; retained all-history stays available.')
 print('PASS: distinct medal kind, same-session clock/name validation, click-only official details/progress, stale/legacy/unknown-kind fallback and zero equipment API calls.')
 print('PASS: direct ordered second-row channels, separate reader tools, compact fitting selected labels, settings-only background controls, readable narrow UI fonts and reader row/tool/modal 24px nonoverlapping bounds at 420px width and a short 240px viewport.')

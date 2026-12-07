@@ -1,14 +1,13 @@
 -- Formless data transport. Reload this addon, never the persistent reader.
 -- Each validated transaction is staged by the reader and committed atomically.
 local EVENT_NAME="SCRIPT_LB_CHATBRIDGE_DATA"
-local FRAME_EVENT="SCRIPT_LOCAL_LB_CHATBRIDGE_FEED_FRAME"
 local TARGET="UserAddon/LB_Allods_ChatBridge"
 local MAX_ROWS=640
 local ROWS_PER_PART=16
 local MAX_EVENT_KEYS=900
 local MAX_EVENT_STRINGS=200000
 local MAX_EVENT_DEPTH=8
-local feed={events={},nextEvent=1,frameRegistered=false,timerRegistered=false}
+local feed={events={},nextEvent=1,timerRegistered=false}
 
 local function validRevision(value)
   return type(value)=="string" and #value>=1 and #value<=80 and value:match("^[%w_-]+$")~=nil
@@ -79,11 +78,11 @@ local function prepare(data,source)
   return events
 end
 
+local function report(code)
+  if type(common.LogInfo)=="function" then pcall(common.LogInfo,"common","CBRETURN|"..code) end
+end
+
 function feed.stop()
-  if feed.frameRegistered then
-    pcall(advEvent.UnRegisterEventHandler,feed,feed.onFrame,FRAME_EVENT,nil,{frame=true})
-    feed.frameRegistered=false
-  end
   if feed.timerRegistered then
     pcall(common.UnRegisterEventHandler,feed.onSecond,"EVENT_SECOND_TIMER")
     feed.timerRegistered=false
@@ -95,20 +94,16 @@ function feed.pump(limit)
     local event=feed.events[feed.nextEvent]
     if not event then feed.stop();feed.events={};return end
     local ok,result=pcall(common.SendUserModsEvent,EVENT_NAME,event)
-    if not ok or result==false then feed.stop();feed.events={};return end
+    if not ok or result==false then feed.stop();feed.events={};report("FEED_SEND_FAILED");return end
     feed.nextEvent=feed.nextEvent+1
   end
   if feed.nextEvent>#feed.events then feed.stop();feed.events={} end
 end
 
-function feed.onFrame(context,deltaMs,absoluteMs)
-  -- At most four row batches per frame, with begin/commit also using a slot.
-  feed.pump(4)
-end
-
 function feed.onSecond()
-  -- A bounded fallback finishes the largest 42-event transaction within two
-  -- timer ticks after startup, before the normal three-second feed reload.
+  -- User-addon frame callbacks cannot send events (official API contract).
+  -- A normal second-timer callback can. Startup plus two bounded timer ticks
+  -- finish the largest 42-event transaction without reloading the reader.
   feed.pump(16)
 end
 
@@ -117,14 +112,10 @@ if sourceOk and type(source)=="string" and #source>=1 and #source<=512 and type(
   local ok,events=pcall(prepare,CBReturnData,source)
   if ok and events then
     feed.events=events
-    if advEvent and type(advEvent.RegisterEventHandler)=="function" and type(advEvent.UnRegisterEventHandler)=="function" then
-      local registered=pcall(advEvent.RegisterEventHandler,feed,feed.onFrame,FRAME_EVENT,nil,{frame=true})
-      feed.frameRegistered=registered
-    end
-    if not feed.frameRegistered and type(common.RegisterEventHandler)=="function" and type(common.UnRegisterEventHandler)=="function" then
-      local registered=pcall(common.RegisterEventHandler,feed.onSecond,"EVENT_SECOND_TIMER")
-      feed.timerRegistered=registered
-      if registered then feed.pump(16) end
-    end
+    if type(common.RegisterEventHandler)=="function" and type(common.UnRegisterEventHandler)=="function" then
+      local registered,result=pcall(common.RegisterEventHandler,feed.onSecond,"EVENT_SECOND_TIMER")
+      feed.timerRegistered=registered and result~=false
+      if feed.timerRegistered then feed.pump(16) else report("FEED_REGISTER_FAILED") end
+    else report("FEED_REGISTER_FAILED") end
   end
 end

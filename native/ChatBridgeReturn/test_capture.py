@@ -129,6 +129,34 @@ end
 local function flush() CBReturnFlushCapture() end
 loadCapture()
 assert(saved.generation==1,'initial session generation incorrect')
+-- The anonymous Capture session stays fixed while the primary data table is
+-- updated. SESSION binds it to each helper run without reloading the VM.
+do
+  local originalRevision=CBReturnData.revision
+  clear();for i=1,10 do CBReturnCaptureTick() end
+  assert(count('SESSION')==0,'paused capture published a session binding')
+  CBReturnData.capture=true;clear()
+  for i=1,4 do CBReturnCaptureTick() end
+  assert(count('SESSION')==0,'session binding exceeded the five-second rate')
+  CBReturnCaptureTick()
+  assert(#logs==1 and logs[1]=='CBRETURN|SESSION|fixture|fixture-1','session binding did not use the exact anonymous startup identity')
+  for revision=1,150 do
+    CBReturnData.revision='helperRun'..revision;clear()
+    for i=1,5 do CBReturnCaptureTick() end
+    assert(#logs==1 and logs[1]=='CBRETURN|SESSION|helperRun'..revision..'|fixture-1','persistent capture session expired, changed or retained the prior helper revision')
+  end
+  for _,invalid in ipairs({'','unsafe_revision','unsafe-revision','unsafe|payload','unsafe\nline',string.rep('a',81),123,true,{}}) do
+    CBReturnData.revision=invalid;clear();for i=1,5 do CBReturnCaptureTick() end
+    assert(count('SESSION')==0,'unsafe/non-string helper revision entered the session envelope')
+  end
+  CBReturnData.revision=nil;clear();for i=1,5 do CBReturnCaptureTick() end
+  assert(count('SESSION')==0,'missing revision entered the session envelope')
+  CBReturnData.revision=originalRevision;CBReturnData.capture=1;clear();for i=1,5 do CBReturnCaptureTick() end
+  assert(count('SESSION')==0,'truthy non-boolean capture enabled the session envelope')
+  CBReturnData.capture=false;clear();for i=1,10 do CBReturnCaptureTick() end
+  assert(count('SESSION')==0,'paused capture retained a periodic session binding')
+  print('PASS: fixed anonymous Capture identity across 150 helper revisions, exact five-second periodic SESSION binding, unsafe/missing revisions and paused privacy')
+end
 clear()
 plain('PRIVATE_FIXTURE_BODY',-2,'PRIVATE_FIXTURE_WHO')
 flush()

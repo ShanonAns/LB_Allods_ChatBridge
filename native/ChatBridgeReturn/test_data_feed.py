@@ -66,16 +66,37 @@ def lua_table(runtime, value):
 
 FEED_HOST = r"""
 Global=function(name,value) rawset(_G,name,value) end
-__frame=nil;__second=nil;__unregistered=0
+__frame=nil;__second=nil;__unregistered=0;__frameRegistrations=0
+__inFrame=false;__forbiddenFrameSends=0;__forbiddenFrameLogs=0;__logs={}
 common={
   GetAddonSysName=function() return 'UserAddon/LB_Allods_ChatBridgeFeed' end,
-  SendUserModsEvent=function(name,value) __send(name,value) end,
+  SendUserModsEvent=function(name,value)
+    if __inFrame then
+      __forbiddenFrameSends=__forbiddenFrameSends+1
+      error('official API forbids user-addon event sends from frame callbacks')
+    end
+    if __sendFailure=='throw' then error('fixture transport failure') end
+    if __sendFailure=='false' then return false end
+    __send(name,value)
+  end,
+  LogInfo=function(channel,message)
+    if __inFrame then
+      __forbiddenFrameLogs=__forbiddenFrameLogs+1
+      error('official API forbids user-addon logs from frame callbacks')
+    end
+    assert(channel=='common' and
+      (message=='CBRETURN|FEED_SEND_FAILED' or message=='CBRETURN|FEED_REGISTER_FAILED'),
+      'feed diagnostic leaked data or exception text')
+    __logs[#__logs+1]=message
+  end,
   RegisterEventHandler=function(fn,name)
-    assert(name=='EVENT_SECOND_TIMER' and not __second,'unexpected fallback event')
+    if __registerFailure=='throw' then error('fixture registration failure') end
+    if __registerFailure=='false' then return false end
+    assert(name=='EVENT_SECOND_TIMER' and not __second,'unexpected feed event')
     __second=fn
   end,
   UnRegisterEventHandler=function(fn,name)
-    assert(name=='EVENT_SECOND_TIMER' and __second==fn,'wrong fallback unregister identity')
+    assert(name=='EVENT_SECOND_TIMER' and __second==fn,'wrong feed unregister identity')
     __second=nil;__unregistered=__unregistered+1
   end,
 }
@@ -84,6 +105,7 @@ advEvent={
     assert(type(context)=='table' and type(fn)=='function' and filter==nil
       and flags.frame==true and name=='SCRIPT_LOCAL_LB_CHATBRIDGE_FEED_FRAME','wrong feed frame signature')
     assert(not __frame,'duplicate feed frame handler')
+    __frameRegistrations=__frameRegistrations+1
     __frame={context=context,fn=fn,name=name}
   end,
   UnRegisterEventHandler=function(context,fn,name,filter,flags)
@@ -102,7 +124,7 @@ class FeedVm:
     def __init__(self, addon, payload, deliver=None, frames=True, invalid=None):
         self.runtime, _ = new_runtime()
         self.messages = []
-        self.max_per_frame = 0
+        self.max_per_tick = 0
         self.deliver = deliver
         self.runtime.globals()[b'__send'] = self.send
         self.runtime.execute(FEED_HOST.encode('ascii'))
@@ -112,6 +134,7 @@ class FeedVm:
         if invalid:
             self.runtime.execute(invalid)
         self.runtime.execute((Path(addon) / 'Feed.lua').read_bytes())
+        assert len(self.messages) <= 16, 'feed startup batch exceeded its bounded ordinary-context budget'
 
     def send(self, event_name, payload):
         assert event_name == EVENT, 'feed sent an unexpected native event'
@@ -122,21 +145,35 @@ class FeedVm:
         if self.deliver:
             self.deliver(event)
 
-    def frame(self):
+    def second(self):
         before = len(self.messages)
-        self.runtime.execute(b'if __frame then __frame.fn(__frame.context,16,1000) end')
+        self.runtime.execute(b'if __second then __second() end')
         emitted = len(self.messages) - before
-        self.max_per_frame = max(self.max_per_frame, emitted)
-        assert emitted <= 4, 'feed exceeded four event/row batches in a frame'
+        self.max_per_tick = max(self.max_per_tick, emitted)
+        assert emitted <= 16, 'feed exceeded sixteen event/row batches per ordinary timer tick'
         return emitted
 
+    def frame(self):
+        # A negative mutant must encounter the real restriction, rather than
+        # a mock which permits otherwise-illegal cross-addon frame sends.
+        self.runtime.execute(b"""
+          if __frame then
+            __inFrame=true
+            local ok,reason=pcall(__frame.fn,__frame.context,16,1000)
+            __inFrame=false
+            if not ok then error(reason) end
+          end
+        """)
+
     def drain(self):
-        for _ in range(12):
-            if not self.runtime.eval(b'__frame~=nil'):
+        assert self.runtime.eval(b'__frame==nil and __frameRegistrations==0'), 'feed registered an event-sending frame callback'
+        for _ in range(2):
+            if not self.runtime.eval(b'__second~=nil'):
                 break
-            self.frame()
-        assert self.runtime.eval(b'__frame==nil'), 'bounded feed did not finish/unregister'
+            self.second()
+        assert self.runtime.eval(b'__second==nil'), 'bounded feed did not finish/unregister within two ordinary timer ticks'
         assert self.runtime.eval(b'__unregistered') == 1, 'completed feed retained a callback'
+        assert self.runtime.eval(b'__forbiddenFrameSends==0 and __forbiddenFrameLogs==0'), 'feed entered forbidden frame APIs'
         return self.messages
 
 
@@ -168,7 +205,7 @@ def verify_generation_and_producer(addon):
 
     for count in (0, 1, 16, 17, 640):
         vm = FeedVm(addon, sample(count))
-        assert not vm.messages, 'frame transport sent an unbounded startup transaction'
+        assert len(vm.messages) == min(16, math.ceil(count / 16) + 2), 'ordinary startup batch lost data or exceeded its budget'
         messages = vm.drain()
         parts = math.ceil(count / 16)
         assert len(messages) == parts + 2 and messages[0][b'phase'] == b'begin' and messages[-1][b'phase'] == b'commit'
@@ -183,9 +220,9 @@ def verify_generation_and_producer(addon):
         assert assembled == sample(count)[b'rows'], 'batched transport lost/reordered source rows'
         assert messages[-1][b'rowCount'] == count and messages[-1][b'parts'] == parts
     vm = FeedVm(addon, sample(640), frames=False)
-    assert len(vm.messages) == 16, 'fallback startup batch is not bounded'
-    vm.runtime.execute(b'__second();__second()')
-    assert len(vm.messages) == 42 and vm.runtime.eval(b'__second==nil and __unregistered==1'), 'fallback cannot finish before the next three-second reload'
+    assert len(vm.messages) == 16, 'ordinary startup batch is not bounded'
+    assert vm.second() == 16 and vm.second() == 10
+    assert len(vm.messages) == 42 and vm.runtime.eval(b'__second==nil and __unregistered==1'), 'ordinary timer cannot finish the largest transaction within two ticks'
 
     for invalid in (
         b'CBReturnData.rows[641]={id="too-many"}',
@@ -199,7 +236,18 @@ def verify_generation_and_producer(addon):
     ):
         vm = FeedVm(addon, sample(), invalid=invalid)
         assert not vm.messages and vm.runtime.eval(b'__frame==nil and __second==nil'), 'malformed snapshot published a partial transaction'
-    print('PASS: formless feed resources, reference Lua5.1 syntax, full build fingerprint, independent 0/1/16/17/640-row assembly, four-event frame budget, bounded timer fallback and reject-before-begin validation')
+    print('PASS: formless feed resources, reference Lua5.1 syntax, full build fingerprint, independent 0/1/16/17/640-row assembly, sixteen-event ordinary startup/timer budget and two-tick completion with frame APIs present or absent and reject-before-begin validation')
+
+    for failure in (b'__sendFailure="throw"', b'__sendFailure="false"'):
+        vm = FeedVm(addon, sample(640), invalid=failure)
+        assert not vm.messages and vm.runtime.eval(b'__second==nil and __frame==nil and __unregistered==1')
+        assert plain(vm.runtime.globals()[b'__logs']) == {1: b'CBRETURN|FEED_SEND_FAILED'}, 'send failure lost its bounded fixed-code diagnostic'
+    for failure in (b'__registerFailure="throw"', b'__registerFailure="false"', b'common.RegisterEventHandler=nil'):
+        vm = FeedVm(addon, sample(), invalid=failure)
+        assert not vm.messages and vm.runtime.eval(b'__second==nil and __frame==nil')
+        assert plain(vm.runtime.globals()[b'__logs']) == {1: b'CBRETURN|FEED_REGISTER_FAILED'}, 'registration failure lost its fixed-code diagnostic'
+    print('PASS: failed/false send and failed/false/missing timer registration stop cleanly and emit only allowlisted codes without payloads or exception text')
+
 
 
 MAIN_ADAPTER = r"""
@@ -315,6 +363,33 @@ __identity=function() return CBReturnData==originalData and mainForm==originalMa
 __setFeedState=function(value) feedState=value end
 __now=function() return nowMs end
 __rendered=function() return renderedLine(w.Line1) end
+__statusView=function()
+  local values={}
+  for index=1,8 do
+    local item=w[index==1 and 'Status' or ('Status'..index)]
+    if item.visible then values[#values+1]=item.values.value or '' end
+  end
+  return {text=table.concat(values,' '),format=w.Status.format or ''}
+end
+local healthyStatusFormat=w.Status.SetFormat
+__failStatusFormat=function()
+  w.Status.SetFormat=function() error('fixture native status format failure') end
+end
+__restoreStatusFormat=function() w.Status.SetFormat=healthyStatusFormat end
+__readerInputChanged=function()
+  local handler=reactions.reader_input_changed
+  if handler then handler{widget=w.ReaderInput} end
+end
+local heldTooltip=nil
+__startTooltip=function()
+  heldTooltip=visibleLinks()[1];assert(heldTooltip,'persistent tooltip fixture has no visible native link')
+  hover(heldTooltip,true);assertTooltip(heldTooltip,4101)
+end
+__stopTooltip=function() assert(heldTooltip);hover(heldTooltip,false);heldTooltip=nil end
+__tooltipView=function()
+  return {shown=tooltips[#tooltips] and tooltips[#tooltips].show==true,calls=#tooltips,
+    sameLink=heldTooltip~=nil and visibleLinks()[1]~=nil and heldTooltip.object==visibleLinks()[1].object}
+end
 __click=function(name) reactions.button_click{widget=w[name]} end
 __composeInput=function(value)
   w.ComposeInput:SetText(value);reactions.compose_changed{widget=w.ComposeInput}
@@ -414,7 +489,7 @@ class TwoAddonHost:
             self.feed_loads += 1
         else:
             self.feed_reloads += 1
-        # This overwrites and drops the old VM and all of its registered frame
+        # This overwrites and drops the old VM and all of its registered timer
         # callbacks. No main Form/context is present or shared in the new VM.
         self.feed = FeedVm(self.addon, self.published, self.deliver)
 
@@ -628,6 +703,7 @@ def verify_control_receipts(addon):
 
     host = TwoAddonHost(addon)
     baseline = host.snapshot()
+    baseline_text = host.call('__rendered')
     host.call('__startDrag')
     pending = deepcopy(baseline)
     pending[b'publishedAtMs'] += 1
@@ -635,7 +711,9 @@ def verify_control_receipts(addon):
     pending[b'rows'][1][b'zh'] = b'70656E64696E672D41'
     for event in packets(addon, {**pending, b'revision': b'drag-pending-A'}):
         host.deliver(event)
-    assert host.snapshot() == baseline, 'feed commit interrupted an active native drag'
+    assert host.snapshot()[b'revision'] == b'drag-pending-A', 'active drag blocked status/data synchronization'
+    assert host.call('__rendered') == baseline_text, 'data update interrupted the dragged native content'
+    assert host.call('__identity') and host.primary_destroyed == 0
     host.call('__dropDrag')
     latest = deepcopy(pending)
     latest[b'publishedAtMs'] += 1
@@ -644,7 +722,147 @@ def verify_control_receipts(addon):
     assert host.call('__rendered').find(b'latest-B') >= 0
     host.call('__advanceSecond')
     assert host.snapshot()[b'revision'] == b'drag-latest-B' and host.call('__rendered').find(b'latest-B') >= 0, 'deferred A rolled back a newer B on the next timer'
-    print('PASS: drag defers snapshot A; drop plus direct commit B supersedes A before the next timer, preserving the newer data and UI')
+    print('PASS: drag immediately applies snapshot A data while deferring native content; drop plus newer B cannot be rolled back by a deferred snapshot')
+
+
+
+
+def verify_independent_polling(addon):
+    def confirmed(host):
+        view = host.view('__statusView')
+        assert b'0xFF72D5A4' in view[b'format'], 'fresh independently-polled status stopped confirming the helper'
+        assert '连接未确认'.encode('gbk') not in view[b'text']
+
+    host = TwoAddonHost(addon)
+    host.call('__click', b'Settings')
+    host.call('__checkpoint')
+    for sequence in range(8):
+        host.heartbeat(('settings-live-%d' % sequence).encode('ascii'))
+        confirmed(host)
+    assert host.feed_reloads == 8, 'settings open for 24 seconds suspended status polling'
+    host.call('__click', b'Settings')
+    print('PASS: settings can stay open for 24 seconds while all eight timed feed transactions refresh genuine clock acknowledgements without repainting native reader content')
+
+
+    host = TwoAddonHost(addon)
+    host.main.execute(b'CBReturnCaptureTick=function() error("fixture persistent capture callback failure") end')
+    for sequence in range(6):
+        host.heartbeat(('capture-callback-recovery-%d' % sequence).encode('ascii'))
+        confirmed(host)
+    assert host.feed_reloads == 6 and host.call('__identity'), 'a failing capture callback disabled the independent status/data transport'
+    assert host.call('__logCount', b'CBRETURN|TIMER_CAPTURE_FAILED') >= 1, 'isolated capture callback failure lost its fixed diagnostic'
+    print('PASS: eighteen consecutive capture-timer exceptions cannot starve six feed polls, renewals of genuine helper receipts, or the retained primary UI owner')
+
+
+    host = TwoAddonHost(addon)
+    payload = host.snapshot()
+    payload.update({b'queueState': b'processing', b'queueCount': 2,
+                    b'processingStartedAtMs': host.call('__now') - 5000,
+                    b'oldestWaitSeconds': 17})
+    host.commit(payload, b'fault-ui-baseline')
+    host.call('__checkpoint')
+    host.call('__failStatusFormat')
+    for sequence in range(6):
+        host.heartbeat(('status-callback-recovery-%d' % sequence).encode('ascii'))
+    assert host.feed_reloads == 6 and host.call('__identity'), 'persistent native status formatting failures disabled independent data polls'
+    failures = host.call('__logCount', b'CBRETURN|TIMER_UI_FAILED')
+    assert 1 <= failures <= 2, 'native UI failure diagnostic was missing or not rate limited'
+    host.call('__restoreStatusFormat')
+    host.call('__advanceSecond')
+    confirmed(host)
+    assert '已用'.encode('gbk') + b'24' + '秒'.encode('gbk') in host.view('__statusView')[b'text'], 'native status did not recover its current queue timer after the formatting API recovered'
+    print('PASS: eighteen seconds of native status SetFormat exceptions preserve all six polls and the UI owner, limit diagnostics, then restore a genuinely fresh current queue display')
+
+    host = TwoAddonHost(addon)
+    # A click or editor reaction every second must not keep moving the
+    # transport deadline. Source publications are advanced once per interval.
+    for sequence in range(8):
+        host.published = host.snapshot()
+        host.published.update({b'revision': ('interacting-%d' % sequence).encode('ascii'),
+                               b'publishedAtMs': host.call('__now') + 3000,
+                               b'gamePublishedAtMs': host.call('__now') + 3000})
+        before = host.feed_reloads
+        for _ in range(3):
+            host.call('__click', b'Settings')
+            host.call('__readerInputChanged')
+            host.call('__advanceSecond')
+        assert host.feed_reloads == before + 1, 'frequent clicks/input postponed the independent polling deadline'
+        host.finish_feed()
+        confirmed(host)
+    assert host.feed_reloads == 8 and host.call('__identity')
+    print('PASS: one click and editor reaction every second cannot starve eight consecutive three-second feed polls')
+
+    host = TwoAddonHost(addon)
+    host.call('__click', b'Compose')
+    original = '不要打断正在输入的中文草稿。'.encode('gbk')
+    host.call('__composeInput', original)
+    host.call('__checkpoint')
+    for sequence in range(6):
+        host.heartbeat(('typing-live-%d' % sequence).encode('ascii'))
+        assert host.view('__composeView')[b'input'] == original, 'status polling overwrote a draft which was not submitted'
+        confirmed(host)
+    print('PASS: an open unsubmitted compose editor keeps its exact draft through eighteen seconds of independent data synchronization')
+
+    host = TwoAddonHost(addon)
+    host.call('__click', b'Settings')
+    host.call('__click', b'ProviderNext')
+    request = host.view('__providerView')[b'record'][b'providerRequestRevision']
+    host.call('__startTooltip')
+    before = host.view('__tooltipView')
+    baseline_text = host.call('__rendered')
+    payload = host.snapshot()
+    payload.update({b'provider': b'google', b'providerAckRevision': request})
+    payload[b'rows'][1][b'zh'] = b'6E6577207472616E736C6174696F6E'
+    host.commit(payload, b'tooltip-provider-ack')
+    assert host.snapshot()[b'provider'] == b'google', 'tooltip delayed the current provider data'
+    assert b'providerRequested' not in host.view('__providerView')[b'record'], 'tooltip delayed a matching provider acknowledgement'
+    state = host.view('__tooltipView')
+    assert state[b'shown'] and state[b'sameLink'] and state[b'calls'] == before[b'calls'], 'data/receipt synchronization disturbed native tooltip bindings'
+    assert host.call('__rendered') == baseline_text and host.call('__identity'), 'tooltip snapshot rebuilt the protected native content'
+    host.call('__stopTooltip')
+    host.call('__advanceSecond')
+    assert b'new translation' in host.call('__rendered'), 'ending tooltip interaction did not render the latest received content'
+    print('PASS: active equipment tooltip permits immediate provider data and exact request acknowledgement while retaining its native link and deferring changed content until mouse leave')
+
+    host = TwoAddonHost(addon)
+    # Feed transport success alone must not renew an unchanged helper receipt.
+    # Repeatedly deliver exactly the initial publication, as if the EXE died.
+    for _ in range(6):
+        before = host.feed_reloads
+        for _ in range(3):
+            host.call('__advanceSecond')
+        assert host.feed_reloads == before + 1
+        host.finish_feed()
+    view = host.view('__statusView')
+    assert '连接未确认'.encode('gbk') in view[b'text'] and b'0xFFFF8787' in view[b'format'], 're-reading an unchanged publication falsely kept a dead helper connected'
+    assert host.call('__identity')
+    print('PASS: successful feed reloads with no new helper publication still expire after the real receipt lease and remain red')
+
+
+def verify_forbidden_frame_regression(addon, folder):
+    mutant = Path(folder) / 'ForbiddenFrameMutant'
+    shutil.copytree(addon, mutant)
+    source = mutant / 'Feed.lua'
+    text = source.read_text(encoding='ascii')
+    registration = 'local registered,result=pcall(common.RegisterEventHandler,feed.onSecond,"EVENT_SECOND_TIMER")'
+    startup = 'if feed.timerRegistered then feed.pump(16) else report("FEED_REGISTER_FAILED") end'
+    assert text.count(registration) == 1 and text.count(startup) == 1, 'forbidden frame mutation target changed'
+    text = text.replace(registration,
+        'local registered,result=pcall(advEvent.RegisterEventHandler,feed,feed.onSecond,"SCRIPT_LOCAL_LB_CHATBRIDGE_FEED_FRAME",nil,{frame=true})')
+    text = text.replace(startup, 'if not feed.timerRegistered then report("FEED_REGISTER_FAILED") end')
+    source.write_text(text, encoding='ascii')
+    vm = FeedVm(mutant, sample(640))
+    assert not vm.messages and vm.runtime.eval(b'__frame~=nil and __second==nil'), 'negative mutant did not restore the old frame-send route'
+    vm.frame()
+    assert vm.runtime.eval(b'__forbiddenFrameSends==1'), 'fixture did not enforce the official user-addon frame event restriction'
+    assert not vm.messages, 'forbidden frame producer published a transaction'
+    try:
+        vm.drain()
+    except AssertionError as error:
+        assert 'frame callback' in str(error), str(error)
+    else:
+        raise AssertionError('forbidden frame-send mutation passed the ordinary-event fixture')
+    print('PASS: portable old frame-pump mutation actually hits the official SendUserModsEvent prohibition and cannot deliver a transaction; normal producer never registers a frame callback')
 
 
 def verify_destructive_reload_regression(addon, folder):
@@ -652,9 +870,9 @@ def verify_destructive_reload_regression(addon, folder):
     shutil.copytree(addon, mutant)
     source = mutant / 'Bridge.lua'
     text = source.read_text(encoding='ascii')
-    target = 'common.StateReloadManagedAddon(feed.name)'
+    target = 'pcall(operation,feed.name)'
     assert text.count(target) == 1, 'destructive lifecycle mutation target changed'
-    source.write_text(text.replace(target, 'common.StateReloadManagedAddon("UserAddon/LB_Allods_ChatBridge")', 1), encoding='ascii')
+    source.write_text(text.replace(target, 'pcall(common.StateReloadManagedAddon,"UserAddon/LB_Allods_ChatBridge")', 1), encoding='ascii')
     host = TwoAddonHost(mutant)
     for _ in range(3):
         host.call('__advanceSecond')
@@ -676,7 +894,9 @@ def main():
         verify_generation_and_producer(addon)
         verify_persistent_window(addon)
         verify_control_receipts(addon)
+        verify_independent_polling(addon)
         verify_destructive_reload_regression(addon, folder)
+        verify_forbidden_frame_regression(addon, folder)
     print('PASS: separate Lua5.1 VM lifecycle contracts only; game raster/engine reload observations remain an explicit live-game validation step.')
 
 

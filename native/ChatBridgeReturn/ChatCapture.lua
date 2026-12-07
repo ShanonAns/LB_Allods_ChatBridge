@@ -113,6 +113,14 @@ currentGameSession()
 persistCaptureState()
 local eventGameSession=nil
 local session=tostring(data.revision or "empty"):gsub("[^%w_-]",""):sub(1,48).."-"..generation
+-- A durable capture VM keeps its identity while data.revision advances. Bind
+-- that anonymous identity to the current helper run; no player content crosses.
+local function reportSession()
+  local revision=data.revision
+  if data.capture==true and type(revision)=="string" and #revision<=80
+    and revision:match("^[A-Za-z0-9]+$") and #session<=80
+    and session:match("^[A-Za-z0-9]+%-%d+$") then log("SESSION|"..revision.."|"..session) end
+end
 -- The official common time APIs return Unix milliseconds. The relative
 -- timer below is only for pair expiry and must never become a chat timestamp.
 local function captureTime()
@@ -1218,6 +1226,7 @@ end)
 -- Bridge owns the single timer registration for this addon.
 Global("CBReturnCaptureTick",function()
   clock=clock+1000
+  if clock%5000==0 then reportSession() end
   currentGameSession()
   local progressOk=pcall(flushProgress);if not progressOk then failure("progress_timer") end
   -- No extra combat subscriptions: cap only existing client-text combat events.
@@ -1230,3 +1239,4 @@ Global("CBReturnCaptureTick",function()
   local ok=pcall(flush,false);if not ok then failure("timer") end
 end)
 log("CAPTURE_READY|"..session)
+reportSession()

@@ -711,12 +711,110 @@ for _,name in ipairs({'Settings','Compose'}) do
   reload();approx(mainForm.placement.sizeY,360,name..' overlay resize reading height did not persist')
 end
 
--- Resize never reloads the addon mid-drag; normal refresh resumes afterwards.
+-- Appends during historical resize preserve the live message/part anchor.
+-- Cancelling must restore the pre-drag reader as well as its old dimensions.
+for _,realScale in ipairs({1,2}) do
+  for _,finish in ipairs({'drop','cancel'}) do
+    fresh(1920,1080,realScale)
+    CBReturnData.rows={}
+    local function hex(value) return (value:gsub('.',function(c) return string.format('%02X',c:byte()) end)) end
+    for index=1,40 do
+      CBReturnData.rows[index]={id='resize-history-'..index,who='',orig='',zh=hex(string.format('message-%02d ',index)..string.rep('anchored reader content ',3))}
+    end
+    CBReturnData.auto=true;CBReturnData.refreshSeconds=2;saved.windowWidth=700;saved.windowHeight=320;reload()
+    click('ScrollTop');for index=1,12 do reactions.reader_wheel_down() end
+    local owner,dataOwner=mainForm,CBReturnData
+    local originalLine=displayed(mainForm.children.Line1)
+    local originalGeometry,originalSaved=deep(mainForm.placement),deep(saved)
+    resize(875,520,false)
+    local resizedLine=displayed(mainForm.children.Line1);local resizedGeometry=deep(mainForm.placement)
+    local snapshot=deep(CBReturnData.rows)
+    snapshot[#snapshot+1]={id='resize-history-41',who='',orig='',zh=hex('newly published retained row')}
+    local originalReload=common.StateReloadManagedAddon
+    common.StateReloadManagedAddon=function(name) originalReload(name);deliverFeedSnapshot{rows=snapshot} end
+    local polls=reloads;ticks(2)
+    assert(reloads==polls+1 and CBReturnData.rows[#CBReturnData.rows].id=='resize-history-41','historical resize blocked its live Feed commit')
+    assert(mainForm==owner and CBReturnData==dataOwner and displayed(mainForm.children.Line1)==resizedLine,'deferred append changed the active historical resize reader')
+    -- A further pointer event may consume the pending live anchor before the
+    -- eventual cancel. The pick-time anchor still governs cancellation.
+    events.EVENT_DND_DRAG_TO{srcId=78,posX=100+(875-originalGeometry.sizeX)*converter.realSizeX/converter.fullVirtualSizeX,
+      posY=120+(520-originalSaved.windowHeight)*converter.realSizeY/converter.fullVirtualSizeY}
+    if finish=='cancel' then events.EVENT_DND_DRAG_CANCELLED() else events.EVENT_DND_DROP_ATTEMPT{srcId=78} end
+    ticks(1)
+    local expectedLine=finish=='cancel' and originalLine or resizedLine
+    local expectedGeometry=finish=='cancel' and originalGeometry or resizedGeometry
+    assert(displayed(mainForm.children.Line1)==expectedLine,'Feed append moved the historical reader anchor after resize '..finish)
+    for _,key in ipairs({'posX','posY','sizeX','sizeY'}) do approx(mainForm.placement[key],expectedGeometry[key],'historical Feed resize '..finish..' '..key) end
+    if finish=='cancel' then
+      assert(saved.windowWidth==originalSaved.windowWidth and saved.windowHeight==originalSaved.windowHeight,'Feed append persisted cancelled history dimensions')
+    else approx(saved.windowWidth,875,'historical Feed drop width');approx(saved.windowHeight,520,'historical Feed drop height') end
+    assert(mainForm==owner and CBReturnData==dataOwner,'Feed resize completion replaced persistent historical owners')
+    common.StateReloadManagedAddon=originalReload
+  end
+end
+-- A cancelled resize from Latest keeps following new arrivals instead of
+-- converting the pick-time last message into a historical ID anchor.
+for _,realScale in ipairs({1,2}) do
+  fresh(1920,1080,realScale)
+  local function hex(value) return (value:gsub('.',function(c) return string.format('%02X',c:byte()) end)) end
+  CBReturnData.rows={}
+  for index=1,40 do CBReturnData.rows[index]={id='resize-latest-'..index,who='',orig='',zh=hex('latest-message-'..index)} end
+  CBReturnData.auto=true;CBReturnData.refreshSeconds=2;saved.windowWidth=700;saved.windowHeight=320;reload();click('ScrollBottom')
+  local owner,dataOwner=mainForm,CBReturnData;local geometry=deep(mainForm.placement)
+  resize(875,520,false)
+  local snapshot=deep(CBReturnData.rows);snapshot[#snapshot+1]={id='resize-latest-41',who='',orig='',zh=hex('new-message-after-latest-resize')}
+  local originalReload=common.StateReloadManagedAddon
+  common.StateReloadManagedAddon=function(name) originalReload(name);deliverFeedSnapshot{rows=snapshot} end
+  local polls=reloads;ticks(2);assert(reloads==polls+1,'latest resize stopped independent Feed polling')
+  events.EVENT_DND_DRAG_TO{srcId=78,posX=100+(875-geometry.sizeX)*converter.realSizeX/converter.fullVirtualSizeX,
+    posY=120+200*converter.realSizeY/converter.fullVirtualSizeY}
+  events.EVENT_DND_DRAG_CANCELLED();ticks(1)
+  local newestVisible=false
+  for index=1,12 do local line=mainForm.children['Line'..index];if line.visible and displayed(line):find('new-message-after-latest-resize',1,true) then newestVisible=true end end
+  assert(newestVisible,'cancelled Latest resize stopped following newly published messages')
+  local readerState=avatarSections[avatarKey] and avatarSections[avatarKey].LB_Allods_ChatBridgeReader
+  assert(readerState and readerState.anchors['all:all'].latest,'cancelled Latest resize became a historical anchor')
+  assert(saved.windowWidth==700 and saved.windowHeight==320,'Latest cancel persisted transient resize dimensions')
+  assert(mainForm==owner and CBReturnData==dataOwner,'Latest cancel replaced persistent owners')
+  for _,key in ipairs({'posX','posY','sizeX','sizeY'}) do approx(mainForm.placement[key],geometry[key],'latest Feed cancel '..key) end
+  common.StateReloadManagedAddon=originalReload
+end
+fresh();resize(630,360)
+
+-- Feed polling and snapshot/status commits continue during a corner drag.
+-- Native drag ownership and visible geometry survive until an explicit drop.
 CBReturnData.auto=true;CBReturnData.refreshSeconds=2;reload()
-resize(560,200,false);local previousReloads=reloads;ticks(5)
-assert(reloads==previousReloads,'automatic reload interrupted corner resize')
-events.EVENT_DND_DROP_ATTEMPT{srcId=78};ticks(2)
-assert(reloads>previousReloads,'automatic reload did not resume after resize')
+do
+  local startPlacement=deep(mainForm.placement);local startHeight=saved.windowHeight or startPlacement.sizeY
+  local owner,dataOwner,handle=mainForm,CBReturnData,mainForm.children.ResizeHandle
+  local originalReload=common.StateReloadManagedAddon
+  local snapshot=deep(CBReturnData.rows)
+  snapshot[#snapshot+1]={id='resize-feed-message',who='',orig='',zh='666565642D647572696E672D726573697A65'}
+  common.StateReloadManagedAddon=function(name) originalReload(name);deliverFeedSnapshot{rows=snapshot} end
+  resize(560,200,false)
+  local placement=deep(mainForm.placement);local previousReloads=reloads
+  ticks(5)
+  assert(reloads==previousReloads+2,'corner resize stopped independent Feed polling')
+  assert(mainForm==owner and CBReturnData==dataOwner and mainForm.children.ResizeHandle==handle and handle.dndId==78,
+    'Feed replaced the form, capture owner or native corner drag target')
+  for _,key in ipairs({'posX','posY','sizeX','sizeY'}) do approx(mainForm.placement[key],placement[key],'Feed moved the active resize '..key) end
+  assert(CBReturnData.rows[#CBReturnData.rows].id=='resize-feed-message','active resize blocked the newest snapshot commit')
+  events.EVENT_DND_DRAG_TO{srcId=78,posX=100+(580-startPlacement.sizeX)*converter.realSizeX/converter.fullVirtualSizeX,
+    posY=120+(220-startHeight)*converter.realSizeY/converter.fullVirtualSizeY}
+  approx(mainForm.placement.sizeX,580,'Feed cancelled the continuing corner drag')
+  events.EVENT_DND_DROP_ATTEMPT{srcId=78}
+  approx(saved.windowWidth,580,'Feed lost the dropped corner width')
+  approx(saved.windowHeight,220,'Feed lost the dropped reading height')
+  ticks(2);assert(reloads==previousReloads+3,'independent Feed stopped after resize drop')
+  assert(mainForm==owner and CBReturnData==dataOwner,'resize completion replaced persistent owners')
+  local published=false
+  for index=1,12 do
+    local line=mainForm.children['Line'..index]
+    if line.visible and displayed(line):find('feed-during-resize',1,true) then published=true end
+  end
+  assert(published,'drop did not paint the snapshot deferred during corner resize')
+  common.StateReloadManagedAddon=originalReload
+end
 CBReturnData.auto=false
 
 -- Smaller screens clamp saved custom sizes and cards without hidden controls.
@@ -1051,7 +1149,7 @@ do
 end
 print('PASS: screenshot guild advert and Russian nickname at font14/22/30, width420/700/1100 and pixel/virtual0.75/1/2; one physical line per native TextView, exact CP936 pagination, row heights/nonoverlap, top clear/version and compact decoration cleanup across timer/reload/restore')
 
-print('PASS: free corner resize, independent DND IDs, 1x/2x coordinates, live scaled fonts/frame, drop persistence/fresh VM, largest-font narrow/normal paired arrows and top unread action and separate page footer bounds with a clear corner gap, cancel rollback, min/max and small-screen bounds, lossless CP936 pagination, stable custom height, scaled font presets and composer, seven synchronized theme backdrops/corner targets, theme switches during drag and small-screen cards, unsupported/colliding DND hiding, persistent bottom compose errors, safe service banners in all modes, temporary cards with horizontal/vertical reading-height preservation, safe reload suspension, converter cancellation, removed width shortcut/default recovery and UI-only saved fields')
+print('PASS: free corner resize, independent DND IDs, 1x/2x coordinates, live scaled fonts/frame, drop persistence/fresh VM, largest-font narrow/normal paired arrows and top unread action and separate page footer bounds with a clear corner gap, cancel rollback, min/max and small-screen bounds, lossless CP936 pagination, stable custom height, scaled font presets and composer, seven synchronized theme backdrops/corner targets, theme switches during drag and small-screen cards, unsupported/colliding DND hiding, persistent bottom compose errors, safe service banners in all modes, temporary cards with horizontal/vertical reading-height preservation, independent Feed commits with native drag/geometry preservation, converter cancellation, removed width shortcut/default recovery and UI-only saved fields')
 '''
 
 

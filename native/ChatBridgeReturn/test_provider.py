@@ -11,6 +11,11 @@ import test_support as fixture
 
 HARNESS = r'''
 local clockMs,sequence=1796083200000,0
+local nativeFeedReload=common.StateReloadManagedAddon
+common.StateReloadManagedAddon=function(name)
+  nativeFeedReload(name)
+  deliverFeedSnapshot{publishedAtMs=clockMs}
+end
 common.GetLocalDateTimeMs=function() return clockMs end
 for _,control in pairs(w) do function control:Enable(value) self.enabled=value end end
 local function displayState() return avatarConfigs.LB_Allods_ChatBridgeDisplay end
@@ -69,9 +74,8 @@ local function requestNext(expected,confirmed)
 end
 local function acknowledge(revision,provider)
   sequence=sequence+1
-  CBReturnData.revision='provider-ack-'..sequence
-  CBReturnData.providerAckRevision=revision;CBReturnData.provider=provider
-  load()
+  deliverFeedSnapshot{revision='provider-ack-'..sequence,publishedAtMs=clockMs,
+    providerAckRevision=revision,provider=provider}
 end
 
 -- Every successful choice, including the last entry, has a successor. Repeat
@@ -94,16 +98,34 @@ providerTicks(1);assert(reloads==before+1,'provider request failed to refresh at
 load();assert(pending('google','mymemory')==revision,'managed reload changed its pending request identity')
 settings();currentCaption('MyMemory')
 assert(w.ProviderNext.enabled==false,'pending service request can be submitted repeatedly')
-before=reloads;providerTicks(3)
-assert(reloads==before,'pending service request interrupted settings reopened by the player')
-click('Settings')
-providerTicks(3);assert(reloads==before+1,'closing reopened settings did not resume provider acknowledgement refresh')
+local settingsForm,settingsTitle=mainForm,w.SettingsTitle
+local pendingRequests=#requests();before=reloads;providerTicks(3)
+assert(reloads==before+1,'reopened settings blocked the independent provider receipt feed')
+assert(mainForm==settingsForm and w.SettingsTitle==settingsTitle and w.SettingsTitle.visible and w.ProviderNext.visible and w.ProviderNext.enabled==false,'provider feed rebuilt or interrupted reopened settings')
+assert(pending('google','mymemory')==revision and CBReturnData.provider=='mymemory' and #requests()==pendingRequests,'settings feed changed the actual provider, pending request or resubmitted without an acknowledgement')
+currentCaption('MyMemory');click('Settings')
+providerTicks(3);assert(reloads==before+2,'closing reopened settings stopped the independent provider receipt feed')
 load();assert(pending('google','mymemory')==revision,'closing settings changed its pending provider request')
 CBReturnData.provider='google';CBReturnData.providerAckRevision='unrelated-request'
 load();assert(pending('google','google')==revision,'unrelated acknowledgement cleared pending')
 settings();currentCaption('Google');click('Settings')
 acknowledge(revision,'google');cleared('google')
 settings();currentCaption('Google');assert(w.ProviderNext.enabled==true,'successful acknowledgement did not unlock provider selection')
+
+-- Feed commits keep an already-open settings/search UI in the same VM. A
+-- pending target cannot become the actual provider until a helper snapshot.
+providerFresh({auto=true});revision=requestNext('google','mymemory')
+settings();local receiptForm,receiptSettings=mainForm,w.SettingsTitle
+before=reloads;pendingRequests=#requests();providerTicks(3)
+assert(reloads==before+1 and mainForm==receiptForm and w.SettingsTitle==receiptSettings and w.SettingsTitle.visible,'pending receipt feed did not preserve the reopened settings UI')
+assert(CBReturnData.provider=='mymemory' and pending('google','mymemory')==revision and #requests()==pendingRequests,'polling applied the target or repeated a provider request before a helper acknowledgement')
+acknowledge(revision,'google');cleared('google');currentCaption('Google')
+assert(mainForm==receiptForm and w.SettingsTitle==receiptSettings and w.SettingsTitle.visible and w.ProviderNext.enabled,'exact helper receipt rebuilt/closed settings or left selection locked')
+click('Settings');click('ReaderSearch');w.ReaderInput:SetText('unsubmitted-provider-search');w.ReaderInput:SetFocus(true)
+local searchInput=w.ReaderInput;before=reloads;pendingRequests=#requests();providerTicks(6)
+assert(reloads==before+2 and mainForm==receiptForm and w.ReaderInput==searchInput and searchInput.visible and searchInput.focus==true and searchInput:GetText()=='unsubmitted-provider-search','independent feed replaced, blurred or edited the active search input')
+assert(CBReturnData.provider=='google' and #requests()==pendingRequests,'search feed switched service or submitted another provider request')
+click('ReaderClose')
 
 -- A rejected target acknowledges the request with the original provider and
 -- a visible, safe warning. Missing DeepSeek credentials must not switch it.
@@ -167,7 +189,7 @@ end
 providerTicks(4);load();cleared('mymemory')
 assert(displayState().providerNotice=='timeout','provider timeout warning was not preserved across a managed reload')
 local timeoutText=w.ServiceAlert.values.value or ''
-assert(w.ServiceAlert.visible and timeoutText:find(__SWITCH__,1,true) and timeoutText:find(__TIMEOUT__,1,true),'expired provider request did not show a switch-timeout warning')
+assert(w.ServiceAlert.visible and timeoutText:find(__SWITCH__,1,true) and timeoutText:find(__UNCONFIRMED__,1,true) and timeoutText:find(__HELPER_STATE__,1,true) and timeoutText:find('MyMemory',1,true) and not timeoutText:find(__CONNECTION_BAD__,1,true),'expired provider request did not show a switch-timeout warning')
 settings();currentCaption('MyMemory');assert(w.ProviderNext.enabled==true,'expired provider request remained locked')
 click('ProviderNext');pending('free','mymemory')
 assert(displayState().providerNotice==nil,'retrying a provider change retained the previous timeout notice')
@@ -186,12 +208,12 @@ for iteration=1,29 do
 end
 providerTicks(4);load();cleared('mymemory')
 timeoutText=w.ServiceAlert.values.value or ''
-assert(displayState().providerNotice=='timeout' and w.ServiceAlert.visible and timeoutText:find(__SWITCH__,1,true) and timeoutText:find(__TIMEOUT__,1,true),'clockless provider request remained permanently pending or lost its warning')
+assert(displayState().providerNotice=='timeout' and w.ServiceAlert.visible and timeoutText:find(__SWITCH__,1,true) and timeoutText:find(__UNCONFIRMED__,1,true) and timeoutText:find(__HELPER_STATE__,1,true) and timeoutText:find('MyMemory',1,true) and not timeoutText:find(__CONNECTION_BAD__,1,true),'clockless provider request remained permanently pending or lost its warning')
 
 print('PASS: helper-confirmed provider labels, durable separate pending target, exact-revision acknowledgements, rejection warnings and unlocked recovery.')
 print('PASS: repeated full provider cycles, rejected DeepSeek advances after reload, and DeepSeek error/pause receipts unlock the next choice.')
-print('PASS: fixed-period provider receipt refresh with paused capture/disabled auto-refresh, released editors/search and preserved unsubmitted Chinese draft.')
-print('PASS: bounded 90-second provider switch timeout across repeated managed reloads and unavailable wall clock, visible timeout warning and reselectable provider.')
+print('PASS: fixed-period live provider receipt feed with paused capture/disabled auto-refresh, reopened settings and focused search preserved in the same VM, no premature service change or duplicate request, released editors/search and preserved unsubmitted Chinese draft.')
+print('PASS: bounded 90-second provider switch timeout across repeated managed reloads and unavailable wall clock, visible unconfirmed-switch guidance naming the actual provider and assistant without a false connection-failure warning, and reselectable provider.')
 '''
 
 
@@ -208,7 +230,9 @@ def main():
             '__REJECTION__': fixture.lua_bytes('切换失败，请先填写密钥。'.encode('gbk')),
             '__REJECTION_HEX__': fixture.literal('切换失败，请先填写密钥。'.encode('gbk').hex().upper()),
             '__SWITCH__': fixture.lua_bytes('切换'.encode('gbk')),
-            '__TIMEOUT__': fixture.lua_bytes('超时'.encode('gbk')),
+            '__UNCONFIRMED__': fixture.lua_bytes('尚未确认'.encode('gbk')),
+            '__HELPER_STATE__': fixture.lua_bytes('助手状态'.encode('gbk')),
+            '__CONNECTION_BAD__': fixture.lua_bytes('连接不良'.encode('gbk')),
             '__DRAFT__': fixture.lua_bytes('准备出发，请等待队友。'.encode('gbk')),
         }
         script = prefix + reader_setup + HARNESS

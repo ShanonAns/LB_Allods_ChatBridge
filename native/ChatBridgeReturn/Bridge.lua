@@ -541,6 +541,7 @@ local function scrollToOffset(value)
   local offset=math.max(0,math.min(maxScrollOffset,math.floor(tonumber(value) or 0)))
   if offset==scrollOffset and pageStart==nil then return end
   scrollOffset=offset
+  if reader then reader.restore=false end
   page=nil;pageStart=nil
   render()
 end
@@ -1860,7 +1861,7 @@ function providerControl.message()
   if providerControl.request then
     return bytes("B5B1C7B0B7ADD2EBA3BA")..current.." | "..bytes("D5FDD4DAC7D0BBBBD6C1").." "..providerNames[providerControl.request.provider]..bytes("A3ACB5C8B4FDD6FACAD6C8B7C8CF")
   end
-  if settings.providerNotice=="timeout" then return bytes("C7D0BBBBB7ADD2EBB7FECEF1B3ACCAB1A3ACB5B1C7B0C8D4CAB9D3C3").." "..current..bytes("A3ACC7EBBCECB2E9D6FACAD6C1ACBDD3BAF3D6D8CAD4") end
+  if settings.providerNotice=="timeout" then return bytes("B7FECEF1C7D0BBBBC9D0CEB4C8B7C8CFA3ACB5B1C7B0CFD4CABECEAA").." "..current..bytes("A3ACC7EBB2E9BFB4D6FACAD6D7B4CCACBAF3D6D8CAD4") end
   if settings.providerNotice=="failed" then return bytes("CEDEB7A8CCE1BDBBC7D0BBBBC7EBC7F3A3ACC7EBD6D8CAD4") end
 end
 local statusPublishedAt,statusClockPublishedAt,statusLoadedWall,statusInitialAge,statusLastAge
@@ -1902,33 +1903,25 @@ local compactStatus=false
 local function statusParts()
   local age=statusAgeMs()
   local fresh=age~=nil and age<=statusLeaseSeconds*1000
-  -- Mirror the actual managed-reload gates below. Only an active translation
-  -- session that is stale and genuinely blocked by UI work should be described
-  -- as temporarily deferred. In particular, capture=false stays "not started",
-  -- and stored history pages do not block reloads when storage is available.
-  local interactionPaused=(data.auto==true or providerControl.request~=nil) and data.capture==true and data.assistantConnected==true
-    and (not reader.storageOk and (pageStart~=nil or (page~=nil and page~=totalPages))
-      or reader.dialog~=nil or reader.query~="" or reader.peer~=nil or settingsOpen
-      or (compose.open and compose.pendingId==nil) or draftAttempt or drag~=nil or tooltipBinding~=nil)
+  -- Data polling is independent of UI work. A stale receipt is genuinely
+  -- unconfirmed even while a settings card, editor or tooltip is open.
   local running=fresh and data.capture==true and data.assistantConnected==true
   -- A current service failure can pause capture without losing the helper's
   -- ability to publish. It is not a failed game connection. Never promote a
   -- paused publication into an acknowledged connection, or hide stale data.
   local serviceNotice=(data.serviceState=="error" or data.serviceState=="warning") and statusBytes(data.serviceMessageGbk)~=nil
-  local mode=not fresh and interactionPaused and bytes("BDE7C3E6B2D9D7F7D6D0")
-    or not fresh and bytes("C1ACBDD3CEB4C8B7C8CF")
+  local mode=not fresh and bytes("C1ACBDD3CEB4C8B7C8CF")
     or data.capture~=true and serviceNotice and bytes("B7ADD2EBD2D1D4DDCDA320A1A420B2E9BFB4B7FECEF1CCE1D0D1")
     or data.capture~=true and bytes("CEB4BFAAC6F4B7ADD2EB")
     or not running and bytes("B5C8B4FDD6FACAD6C1ACBDD3")
     or serviceNotice and bytes("D6FACAD6D2D1C1ACBDD320A1A420B7ADD2EBB7FECEF1CCE1D0D1") or bytes("D7D4B6AFB7ADD2EBD6D0")
-  local color=(not fresh and interactionPaused or fresh and serviceNotice and (data.capture~=true or running)) and "0xFFFFB45C" or running and "0xFF72D5A4" or "0xFFFF8787"
+  local color=(fresh and serviceNotice and (data.capture~=true or running)) and "0xFFFFB45C" or running and "0xFF72D5A4" or "0xFFFF8787"
   if saveFailed then mode=bytes("C9E8D6C3B1A3B4E6CAA7B0DC");color="0xFFFFB45C" end
   local state=data.queueState
   if state~="idle" and state~="waiting" and state~="processing" and state~="paused" then state=data.capture and "idle" or "paused" end
   local labels={idle="B6D3C1D03ABFD5CFD0",waiting="B6D3C1D03AB4FDB4A6C0ED",processing="B6D3C1D03AB4A6C0EDD6D0",paused="B6D3C1D03AD2D1D4DDCDA3"}
   local queueText=bytes(labels[state])
-  if not fresh and interactionPaused then queueText=bytes("B6D3C1D03AD7B4CCACCDACB2BDD4DDBBBA")
-  elseif not fresh then queueText=bytes("B6D3C1D03AD7B4CCACB4FDCBA2D0C2")
+  if not fresh then queueText=bytes("B6D3C1D03AD7B4CCACB4FDCBA2D0C2")
   elseif data.capture~=true then queueText=bytes(labels.paused)
   else
     local count=math.floor(number(data.queueCount,0,0,5000))
@@ -3117,9 +3110,31 @@ function feed.remoteSettings()
   if changed then saveSettings() end
   return changed
 end
+function feed.safeTick(code,handler)
+  local ok=pcall(handler)
+  if not ok then
+    feed.callbackFailures=feed.callbackFailures or {}
+    local previous=feed.callbackFailures[code]
+    if previous==nil or ticks-previous>=15 then
+      feed.callbackFailures[code]=ticks;log("TIMER_"..code.."_FAILED")
+    end
+  end
+  return ok
+end
+function feed.renderBlocked()
+  return drag~=nil or draftAttempt~=nil or tooltipBinding~=nil
+end
+function feed.paint()
+  if feed.renderPending and not feed.renderBlocked() then
+    render();feed.renderPending=false
+  else updateStatus() end
+end
 function feed.apply(snapshot)
-  feed.pending=nil
-  local repaint=feed.visualChanged(snapshot)
+  local rowsChanged=not feed.equal(data.rows,snapshot.rows) or not feed.equal(data.rowOrder,snapshot.rowOrder)
+  local repaint=feed.renderPending or feed.visualChanged(snapshot)
+  -- Preserve the current in-memory message/part anchor across live appends,
+  -- translation replacements and trimming, even if preference saves fail.
+  if rowsChanged then reader.restore=true end
   -- Capture and display close over this exact table; never replace it.
   for key in pairs(data) do data[key]=nil end
   for key,value in pairs(snapshot) do data[key]=value end
@@ -3134,7 +3149,10 @@ function feed.apply(snapshot)
   if compose.sync() then repaint=true end
   if reader.updateSession() then itemIcons.safeCall("reset",itemIcons.reset,reader.currentSession);repaint=true end
   applyDraft()
-  if repaint then render() else updateStatus() end
+  if repaint then feed.renderPending=true end
+  -- A resize/tooltip may defer painting, never the heartbeat, capture flag,
+  -- provider/clipboard receipt or newest complete snapshot behind it.
+  feed.safeTick("PAINT",feed.paint)
 end
 function feed.received(event)
   if type(event)~="table" or event.protocol~=1 or event.source~=feed.name
@@ -3182,32 +3200,107 @@ function feed.received(event)
     feed.stage=nil;stage.meta.rows=stage.rows;feed.latestAt=stage.meta.publishedAtMs;feed.retryAt=nil
     busy=false;providerControl.reloadElapsed=0;providerControl.reloadAttempts=0
     providerControl.refreshRetryPending=false;refreshElapsed=0
-    -- An incoming snapshot cannot interrupt the player's active resize/drop.
-    if drag or draftAttempt then feed.pending=stage.meta else feed.apply(stage.meta) end
+    feed.apply(stage.meta)
   else feed.stage=nil end
+end
+-- Runtime enum values are opaque. Never hardcode numeric AddonState values.
+function feed.api(name)
+  local ok,value=pcall(function() return common[name] end)
+  if ok and type(value)=="function" then return value end
+end
+function feed.stateKind(state)
+  for _,entry in ipairs({{"ADDON_STATE_LOADED","loaded"},{"ADDON_STATE_NOT_LOADED","unloaded"},
+    {"ADDON_STATE_NOT_INITED","not_inited"},{"ADDON_STATE_LOADING","loading"},
+    {"ADDON_STATE_UNLOADING","unloading"},{"ADDON_STATE_RELOADING","reloading"}}) do
+    -- Undeclared constants may raise under the client's strict global table.
+    local ok,value=pcall(function() return _G[entry[1]] end)
+    if ok and value~=nil and state==value then return entry[2] end
+  end
+  return "unknown"
+end
+function feed.diagnose(reason,state)
+  -- Only fixed reason codes and bounded state metadata; never an exception
+  -- string, addon listing, player name, message or provider credential.
+  local kind=feed.stateKind(state)
+  local code=reason.."|state="..kind
+  if feed.integer(state,-2147483648,2147483647) then code=code..":"..tostring(state) end
+  feed.failureTicks=feed.failureTicks or {}
+  local previous=feed.failureTicks[reason]
+  if previous==nil or ticks-previous>=15 then
+    feed.failureTicks[reason]=ticks
+    log("REFRESH_FEED_UNAVAILABLE|"..code.."|attempt="..tostring(providerControl.reloadAttempts or 0))
+  end
+end
+function feed.info()
+  local reason="info_api_missing"
+  local getInfo=feed.api("GetAddonInfo")
+  if getInfo then
+    local ok,info=pcall(getInfo,feed.name)
+    if ok and type(info)=="table" then
+      if info.managed==true then return info end
+      return nil,"feed_unmanaged"
+    end
+    reason=ok and "feed_not_found" or "info_failed"
+  end
+  -- Some clients expose only the older managed-addon listing. Inspect only
+  -- our exact owned companion and never log or control another addon.
+  local getStates=feed.api("GetStateManagedAddons")
+  if getStates then
+    local ok,items=pcall(getStates)
+    if ok and type(items)=="table" then
+      local count=0
+      for _,entry in pairs(items) do
+        count=count+1;if count>1024 then break end
+        if type(entry)=="table" and entry.name==feed.name then
+          return {managed=true,state=entry.state}
+        end
+      end
+    end
+  end
+  return nil,reason
+end
+function feed.stateChanged(event)
+  if type(event)~="table" or event.name~=feed.name or not feed.waitingState then return end
+  local kind=feed.stateKind(event.state)
+  if kind=="loaded" or kind=="unloaded" or kind=="not_inited" then
+    feed.waitingState=false;feed.retryAt=nil;providerControl.reloadAttempts=0
+    providerControl.refreshRetryPending=true;refreshElapsed=refreshSeconds
+  end
 end
 local function refresh(manual)
   if busy then return end
   if manual then providerControl.reloadAttempts=0;feed.retryAt=nil end
-  providerControl.reloadAttempts=(providerControl.reloadAttempts or 0)+1
   providerControl.refreshRetryPending=false;providerControl.reloadElapsed=0;refreshElapsed=0
   itemIcons.safeCall("persist",itemIcons.persist)
-  busy=true
-  local ok=pcall(function()
-    if CBReturnFlushCapture then CBReturnFlushCapture() end
-    local info=common.GetAddonInfo(feed.name)
-    if not info or not info.managed then error("feed unavailable") end
-    if ADDON_STATE_LOADED~=nil and info.state==ADDON_STATE_LOADED then
-      if common.StateReloadManagedAddon(feed.name)==false then error("feed reload") end
-    elseif (ADDON_STATE_NOT_LOADED~=nil and info.state==ADDON_STATE_NOT_LOADED)
-      or (ADDON_STATE_NOT_INITED~=nil and info.state==ADDON_STATE_NOT_INITED) then
-      if type(common.StateLoadManagedAddon)~="function" or common.StateLoadManagedAddon(feed.name)==false then error("feed load") end
-    else error("feed busy") end
-  end)
-  if not ok then
-    busy=false;log("REFRESH_FEED_UNAVAILABLE")
-    if providerControl.reloadAttempts>=2 then feed.retryAt=ticks+15 end
+  -- Capture flushing must not be able to disable the independent status
+  -- channel; it has its own fixed diagnostic and can retry on its own timer.
+  if type(CBReturnFlushCapture)=="function" and not pcall(CBReturnFlushCapture)
+    and (feed.flushFailureAt==nil or ticks-feed.flushFailureAt>=15) then
+    feed.flushFailureAt=ticks;log("REFRESH_CAPTURE_FLUSH_FAILED")
   end
+  local info,reason=feed.info()
+  local kind=info and feed.stateKind(info.state) or "missing"
+  if kind=="loading" or kind=="unloading" or kind=="reloading" then
+    feed.waitingState=true;feed.diagnose("state_wait",info.state);return
+  end
+  feed.waitingState=false
+  providerControl.reloadAttempts=(providerControl.reloadAttempts or 0)+1
+  if not info then
+    feed.diagnose(reason)
+  else
+    local operation=feed.api((kind=="unloaded" or kind=="not_inited") and "StateLoadManagedAddon" or "StateReloadManagedAddon")
+    if type(operation)~="function" then feed.diagnose("control_api_missing",info.state)
+    else
+      -- With unavailable enum metadata the official reload call itself still
+      -- validates LOADED. Do not guess a state or emulate reload via unload.
+      if kind=="unknown" then feed.diagnose("state_opaque",info.state) end
+      busy=true
+      local ok,result=pcall(operation,feed.name)
+      if ok and result~=false then return end
+      busy=false;feed.diagnose(ok and "control_rejected" or "control_failed",info.state)
+    end
+  end
+  if providerControl.reloadAttempts>=2 then feed.retryAt=ticks+15 end
 end
 local function submitCompose()
   if compose.pendingId then return end
@@ -3243,7 +3336,6 @@ local function composeChanged()
     if value~=(memory.text or "") and not compose.pendingId then compose.state=nil end
     memory.text=value
   end
-  refreshElapsed=0
 end
 local function composeEnter()
   -- Enter may commit an IME composition. Never translate or send from it.
@@ -3263,7 +3355,6 @@ end
 local function click(p)
   if not p or not p.widget then return end
   local name=p.widget:GetName()
-  refreshElapsed=0
   if reader.handle(name) then return end
   if name=="Compose" then
     reader.dialog=nil
@@ -3278,7 +3369,7 @@ local function click(p)
   end
   if readingButtons[name] then
     settings.view=readingButtons[name];reader.dialog=nil;reader.filter="all";reader.peer=nil;reader.query="";reader.restore=true
-    page=nil;pageStart=nil;scrollOffset=0;refreshElapsed=0
+    page=nil;pageStart=nil;scrollOffset=0
     reader.save();saveSettings();render();return
   end
   if name=="Compact" then
@@ -3345,7 +3436,6 @@ local function dragPick(p)
   if not resizing and (not dragId or p.srcId~=dragId) then return end
   -- Resizing is an explicit corner target; moving the title still needs Alt.
   if not resizing and (type(p.kbFlags)~="number" or type(KBF_ALT)~="number" or bit.band(p.kbFlags,KBF_ALT)==0) then return end
-  refreshElapsed=0
   local handle=child(resizing and "ResizeHandle" or "DragHandle")
   local ok,placement=pcall(function() return mainForm:GetPlacementPlain() end)
   if not ok or not placement then return end
@@ -3353,7 +3443,7 @@ local function dragPick(p)
     x=tonumber(p.posX) or 0,y=tonumber(p.posY) or 0,placement=placement,screen=screen(),
     windowWidth=settings.windowWidth,windowHeight=settings.windowHeight,
     baseHeight=settings.windowHeight or readingHeight or placement.sizeY,page=page,totalPages=totalPages,
-    pageStart=pageStart,scrollOffset=scrollOffset}
+    pageStart=pageStart,scrollOffset=scrollOffset,readerKey=reader.key(),readerAnchor=reader.anchors[reader.key()]}
   handle:DNDConfirmPickAttempt()
 end
 local function dragTo(p)
@@ -3388,10 +3478,13 @@ local function dragCancel()
   if not drag then return end
   local cancelled=drag
   settings.windowWidth=cancelled.windowWidth;settings.windowHeight=cancelled.windowHeight
-  -- Resizing can change pageRows and clamp the continuous scroll offset.
-  -- Restore the actual browse cursor, then recompute page numbers at the
-  -- original size instead of trusting a cached page value.
+  -- Restore the browse cursor at the original size. Feed updates may have
+  -- changed row counts during resize, so prefer the picked message/part
+  -- anchor over its now-stale numeric offset. Latest still follows latest.
   pageStart=cancelled.pageStart;scrollOffset=cancelled.scrollOffset;page=nil
+  if cancelled.readerKey==reader.key() and type(cancelled.readerAnchor)=="table" then
+    reader.anchors[cancelled.readerKey]=cancelled.readerAnchor;reader.restore=true
+  end
   mainForm:SetPlacementPlain(cancelled.placement);drag=nil
   render()
 end
@@ -3433,13 +3526,12 @@ local function reportItemIconFrame()
     .."|errors="..itemDiag.frameErrors)
 end
 local function timer()
-  reportItemIconFrame()
-  if CBReturnCaptureTick then CBReturnCaptureTick() end
-  applyDraft()
+  -- A failed capture/UI callback must never starve the data transport.
+  feed.safeTick("ICON",reportItemIconFrame)
+  if CBReturnCaptureTick then feed.safeTick("CAPTURE",CBReturnCaptureTick) end
+  feed.safeTick("DRAFT",applyDraft)
   ticks=ticks+1;refreshElapsed=refreshElapsed+1
-  if feed.pending and not drag and not draftAttempt then
-    local snapshot=feed.pending;feed.pending=nil;feed.apply(snapshot)
-  end
+  if feed.renderPending then feed.safeTick("PAINT",feed.paint) end
   if feed.stage and ticks-feed.stage.started>10 then feed.stage=nil end
   -- A stalled data transaction never clears the currently displayed window.
   -- Release the guard after a bounded wait so a later feed can recover.
@@ -3453,31 +3545,38 @@ local function timer()
   if feed.retryAt and ticks>=feed.retryAt then
     feed.retryAt=nil;providerControl.reloadAttempts=0
   end
-  if providerControl.request then
-    providerControl.request.elapsed=(providerControl.request.elapsed or 0)+1
-    settings.providerRequestElapsed=providerControl.request.elapsed
-    if providerControl.age()>=providerControl.timeout then providerControl.clear("timeout");render()
-    elseif providerControl.request.elapsed%refreshSeconds==0 then saveSettings() end
-  end
-  updateStatus()
-  if reader.updateSession() then itemIcons.safeCall("reset",itemIcons.reset,reader.currentSession);if reader.currentOnly then render() end end
-  if tooltipBinding and (ticks>=tooltipUntil or not nativeItem(tooltipBinding.link)) then hideItemTooltip() end
-  if actionFeedback and ticks>=actionFeedbackUntil then actionFeedback=nil;render() end
-  if compose.pendingId then
-    if compose.elapsed<360 then
-      compose.elapsed=compose.elapsed+1
-      if compose.elapsed==360 then compose.state="timeout";render() end
+  feed.safeTick("UI",function()
+    if providerControl.request then
+      providerControl.request.elapsed=(providerControl.request.elapsed or 0)+1
+      settings.providerRequestElapsed=providerControl.request.elapsed
+      if providerControl.age()>=providerControl.timeout then providerControl.clear("timeout");render()
+      elseif providerControl.request.elapsed%refreshSeconds==0 then saveSettings() end
     end
-  end
-  if reader.clipboard and reader.clipboard.state=="pending" then
-    reader.clipboard.elapsed=math.min(20,(reader.clipboard.elapsed or 0)+1)
-    if reader.syncClipboard() then render() end
-  end
+    updateStatus()
+    if reader.updateSession() then itemIcons.safeCall("reset",itemIcons.reset,reader.currentSession);if reader.currentOnly then render() end end
+    if tooltipBinding and (ticks>=tooltipUntil or not nativeItem(tooltipBinding.link)) then hideItemTooltip() end
+    if actionFeedback and ticks>=actionFeedbackUntil then actionFeedback=nil;render() end
+    if compose.pendingId then
+      if compose.elapsed<360 then
+        compose.elapsed=compose.elapsed+1
+        if compose.elapsed==360 then compose.state="timeout";render() end
+      end
+    end
+    if reader.clipboard and reader.clipboard.state=="pending" then
+      reader.clipboard.elapsed=math.min(20,(reader.clipboard.elapsed or 0)+1)
+      if reader.syncClipboard() then render() end
+    end
+  end)
   if ticks%5==0 then heartbeat() end
-  -- Do not interrupt reading, changing settings, or dragging the window.
+  -- The transport owns no Form or input control. Polling must continue
+  -- through settings, typing, history, search, drag and equipment tooltips.
   local clipboardPending=reader.clipboard and reader.clipboard.state=="pending"
   local refreshDue=providerControl.refreshRetryPending or ((data.auto or providerControl.request~=nil or clipboardPending) and (providerControl.reloadAttempts or 0)<2)
-  if refreshDue and refreshElapsed>=refreshSeconds and (reader.storageOk or (pageStart==nil and (page==nil or page==totalPages))) and (not reader.dialog or clipboardPending and reader.dialog=="copy") and (clipboardPending or reader.query=="" and not reader.peer) and not settingsOpen and (not compose.open or compose.pendingId~=nil) and not draftAttempt and not drag and not tooltipBinding then refreshElapsed=0;if compose.pendingId then saveCompose() end;if clipboardPending then reader.save() end;refresh() end
+  if refreshDue and refreshElapsed>=refreshSeconds then
+    if compose.pendingId then feed.safeTick("COMPOSE_SAVE",saveCompose) end
+    if clipboardPending then feed.safeTick("READER_SAVE",reader.save) end
+    refresh()
+  end
 end
 -- Startup-only temporaries must not remain live in the main chunk. The
 -- game uses Lua 5.1's 200-local limit, which differs from our LuaJIT fixtures.
@@ -3487,11 +3586,12 @@ do
   itemEventsAvailable=hoverOk and clickOk
 end
 common.RegisterEventHandler(feed.received,feed.event)
+pcall(common.RegisterEventHandler,feed.stateChanged,"EVENT_ADDON_LOAD_STATE_CHANGED")
 common.RegisterReactionHandler(click,"button_click")
 common.RegisterReactionHandler(function() scrollWheel(1) end,"reader_wheel_up")
 common.RegisterReactionHandler(function() scrollWheel(-1) end,"reader_wheel_down")
 common.RegisterReactionHandler(scrollChanged,"reader_scroll_changed")
-common.RegisterReactionHandler(function() refreshElapsed=0 end,"reader_input_changed")
+-- Reader input reactions do not control the independent transport clock.
 common.RegisterReactionHandler(function() if reader.dialog=="search" or reader.dialog=="channels" then reader.handle("ReaderApply") end end,"reader_input_enter")
 common.RegisterReactionHandler(function() reader.handle("ReaderClose") end,"reader_input_escape")
 common.RegisterReactionHandler(composeChanged,"compose_changed")
