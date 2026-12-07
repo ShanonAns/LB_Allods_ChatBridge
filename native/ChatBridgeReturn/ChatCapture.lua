@@ -178,6 +178,16 @@ local function nativeFilter(value)
   value=value:lower()
   return value:match("^[a-z][a-z0-9_]*$") and value or nil
 end
+-- Native template classes are separate from category filters. Only verified
+-- palette names on non-player messages may override their category color.
+local nativeClasses={LogColorWhite=true,LogColorBlack=true,LogColorLightGreen=true,
+  LogColorGold=true,LogColorYellow=true,LogColorViolet=true,LogColorCian=true,
+  LogColorSlateBlue=true,LogColorCyan=true,LogColorLightRed=true,LogColorBlue=true,
+  LogColorBrown=true,LogColorGreen=true,LogColorMagenta=true,LogColorOrange=true,
+  LogColorPink=true,LogColorRed=true}
+local function nativeClass(value,channel)
+  return messageKind(channel)~="player" and nativeClasses[value] and value or nil
+end
 local function emit(item)
   sequence=sequence+1
   local prefix=session.."|"..sequence.."|"..item.channel
@@ -205,13 +215,15 @@ local function emit(item)
   local recipient,shard=item.recipient or "",item.shard or ""
   local loginSession=item.gameSession or eventGameSession or currentGameSession()
   local nativeStyleKey=nativeFilter(item.nativeStyle)
+  local explicitClass=nativeClass(item.nativeClass,item.channel)
   log("CHAT6|"..prefix.."|"..string.format("%.0f",capturedAtMs).."|"..hex(who).."|"..hex(item.body).."|"..table.concat(encoded,";")
     .."|"..direction.."|"..hex(recipient).."|"..hex(shard).."|"..hex(item.senderUnique or "").."|"..hex(item.recipientUnique or "").."|"..kind.."|"..hex(loginSession)
-    ..(nativeStyleKey and ("|"..nativeStyleKey) or ""))
+    ..((nativeStyleKey or explicitClass) and ("|"..(nativeStyleKey or "")) or "")
+    ..(explicitClass and ("|"..explicitClass) or ""))
   local observer=type(_G)=="table" and rawget(_G,"CBReturnCaptureObserver")
   if type(observer)=="function" then
     pcall(observer,{id=session..":"..sequence,channel=item.channel,who=who,body=item.body,
-      direction=direction,recipient=recipient,shard=shard,kind=kind,capturedAtMs=capturedAtMs,gameSession=loginSession,nativeStyle=nativeStyleKey})
+      direction=direction,recipient=recipient,shard=shard,kind=kind,capturedAtMs=capturedAtMs,gameSession=loginSession,nativeStyle=nativeStyleKey,nativeClass=explicitClass})
   end
 end
 local pending={}
@@ -382,30 +394,35 @@ local sourceStyles={
   ["group-added"]="system_party_notice",["group-removed"]="system_party_notice",
   ["delivery-failed"]="system_error",["chat-alt"]="system_warning",
 }
-local function duplicateSystem(channel,who,body,source,loginSession)
+local function duplicateSystem(channel,who,body,source,loginSession,explicitClass)
   local time=now()
   local keep,duplicate={},false
   for _,entry in ipairs(recentSystem) do
     if time>=entry.time and time-entry.time<500 then
-      if not duplicate and source and entry.source and source~=entry.source and channel==entry.channel and who==entry.who and body==entry.body and loginSession==entry.gameSession then
+      if not duplicate and source and entry.source and source~=entry.source and channel==entry.channel and who==entry.who and body==entry.body and loginSession==entry.gameSession
+        and (not explicitClass or explicitClass==entry.nativeClass) then
         duplicate=true
       else keep[#keep+1]=entry end
     end
   end
-  if not duplicate then keep[#keep+1]={channel=channel,who=who,body=body,source=source,time=time,gameSession=loginSession} end
+  if not duplicate then keep[#keep+1]={channel=channel,who=who,body=body,source=source,time=time,gameSession=loginSession,nativeClass=explicitClass} end
   while #keep>128 do table.remove(keep,1) end
   recentSystem=keep
   return duplicate
 end
-local function originalEvent(channel,who,body,capturedAtMs,spans,source,loginSession,nativeStyleKey)
+local function originalEvent(channel,who,body,capturedAtMs,spans,source,loginSession,nativeStyleKey,explicitClass)
   if channel<=-10200 and channel>=-10299 and data.capture then
     if combatCount>=8 then combatDropped=combatDropped+1;return end
     combatCount=combatCount+1
   end
   loginSession=loginSession or eventGameSession or currentGameSession()
-  if data.capture and duplicateSystem(channel,who or "",body or "",source,loginSession) then return end
+  explicitClass=nativeClass(explicitClass,channel)
+  -- Already emitted plain generic text cannot be upgraded in place. Preserve
+  -- a later verified class instead of silently dropping richer native data.
+  -- If the richer row arrived first, its unstyled generic echo is still deduped.
+  if data.capture and duplicateSystem(channel,who or "",body or "",source,loginSession,explicitClass) then return end
   local item={channel=channel,who=who or "",body=body or "",capturedAtMs=capturedAtMs,spans=spans,gameSession=loginSession,
-    nativeStyle=nativeFilter(nativeStyleKey) or sourceStyles[source]}
+    nativeStyle=nativeFilter(nativeStyleKey) or sourceStyles[source],nativeClass=nativeClass(explicitClass,channel)}
   if channel<=-10003 and channel>=-10006 and data.capture then
     item.source=source or "unit"
     item.envelope="npc:"..channel.."\30"..item.who
@@ -438,6 +455,14 @@ local function itemQuantity(value)
   if not ok or not exactInteger(count,2) then return "" end
   return "\161\193"..string.format("%.0f",count).."\188\254"
 end
+local function nativeInteger(value,format)
+  if common and type(common.FormatInt)=="function" then
+    local ok,label=pcall(function() return text(common.FormatInt(value,format)) end)
+    if ok and #label<=128 and label~="" and not label:match("^%s*$") and not label:find("[<>%c]") then return label end
+  end
+  return string.format("%.0f",value)
+end
+local reasonLabel
 local function itemTaken(p,capturedAtMs)
   if type(p)~="table" then return end
   if not data.capture then originalEvent(-10102,"","",capturedAtMs);return end
@@ -447,7 +472,7 @@ local function itemTaken(p,capturedAtMs)
   local itemId,world,play=itemLink(p.itemObject)
   local spans={{start=#takenPrefix+1,length=#label,color=itemColor(p.itemObject),
     itemId=itemId,world=world,play=play}}
-  originalEvent(-10102,"",takenPrefix..label..itemQuantity(p.itemObject),capturedAtMs,spans,"item-taken")
+  originalEvent(-10102,"",takenPrefix..label..itemQuantity(p.itemObject)..reasonLabel(p.actionType),capturedAtMs,spans,"item-taken")
 end
 local function currencyChanged(p,capturedAtMs)
   if type(p)~="table" then return end
@@ -465,14 +490,20 @@ local function currencyChanged(p,capturedAtMs)
     or info.sysStorage=="ENUM_CURRENCY_STORAGE_GUILD" then return end
   local name=text(info.name)
   if name=="" or name:match("^%s*$") then failure("currency_name");return end
-  local body=currencyPrefix..name.." "..(p.delta>0 and "+" or "")..string.format("%.0f",p.delta)
+  local body=currencyPrefix..name.." "..(p.delta>0 and "+" or "-")..nativeInteger(math.abs(p.delta),"%d")
   -- The event supplies only a delta; the documented getter returns a table
   -- with the current value. Snapshot just this live currency once, as native
   -- ScriptCommonMessages does; refreshes must never recalculate old balances.
   if avatar and type(avatar.GetCurrencyValue)=="function" then
     local found,value=pcall(avatar.GetCurrencyValue,p.id)
     if found and type(value)=="table" and exactInteger(value.value,0) then
-      body=body.."\163\172\207\214\211\208\202\253\193\191\206\170"..string.format("%.0f",value.value).."\161\163"
+      body=body.."\163\172\207\214\211\208\202\253\193\191\206\170"..string.format("%.0f",value.value)
+      -- Use the live personal limit, never the resource's static maxValue.
+      -- Custom mode changes a private template, not the documented units.
+      if not info.hideMaxValue and exactInteger(value.maxValue,0) then
+        body=body.."\163\172\201\207\207\222\206\170"..string.format("%.0f",value.maxValue)
+      end
+      body=body.."\161\163"
     end
   end
   originalEvent(-10101,"",body,capturedAtMs,nil,"currency")
@@ -493,6 +524,17 @@ local function questReceived(p,capturedAtMs)
 end
 
 local L={
+  bestFriendOnline="\214\191\211\209\201\207\207\223\163\186",
+  bestFriendOffline="\214\191\211\209\207\194\207\223\163\186",
+  mobileFriend="\163\168\210\198\182\175\182\203\163\169",
+  guildSelfLeft="\192\235\191\170\193\203\185\171\187\225\161\163",
+  guildWasKicked="\177\187",
+  guildKickedBy="\210\198\179\246\185\171\187\225\161\163",
+  guildNoLongerMember="\210\209\192\235\191\170\185\171\187\225\161\163",
+  bonusPrefix="\198\228\214\208\186\236\192\251",
+  pointsEnd="\181\227\161\163",
+  repTotal="\181\177\199\176\201\249\205\251\206\170",
+  soulPoints="\181\227\193\233\187\234\190\173\209\233\161\163",
   lost="\196\227\202\167\200\165\193\203\032",
   money="\199\174\177\210\177\228\182\175\163\186",
   gold="\189\240\177\210",silver="\210\248\177\210",copper="\205\173\177\210",
@@ -588,7 +630,7 @@ local function gate(p,channel,stamp,option)
   if not data.capture then originalEvent(channel,"","",stamp);return true end
   return option~=nil and not optionEnabled(option)
 end
-local function reasonLabel(actionType)
+reasonLabel=function(actionType)
   if type(actionType)~="string" then return "" end
   local suffix=actionType:match("^ENUM_TakeItemActionType_([%w]+)$")
   return suffix and L[suffix] and (L.source..L[suffix]) or ""
@@ -823,7 +865,15 @@ local function friendOnline(p,stamp)
   end
   if type(p.isOnline)~="boolean" then return end
   local name=text(p.name);if name=="" then return end
-  originalEvent(-10103,"",(p.isOnline and L.friendOnline or L.friendOffline)..name,stamp,nil,"friend-online")
+  local best=false
+  if p.id~=nil and social and type(social.GetFriendInfo)=="function" then
+    local ok,info=pcall(social.GetFriendInfo,p.id)
+    best=ok and type(info)=="table" and info.isBestFriend==true
+  end
+  local label=best and (p.isOnline and L.bestFriendOnline or L.bestFriendOffline)
+    or (p.isOnline and L.friendOnline or L.friendOffline)
+  local mobile=p.sysStatus=="ENUM_AvatarOnlineStatus_Shadow" and L.mobileFriend or ""
+  originalEvent(-10103,"",label..name..mobile,stamp,nil,"friend-online")
 end
 local function guildOnline(p,stamp)
   if gate(p,-10108,stamp,"social") then return end
@@ -835,46 +885,74 @@ local function guildOnline(p,stamp)
   local label=labels[info.onlineStatus];local name=text(p.name)
   if label and name~="" then originalEvent(-10108,"",label..name,stamp,nil,"guild-online") end
 end
-local function reputation(p,stamp,level)
+local function guildKicked(p,stamp)
+  if gate(p,-10108,stamp,"social") then return end
+  local kicked,kicker=text(p.kicked),text(p.kicker)
+  if kicked=="" then return end
+  local same=kicker~="" and kicked==kicker
+  if kicker~="" and common and type(common.CompareWString)=="function" then
+    local ok,comparison=pcall(common.CompareWString,p.kicked,p.kicker)
+    if ok and type(comparison)=="number" then same=comparison==0 end
+  end
+  local body=kicked..L.guildNoLongerMember
+  if same then body=kicked..L.guildSelfLeft
+  elseif kicker~="" then body=kicked..L.guildWasKicked..kicker..L.guildKickedBy end
+  originalEvent(-10108,"",body,stamp,nil,"guild-kicked")
+end
+local function factionName(id)
+  if id==nil then return "" end
+  local ok,info=pcall(function() return id:GetInfo() end)
+  if not ok or type(info)~="table" or info.hide or info.hideNotification then return "" end
+  return text(info.name)
+end
+local function reputationLevel(p,stamp)
   if gate(p,-10101,stamp,"progress") then return end
-  if p.factionId==nil then return end
-  local ok,info=pcall(function() return p.factionId:GetInfo() end)
-  if not ok or type(info)~="table" or info.hide or info.hideNotification then return end
-  local name=text(info.name);if name=="" then return end
-  if level then originalEvent(-10101,"",L.repLevel..name,stamp,nil,"rep-level");return end
-  if not exactInteger(type(p.delta)=="number" and math.abs(p.delta) or nil,0) or p.delta==0 then return end
-  originalEvent(-10101,"",L.rep..name.." "..(p.delta>0 and "+" or "")..string.format("%.0f",p.delta),stamp,nil,"reputation")
+  local name=factionName(p.factionId);if name=="" then return end
+  originalEvent(-10101,"",L.repLevel..name,stamp,nil,"rep-level")
 end
 -- Official reward events supply the gained/lost amount directly. State-only
 -- EXPERIENCE_CHANGED notifications are not rewards (including login/level sync).
 local function rewardNumber(value)
-  if common and type(common.FormatInt)=="function" then
-    local ok,label=pcall(function() return text(common.FormatInt(value,"%dK5")) end)
-    if ok and label~="" and not label:match("^%s*$") and not label:find("<[/!%a]") then return label end
-  end
-  return string.format("%.0f",value)
+  return nativeInteger(value,"%dK5")
 end
 local function rewardDelta(p)
   if not exactInteger(type(p.total)=="number" and math.abs(p.total) or nil,1) then return nil end
-  return string.format("%.0f",math.abs(p.total))
+  return nativeInteger(math.abs(p.total),"%d")
+end
+local function rewardBonus(p)
+  if not exactInteger(type(p.bonus)=="number" and math.abs(p.bonus) or nil,1) then return "" end
+  -- The bonus is part of total, not an additional reward or a pool balance.
+  return L.bonusPrefix..nativeInteger(math.abs(p.bonus),"%d")..L.pointsEnd
 end
 local function experience(p,stamp)
   if gate(p,-10101,stamp) then return end
-  if p.sysType~="ENUM_DevelopmentTrack_Experience" then return end
+  local isExperience=p.sysType=="ENUM_DevelopmentTrack_Experience"
+  local isReputation=p.sysType=="ENUM_DevelopmentTrack_Reputation"
+  if not isExperience and not isReputation then return end
+  if isReputation and not optionEnabled("progress") then return end
   local amount=rewardDelta(p);if not amount then return end
-  -- bonus is already included in total; never add it a second time.
-  local body=(p.total>0 and "\196\227\187\241\181\195\193\203" or "\196\227\202\167\200\165\193\203")..amount.."\181\227\190\173\209\233\161\163"
+  local explicitClass=p.total<0 and "LogColorLightRed" or nil
+  if isReputation then
+    local name=factionName(p.factionId);if name=="" then return end
+    local body=L.rep..name.." "..(p.total>0 and "+" or "-")..amount..L.sentenceEnd..rewardBonus(p)
+    if exactInteger(type(p.value)=="number" and math.abs(p.value) or nil,0) then
+      body=body..L.repTotal..nativeInteger(p.value,"%d")..L.pointsEnd
+    end
+    originalEvent(-10101,"",body,stamp,nil,"reputation",nil,"system_progress_reputation",explicitClass)
+    return
+  end
+  local body=(p.total>0 and "\196\227\187\241\181\195\193\203" or "\196\227\202\167\200\165\193\203")..amount.."\181\227\190\173\209\233\161\163"..rewardBonus(p)
   if exactInteger(p.level,0) and p.level<9007199254740991 and exactInteger(p.value,0)
     and avatar and type(avatar.GetExpToLevel)=="function" then
     local ok,bound=pcall(avatar.GetExpToLevel,p.level+1)
     if ok and exactInteger(bound,0) then body=body.."\201\253\214\193\207\194\210\187\188\182\187\185\208\232"..rewardNumber(math.max(0,bound-p.value)).."\181\227\161\163" end
   end
-  originalEvent(-10101,"",body,stamp,nil,"experience",nil,"system_progress_experience")
+  originalEvent(-10101,"",body,stamp,nil,"experience",nil,"system_progress_experience",explicitClass)
 end
 local function destinyPoints(p,stamp)
   if gate(p,-10101,stamp) then return end
   local amount=rewardDelta(p);if not amount then return end
-  local body=(p.total>0 and "\196\227\187\241\181\195\193\203" or "\196\227\202\167\200\165\193\203")..amount.."\195\182\195\252\212\203\181\227\202\253\161\163"
+  local body=(p.total>0 and "\196\227\187\241\181\195\193\203" or "\196\227\202\167\200\165\193\203")..amount.."\195\182\195\252\212\203\181\227\202\253\161\163"..rewardBonus(p)
   -- Read only in response to a real delta. Startup balances never emit rewards.
   if avatar and type(avatar.GetDestinyPoints)=="function" then
     local ok,info=pcall(avatar.GetDestinyPoints)
@@ -882,7 +960,24 @@ local function destinyPoints(p,stamp)
       body=body.."\185\178\211\208"..rewardNumber(info.total).."\181\227\161\163"
     end
   end
-  originalEvent(-10101,"",body,stamp,nil,"destiny",nil,"system_progress_destiny")
+  originalEvent(-10101,"",body,stamp,nil,"destiny",nil,"system_progress_destiny",p.total<0 and "LogColorLightRed" or nil)
+end
+local function soulExperience(p,stamp)
+  if gate(p,-10101,stamp) then return end
+  if not exactInteger(type(p.deltaValue)=="number" and math.abs(p.deltaValue) or nil,1) then return end
+  local body=(p.deltaValue>0 and "\196\227\187\241\181\195\193\203" or "\196\227\202\167\200\165\193\203")
+    ..nativeInteger(math.abs(p.deltaValue),"%d")..L.soulPoints
+  if exactInteger(p.currentLevel,0) and p.currentLevel<9007199254740991 and exactInteger(p.currentValue,0)
+    and soulProgressLib and type(soulProgressLib.GetMaxLevel)=="function"
+    and type(soulProgressLib.GetExperienceBySoulLevel)=="function" then
+    local ok,bound=pcall(function()
+      local maximum=soulProgressLib.GetMaxLevel()
+      if not exactInteger(maximum,0) then return nil end
+      return soulProgressLib.GetExperienceBySoulLevel(math.min(p.currentLevel+1,maximum))
+    end)
+    if ok and exactInteger(bound,0) then body=body.."\201\253\214\193\207\194\210\187\188\182\187\185\208\232"..rewardNumber(math.max(0,bound-p.currentValue))..L.pointsEnd end
+  end
+  originalEvent(-10101,"",body,stamp,nil,"soul-experience",nil,"system_progress_soulexperience",p.deltaValue<0 and "LogColorLightRed" or nil)
 end
 local function deliveryFailed(p,stamp)
   if gate(p,-10113,stamp) then return end
@@ -1074,11 +1169,13 @@ register("EVENT_AVATAR_FRIEND_ADDED",function(p,t) namedSocial(p,t,-10103,"frien
 register("EVENT_AVATAR_FRIEND_REMOVED",function(p,t) namedSocial(p,t,-10103,"friendRemove","friend-removed") end)
 register("EVENT_GUILD_MEMBER_ONLINE_STATUS_CHANGED",guildOnline)
 register("EVENT_GUILD_MEMBER_ADDED",function(p,t) namedSocial(p,t,-10108,"guildJoin","guild-added") end)
-register("EVENT_GUILD_MEMBER_KICKED",function(p,t) namedSocial(p,t,-10108,"guildLeave","guild-kicked","kicked") end)
+register("EVENT_GUILD_MEMBER_KICKED",guildKicked)
 register("EVENT_GROUP_MEMBER_ADDED",function(p,t) namedSocial(p,t,-10106,"groupJoin","group-added") end)
 register("EVENT_GROUP_MEMBER_REMOVED",function(p,t) namedSocial(p,t,-10106,"groupLeave","group-removed") end)
-register("EVENT_REPUTATION_VALUE_CHANGED",function(p,t) reputation(p,t,false) end)
-register("EVENT_REPUTATION_LEVEL_CHANGED",function(p,t) reputation(p,t,true) end)
+-- Native progress rewards already carry reputation delta/bonus/current value.
+-- Do not also subscribe to state changes and emit the same reward twice.
+register("EVENT_REPUTATION_LEVEL_CHANGED",reputationLevel)
+register("EVENT_SOUL_PROGRESS_EXPERIENCE_CHANGED",soulExperience)
 register("EVENT_AVATAR_PROGRESS_GAINED",experience)
 register("EVENT_AVATAR_DESTINY_POINTS_CHANGED",destinyPoints)
 register("EVENT_CHAT_MESSAGE_REJECTED",deliveryFailed)

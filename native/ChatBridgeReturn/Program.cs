@@ -14,7 +14,7 @@ using System.Windows.Forms;
 namespace ChatBridgeReturn {
 public sealed class Row {
     public string id,who,original,chinese,objects,translatedObjects;
-    public string direction,recipient,shard,senderUnique,recipientUnique,kind,translationState,sourceId,session,nativeStyle;
+    public string direction,recipient,shard,senderUnique,recipientUnique,kind,translationState,sourceId,session,nativeStyle,nativeClass;
     public long order,capturedAtMs;public int channel=-1,attempts;public bool automatic;public DateTime queuedUtc;
     public Row Clone() {return (Row)MemberwiseClone();}
 }
@@ -189,13 +189,13 @@ public static class Bridge {
         string data=File.ReadAllText(file);
         var revision=Regex.Match(data,@"\brevision=""([A-Za-z0-9_-]{1,80})""");string oldRevision=revision.Success?revision.Groups[1].Value:"empty";
         bool oldestFirst=Regex.IsMatch(data,@"\browOrder=""oldest-first""");int index=0;
-        foreach(Match m in Regex.Matches(data,@"\{who=""(?<who>[0-9A-F]*)"",orig=""(?<orig>[0-9A-F]*)"",zh=""(?<zh>[0-9A-F]*)""(?:,channel=(?<channel>-?\d+))?(?:,id=""(?<id>[^""\r\n]*)"")?(?:,order=(?<order>-?\d+))?(?:,capturedAtMs=(?<capturedAtMs>[^,}\r\n]{1,80}))?(?:,objects=""(?<objects>[0-9A-Fa-f,;]*)"",translatedObjects=""(?<translatedObjects>[0-9A-Fa-f,;]*)"")?(?:,direction=""(?<direction>in|out|none)"",recipient=""(?<recipient>[0-9A-F]{0,480})"",shard=""(?<shard>[0-9A-F]{0,480})"",senderUnique=""(?<senderUnique>[0-9A-F]{0,512})"",recipientUnique=""(?<recipientUnique>[0-9A-F]{0,512})"",kind=""(?<kind>whisper|player|system|npc|combat)"",translationState=""(?<translationState>original|pending|ready|failed|dropped|paused)"",sourceId=""(?<sourceId>[0-9A-F]{0,512})"",session=""(?<session>[0-9A-F]{0,512})""(?:,nativeStyle=""(?<nativeStyle>[^""\r\n]*)"")?)?\}")) {
+        foreach(Match m in Regex.Matches(data,@"\{who=""(?<who>[0-9A-F]*)"",orig=""(?<orig>[0-9A-F]*)"",zh=""(?<zh>[0-9A-F]*)""(?:,channel=(?<channel>-?\d+))?(?:,id=""(?<id>[^""\r\n]*)"")?(?:,order=(?<order>-?\d+))?(?:,capturedAtMs=(?<capturedAtMs>[^,}\r\n]{1,80}))?(?:,objects=""(?<objects>[0-9A-Fa-f,;]*)"",translatedObjects=""(?<translatedObjects>[0-9A-Fa-f,;]*)"")?(?:,direction=""(?<direction>in|out|none)"",recipient=""(?<recipient>[0-9A-F]{0,480})"",shard=""(?<shard>[0-9A-F]{0,480})"",senderUnique=""(?<senderUnique>[0-9A-F]{0,512})"",recipientUnique=""(?<recipientUnique>[0-9A-F]{0,512})"",kind=""(?<kind>whisper|player|system|npc|combat)"",translationState=""(?<translationState>original|pending|ready|failed|dropped|paused)"",sourceId=""(?<sourceId>[0-9A-F]{0,512})"",session=""(?<session>[0-9A-F]{0,512})""(?:,nativeStyle=""(?<nativeStyle>[^""\r\n]*)"")?(?:,nativeClass=""(?<nativeClass>[^""\r\n]*)"")?)?\}")) {
             index++;int channel=-1;if(m.Groups["channel"].Success)Int32.TryParse(m.Groups["channel"].Value,out channel);
             string id=m.Groups["id"].Success?m.Groups["id"].Value:null;if(!ValidRowId(id))id="legacy-"+oldRevision+"-"+index.ToString(CultureInfo.InvariantCulture);
             long order=0;if(m.Groups["order"].Success)Int64.TryParse(m.Groups["order"].Value,out order);if(order<0||order>MaximumRowOrder)order=0;
             long capturedAtMs=0;if(m.Groups["capturedAtMs"].Success&&!TryCapturedAt(m.Groups["capturedAtMs"].Value,out capturedAtMs))capturedAtMs=0;
             var row=new Row{id=id,order=order,capturedAtMs=capturedAtMs,channel=channel,who=Unhex(m.Groups["who"].Value),original=Unhex(m.Groups["orig"].Value),chinese=Unhex(m.Groups["zh"].Value),objects=m.Groups["objects"].Value,translatedObjects=m.Groups["translatedObjects"].Value,
-                direction=m.Groups["direction"].Value,recipient=Unhex(m.Groups["recipient"].Value),shard=Unhex(m.Groups["shard"].Value),senderUnique=Unhex(m.Groups["senderUnique"].Value),recipientUnique=Unhex(m.Groups["recipientUnique"].Value),kind=m.Groups["kind"].Value,translationState=m.Groups["translationState"].Value,sourceId=Unhex(m.Groups["sourceId"].Value),session=Unhex(m.Groups["session"].Value),nativeStyle=CaptureProtocol.IsNativeStyleKey(m.Groups["nativeStyle"].Value)?m.Groups["nativeStyle"].Value:null};
+                direction=m.Groups["direction"].Value,recipient=Unhex(m.Groups["recipient"].Value),shard=Unhex(m.Groups["shard"].Value),senderUnique=Unhex(m.Groups["senderUnique"].Value),recipientUnique=Unhex(m.Groups["recipientUnique"].Value),kind=m.Groups["kind"].Value,translationState=m.Groups["translationState"].Value,sourceId=Unhex(m.Groups["sourceId"].Value),session=Unhex(m.Groups["session"].Value),nativeStyle=CaptureProtocol.IsNativeStyleKey(m.Groups["nativeStyle"].Value)?m.Groups["nativeStyle"].Value:null,nativeClass=CaptureProtocol.IsNativeClass(m.Groups["nativeClass"].Value)?m.Groups["nativeClass"].Value:null};
             List<ChatObjectSpan> spans;if(!ChatObjects.TryRead(row.original,row.objects,out spans))row.objects=null;if(!ChatObjects.TryRead(row.chinese,row.translatedObjects,out spans))row.translatedObjects=null;rows.Add(row);
         }
         if(!oldestFirst)rows.Reverse();
@@ -283,8 +283,9 @@ public static class Bridge {
             if(who.Length>16000||original.Length>16000||chinese.Length>16000)throw new IOException("译文字段超过安全大小上限，未更新游戏文件。");
             ChatObjects.Read(r.original,r.objects);ChatObjects.Read(r.chinese,r.translatedObjects);
             if(!String.IsNullOrEmpty(r.nativeStyle)&&!CaptureProtocol.IsNativeStyleKey(r.nativeStyle))throw new IOException("聊天颜色分类无效，未更新游戏文件。");
+            if(!String.IsNullOrEmpty(r.nativeClass)&&!CaptureProtocol.IsNativeClass(r.nativeClass))throw new IOException("聊天文字颜色无效，未更新游戏文件。");
             string direction=SafeEnum(r.direction,@"\A(in|out|none)\z","none"),kind=SafeEnum(r.kind,@"\A(whisper|player|system|npc|combat)\z",CaptureProtocol.IsNpcChannel(r.channel)?"npc":CaptureProtocol.IsCombatChannel(r.channel)?"combat":CaptureProtocol.IsSystemChannel(r.channel)?"system":"player"),state=SafeEnum(r.translationState,@"\A(original|pending|ready|failed|dropped|paused)\z","original");
-            string encoded="{who=\""+who+"\",orig=\""+original+"\",zh=\""+chinese+"\",channel="+r.channel+",id=\""+r.id+"\",order="+r.order.ToString(CultureInfo.InvariantCulture)+",capturedAtMs="+r.capturedAtMs.ToString(CultureInfo.InvariantCulture)+",objects=\""+(r.objects??"")+"\",translatedObjects=\""+(r.translatedObjects??"")+"\",direction=\""+direction+"\",recipient=\""+Hex(BoundedMetadata(r.recipient,240))+"\",shard=\""+Hex(BoundedMetadata(r.shard,240))+"\",senderUnique=\""+Hex(BoundedMetadata(r.senderUnique,256))+"\",recipientUnique=\""+Hex(BoundedMetadata(r.recipientUnique,256))+"\",kind=\""+kind+"\",translationState=\""+state+"\",sourceId=\""+Hex(BoundedMetadata(r.sourceId,256))+"\",session=\""+Hex(BoundedMetadata(r.session,256))+"\""+(String.IsNullOrEmpty(r.nativeStyle)?"":",nativeStyle=\""+r.nativeStyle+"\"")+"},\n";
+            string encoded="{who=\""+who+"\",orig=\""+original+"\",zh=\""+chinese+"\",channel="+r.channel+",id=\""+r.id+"\",order="+r.order.ToString(CultureInfo.InvariantCulture)+",capturedAtMs="+r.capturedAtMs.ToString(CultureInfo.InvariantCulture)+",objects=\""+(r.objects??"")+"\",translatedObjects=\""+(r.translatedObjects??"")+"\",direction=\""+direction+"\",recipient=\""+Hex(BoundedMetadata(r.recipient,240))+"\",shard=\""+Hex(BoundedMetadata(r.shard,240))+"\",senderUnique=\""+Hex(BoundedMetadata(r.senderUnique,256))+"\",recipientUnique=\""+Hex(BoundedMetadata(r.recipientUnique,256))+"\",kind=\""+kind+"\",translationState=\""+state+"\",sourceId=\""+Hex(BoundedMetadata(r.sourceId,256))+"\",session=\""+Hex(BoundedMetadata(r.session,256))+"\""+(String.IsNullOrEmpty(r.nativeStyle)?"":",nativeStyle=\""+r.nativeStyle+"\"")+(String.IsNullOrEmpty(r.nativeClass)?"":",nativeClass=\""+r.nativeClass+"\"")+"},\n";
             encodedRows.Add(encoded);payloadBytes+=Encoding.UTF8.GetByteCount(encoded);
         }
         // Keep whole newest records. Never shorten text or object identities.
@@ -419,12 +420,13 @@ public static class HistoryTests {
     static void Check(bool condition,string message) {if(!condition)throw new InvalidOperationException("History fixture: "+message);}
     static string Line(string name,int channel=-1,string extra="") {return "{who=\""+Bridge.Hex(name)+"\",orig=\""+Bridge.Hex("same original")+"\",zh=\""+Bridge.Hex("相同译文")+"\",channel="+channel+extra+"},\n";}
     static void NativeStyleHistoryFixture(string root,string file) {
-        var styled=new Row{id="native-color",channel=-10101,original="money fixture",chinese="money fixture",nativeStyle="system_money_avatar",order=1};
+        var styled=new Row{id="native-color",channel=-10101,original="money fixture",chinese="money fixture",nativeStyle="system_money_avatar",nativeClass="LogColorLightRed",order=1};
         var rows=new[]{styled,new Row{id="legacy-color",channel=-10100,original="legacy fixture",chinese="legacy fixture",order=2},new Row{id="future-color",channel=-10100,original="future fixture",chinese="future fixture",nativeStyle="future_native_color",order=3}};
         Bridge.Publish(root,rows,true,true);string payload=File.ReadAllText(file);var read=Bridge.ReadRows(root);
         Check(read.Count==3&&read[0].nativeStyle=="system_money_avatar"&&read[1].nativeStyle==null&&read[2].nativeStyle=="future_native_color"&&read[0].channel==-10101,"native color history lost keys, invented a legacy key or changed classification");
+        Check(read[0].nativeClass=="LogColorLightRed"&&read[1].nativeClass==null&&read[2].nativeClass==null&&Regex.Matches(payload,",nativeClass=").Count==1,"native class history lost its independent value or invented legacy metadata");
         Check(Regex.Matches(payload,",nativeStyle=").Count==2,"legacy history was given an empty native color field");
-        Bridge.Publish(root,read,false,true);Check(Bridge.ReadRows(root)[0].nativeStyle=="system_money_avatar","restart/republish discarded native color key");payload=File.ReadAllText(file);
+        Bridge.Publish(root,read,false,true);Check(Bridge.ReadRows(root)[0].nativeStyle=="system_money_avatar"&&Bridge.ReadRows(root)[0].nativeClass=="LogColorLightRed","restart/republish discarded native filter/class");payload=File.ReadAllText(file);
         foreach(string bad in new[]{"LogColorYellow","system.notice","system notice","<span>","system_notice\"",new String('a',81)}) {
             styled.nativeStyle=bad;bool rejected=false;try {Bridge.Publish(root,new[]{styled},true,true);}catch(IOException) {rejected=true;}
             Check(rejected&&File.ReadAllText(file)==payload,"invalid native color replaced existing history");
@@ -433,7 +435,18 @@ public static class HistoryTests {
             File.WriteAllText(file,payload.Replace("nativeStyle=\"system_money_avatar\"","nativeStyle=\""+bad+"\""));read=Bridge.ReadRows(root);
             Check(read.Count==3&&read[0].nativeStyle==null&&read[0].original=="money fixture"&&read[2].nativeStyle=="future_native_color","invalid persisted native color removed source text or survived validation");
         }
-        Console.WriteLine("PASS: native color key history/restart roundtrip, no fabricated legacy style, invalid-key atomic publication rejection and text-preserving invalid-history fallback");
+        styled.nativeStyle="system_money_avatar";File.WriteAllText(file,payload);
+        foreach(string bad in new[]{"LogColorUnknown","logcolorlightred","system_warning","<span>","LogColorLightRed\"",new String('a',81)}) {
+            styled.nativeClass=bad;bool rejected=false;try {Bridge.Publish(root,new[]{styled},true,true);}catch(IOException) {rejected=true;}
+            Check(rejected&&File.ReadAllText(file)==payload,"invalid explicit class replaced existing history");
+        }
+        foreach(string bad in new[]{"LogColorUnknown","logcolorlightred","<span>",new String('a',81)}) {
+            File.WriteAllText(file,payload.Replace("nativeClass=\"LogColorLightRed\"","nativeClass=\""+bad+"\""));read=Bridge.ReadRows(root);
+            Check(read.Count==3&&read[0].nativeClass==null&&read[0].nativeStyle=="system_money_avatar"&&read[0].original=="money fixture","invalid persisted explicit class removed source text/filter or survived validation");
+        }
+        styled.nativeStyle=null;styled.nativeClass="LogColorLightRed";Bridge.Publish(root,new[]{styled},true,true);read=Bridge.ReadRows(root);
+        Check(read.Count==1&&read[0].nativeStyle==null&&read[0].nativeClass=="LogColorLightRed","class-only history field requires a fabricated native filter");
+        Console.WriteLine("PASS: independent native filter/class history/restart/class-only roundtrip, no fabricated legacy metadata, invalid metadata atomic rejection and text-preserving invalid-history fallback");
     }
     static void ClockSerializationFixture(string root,string file) {
         Bridge.Publish(root,new Row[0],true,true);string payload=File.ReadAllText(file);

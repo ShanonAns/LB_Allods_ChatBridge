@@ -1630,7 +1630,14 @@ local internalStyles={
   [-10200]=nativeStyle("combat_message","LogColorCian"),
   [-10201]=nativeStyle("astral_ship_notice","LogColorYellow"),
 }
-local function channelColor(channel,filter)
+local function channelColor(channel,filter,explicitClass)
+  -- A verified native template class overrides its filter (for example,
+  -- experience losses are light red). Player chat never consumes this field.
+  if type(explicitClass)=="string" and cssColors[explicitClass]
+    and (channel>=-10199 and channel<=-10100 or channel==-10002
+      or channel>=-10299 and channel<=-10200 or channel>=-10006 and channel<=-10003) then
+    return cssColors[explicitClass],explicitClass
+  end
   -- A theme decorates the panel, never the player's channel identity.
   local default=type(filter)=="string" and nativeChatColors[filter] or nil
   local compatible=default and (
@@ -2539,7 +2546,7 @@ render=function()
       if translated=="" then translated=rawOriginal;translatedObjects=row.objects end
       if translated==rawOriginal and (translatedObjects==nil or translatedObjects=="") then translatedObjects=row.objects end
       local original=settings.showOriginal and rawOriginal~=translated and rawOriginal or ""
-      local rowColor,rowStyle=channelColor(channel,row.nativeStyle)
+      local rowColor,rowStyle=channelColor(channel,row.nativeStyle,row.nativeClass)
       for part,piece in ipairs(entryPieces(translated,original,columns,rowColor,rowStyle,prefix,translatedObjects,row.objects)) do
         piece.readerId=rowId(row,index);piece.readerSource=reader.source(row,index);piece.readerPart=part;piece.readerRow=row
         pieces[#pieces+1]=piece

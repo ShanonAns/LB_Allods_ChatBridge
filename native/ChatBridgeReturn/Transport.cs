@@ -48,9 +48,19 @@ public static class CaptureProtocol {
     static readonly Regex Current = new Regex(@"CBRETURN\|(?<kind>CHAT2|SEEN2)\|(?<session>[A-Za-z0-9_-]{1,80})\|(?<seq>\d{1,12})\|(?<channel>-?\d{1,9})(?:\|(?<who>[A-Fa-f0-9]{0,480})\|(?<text>[A-Fa-f0-9]{2,16000}))?\s*$", RegexOptions.Compiled);
     static readonly Regex Objects = new Regex(@"CBRETURN\|(?<kind>CHAT3|CHAT4)\|(?<session>[A-Za-z0-9_-]{1,80})\|(?<seq>\d{1,12})\|(?<channel>-?\d{1,9})\|(?<who>[A-Fa-f0-9]{0,480})\|(?<text>[A-Fa-f0-9]{2,16000})\|(?<objects>[0-9A-Fa-f,;]{1,4096})[ \t\r]*$",RegexOptions.Compiled);
     static readonly Regex Timestamped = new Regex(@"CBRETURN\|CHAT5\|(?<session>[A-Za-z0-9_-]{1,80})\|(?<seq>\d{1,12})\|(?<channel>-?\d{1,9})\|(?<capturedAtMs>[0-9]{1,16})\|(?<who>[A-Fa-f0-9]{0,480})\|(?<text>[A-Fa-f0-9]{2,16000})\|(?<objects>[0-9A-Fa-f,;]{0,4096})[ \t\r]*$",RegexOptions.Compiled);
-    static readonly Regex Identified = new Regex(@"CBRETURN\|CHAT6\|(?<session>[A-Za-z0-9_-]{1,80})\|(?<seq>\d{1,12})\|(?<channel>-?\d{1,9})\|(?<capturedAtMs>[0-9]{1,16})\|(?<who>[A-Fa-f0-9]{0,480})\|(?<text>[A-Fa-f0-9]{2,16000})\|(?<objects>[0-9A-Fa-f,;]{0,4096})\|(?<direction>in|out|none)\|(?<recipient>[A-Fa-f0-9]{0,480})\|(?<shard>[A-Fa-f0-9]{0,480})\|(?<senderUnique>[A-Fa-f0-9]{0,512})\|(?<recipientUnique>[A-Fa-f0-9]{0,512})\|(?<messageKind>whisper|player|system|npc|combat)(?:\|(?<gameSession>[A-Fa-f0-9]{0,512})(?:\|(?<nativeStyle>[a-z][a-z0-9_]{0,79}))?)?[ \t\r]*$",RegexOptions.Compiled);
+    static readonly Regex Identified = new Regex(@"CBRETURN\|CHAT6\|(?<session>[A-Za-z0-9_-]{1,80})\|(?<seq>\d{1,12})\|(?<channel>-?\d{1,9})\|(?<capturedAtMs>[0-9]{1,16})\|(?<who>[A-Fa-f0-9]{0,480})\|(?<text>[A-Fa-f0-9]{2,16000})\|(?<objects>[0-9A-Fa-f,;]{0,4096})\|(?<direction>in|out|none)\|(?<recipient>[A-Fa-f0-9]{0,480})\|(?<shard>[A-Fa-f0-9]{0,480})\|(?<senderUnique>[A-Fa-f0-9]{0,512})\|(?<recipientUnique>[A-Fa-f0-9]{0,512})\|(?<messageKind>whisper|player|system|npc|combat)(?:\|(?<gameSession>[A-Fa-f0-9]{0,512})(?:\|(?<nativeStyle>[a-z][a-z0-9_]{0,79})(?:\|(?<nativeClass>LogColor[A-Za-z]{1,24}))?|\|\|(?<nativeClass>LogColor[A-Za-z]{1,24}))?)?[ \t\r]*$",RegexOptions.Compiled);
     static readonly Regex Legacy = new Regex(@"CBRETURN\|CHAT\|(-?\d{1,9})\|([A-Fa-f0-9]{0,480})\|([A-Fa-f0-9]{2,16000})\s*$", RegexOptions.Compiled);
     public static bool IsNativeStyleKey(string value) {return value!=null&&Regex.IsMatch(value,@"\A[a-z][a-z0-9_]{0,79}\z");}
+    // Native templates may set an explicit class independently of their filter.
+    // Keep those two facts separate; never turn arbitrary text into a selector.
+    public static bool IsNativeClass(string value) {
+        switch(value) {
+            case "LogColorBlack":case "LogColorBlue":case "LogColorBrown":case "LogColorCian":case "LogColorCyan":case "LogColorGold":
+            case "LogColorGreen":case "LogColorLightGreen":case "LogColorLightRed":case "LogColorMagenta":case "LogColorOrange":case "LogColorPink":
+            case "LogColorRed":case "LogColorSlateBlue":case "LogColorViolet":case "LogColorWhite":case "LogColorYellow":return true;
+            default:return false;
+        }
+    }
     public static bool TryRead(string line, out CaptureEvent result) {
         result=null;if(line==null||line.Length>26000)return false;int channel;var identified=Identified.Match(line);var timed=identified.Success?identified:Timestamped.Match(line);var rich=timed.Success?timed:Objects.Match(line);if(line.Length>22000&&!identified.Success)return false;
         if(rich.Success&&Int32.TryParse(rich.Groups["channel"].Value,out channel)) {
@@ -61,6 +71,7 @@ public static class CaptureProtocol {
                 bool interactiveFormat=timed.Success||rich.Groups["kind"].Value=="CHAT4";foreach(var span in spans)if(span.HasInteractionMetadata!=interactiveFormat)return false;
                 if(identified.Success) {
                     row.direction=identified.Groups["direction"].Value;row.recipient=Bridge.Unhex(identified.Groups["recipient"].Value);row.shard=Bridge.Unhex(identified.Groups["shard"].Value);row.senderUnique=Bridge.Unhex(identified.Groups["senderUnique"].Value);row.recipientUnique=Bridge.Unhex(identified.Groups["recipientUnique"].Value);row.kind=identified.Groups["messageKind"].Value;row.session=Bridge.Unhex(identified.Groups["gameSession"].Value);row.nativeStyle=identified.Groups["nativeStyle"].Success?identified.Groups["nativeStyle"].Value:null;
+                    if(identified.Groups["nativeClass"].Success) {row.nativeClass=identified.Groups["nativeClass"].Value;if(!IsNativeClass(row.nativeClass))return false;}
                     foreach(string field in new[]{row.recipient,row.shard,row.senderUnique,row.recipientUnique,row.session})if(Regex.IsMatch(field,@"[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]"))return false;
                 }
                 row.sourceId=rich.Groups["session"].Value+":"+rich.Groups["seq"].Value;
@@ -394,8 +405,8 @@ public static class TransportTests {
     static void NativeStyleProtocol() {
         Func<string,string,string> envelope=delegate(string messageText,string objectMetadata) {return "CBRETURN|CHAT6|style-session|3|77|1796083200123||"+Bridge.Hex(messageText)+"|"+objectMetadata+"|in|||||player";};
         string old=envelope("legacy style fixture","");CaptureEvent capture;
-        Check(CaptureProtocol.TryRead(old,out capture)&&capture.Row.nativeStyle==null,"legacy CHAT6 acquired a native style");
-        Check(CaptureProtocol.TryRead(old+"|"+Bridge.Hex("fixture-game"),out capture)&&capture.Row.nativeStyle==null&&capture.Row.session=="fixture-game","session-only CHAT6 acquired a native style");
+        Check(CaptureProtocol.TryRead(old,out capture)&&capture.Row.nativeStyle==null&&capture.Row.nativeClass==null,"legacy CHAT6 acquired a native style/class");
+        Check(CaptureProtocol.TryRead(old+"|"+Bridge.Hex("fixture-game"),out capture)&&capture.Row.nativeStyle==null&&capture.Row.nativeClass==null&&capture.Row.session=="fixture-game","session-only CHAT6 acquired a native style/class");
         foreach(string key in new[]{"system_money_avatar","future_native_color",new String('a',80)}) {
             Check(CaptureProtocol.TryRead(old+"||"+key,out capture)&&capture.Row.nativeStyle==key&&capture.Row.session==""&&capture.Row.channel==77,"valid native key or empty game-session boundary lost");
             Check(CaptureProtocol.TryRead(old+"|"+Bridge.Hex("fixture-game")+"|"+key,out capture)&&capture.Row.nativeStyle==key&&capture.Row.session=="fixture-game","native key changed game-session identity");
@@ -403,13 +414,21 @@ public static class TransportTests {
         }
         foreach(string bad in new[]{"","LogColorYellow","system.notice","system notice","<span>","system_notice|extra",new String('a',81)})Check(!CaptureProtocol.TryRead(old+"||"+bad,out capture),"invalid native style key accepted");
         Check(!CaptureProtocol.TryRead(old+"|system_notice",out capture),"native style accepted without its game-session field");
+        foreach(string nativeClass in new[]{"LogColorBlack","LogColorBlue","LogColorBrown","LogColorCian","LogColorCyan","LogColorGold","LogColorGreen","LogColorLightGreen","LogColorLightRed","LogColorMagenta","LogColorOrange","LogColorPink","LogColorRed","LogColorSlateBlue","LogColorViolet","LogColorWhite","LogColorYellow"}) {
+            string explicitWire=old.Replace("|77|","|-10101|").Replace("|player","|system")+"|"+Bridge.Hex("fixture-game")+"|system_progress_experience|"+nativeClass;
+            Check(CaptureProtocol.TryRead(explicitWire,out capture)&&capture.Row.nativeClass==nativeClass&&capture.Row.nativeStyle=="system_progress_experience"&&capture.Row.session=="fixture-game"&&capture.Row.channel==-10101,"explicit native class replaced its filter/session or was lost");
+            Check(capture.Row.Clone().nativeClass==nativeClass,"row clone lost explicit native class");
+            Check(CaptureProtocol.TryRead(old+"|||"+nativeClass,out capture)&&capture.Row.nativeStyle==null&&capture.Row.nativeClass==nativeClass,"explicit class without a filter lost its empty field boundary");
+        }
+        foreach(string bad in new[]{"","LogColorUnknown","logcolorlightred","system_warning","LogColorLightRed|extra","<span>",new String('a',81)})Check(!CaptureProtocol.TryRead(old+"||system_progress_experience|"+bad,out capture),"invalid explicit native class accepted");
         string itemText="【物品：样式测试装备】",body=new String('a',1499)+itemText+" tail";
         var span=new ChatObjectSpan{Start=1499,Length=itemText.Length,Color="FF2080FF",ItemId=123456,CapturedWorldMs=3000,CapturedPlayMs=1000,HasInteractionMetadata=true};
-        Check(CaptureProtocol.TryRead(envelope(body,ChatObjects.Encode(body,new[]{span}))+"||future_native_color",out capture),"native color and object metadata did not coexist");
+        Check(CaptureProtocol.TryRead(envelope(body,ChatObjects.Encode(body,new[]{span}))+"||future_native_color|LogColorLightRed",out capture),"native filter/class and object metadata did not coexist");
         var buffer=new ChatBuffer();buffer.Observe(capture,true);var snapshots=buffer.ReadyRows();Row first=buffer.Take(),second=buffer.Take();
         Check(first!=null&&second!=null&&buffer.Take()==null&&first.nativeStyle=="future_native_color"&&second.nativeStyle==first.nativeStyle&&snapshots[0].nativeStyle==first.nativeStyle&&snapshots[1].nativeStyle==first.nativeStyle,"split queue or original snapshot lost native style");
+        Check(first.nativeClass=="LogColorLightRed"&&second.nativeClass==first.nativeClass&&snapshots[0].nativeClass==first.nativeClass&&snapshots[1].nativeClass==first.nativeClass,"split queue or original snapshot lost explicit native class");
         var objects=ChatObjects.Read(second.original,second.objects);Check(objects.Count==1&&objects[0].ItemId==123456&&objects[0].Color=="FF2080FF"&&second.channel==77,"native style altered item quality, identity or channel");
-        Console.WriteLine("PASS: optional CHAT6 native color keys with old/session-only compatibility, bounded shape validation, unknown-key transport and unchanged split/item/snapshot/channel metadata");
+        Console.WriteLine("PASS: optional CHAT6 native filter and allowlisted explicit-class metadata, old/session-only/class-only compatibility, bounded validation and unchanged split/item/snapshot/channel metadata");
     }
     static void AllPlayerChannels() {
         var buffer=new ChatBuffer();

@@ -107,12 +107,14 @@ end
 local function records()
   local result={}
   for _,value in ipairs(logs) do
+    local classBase,nativeClass=value:match('^(.*)|(LogColor%w+)$')
+    if nativeClass then value=classBase end
     local base,nativeStyle=value:match('^(.*)|([a-z][a-z0-9_]*)$')
     if nativeStyle then value=base end
     local session,seq,channel,capturedAtMs,who,body,spans,direction,recipient,shard,senderUnique,recipientUnique,kind,gameSession=value:match('^CBRETURN|CHAT6|([^|]+)|(%d+)|(-?%d+)|(%d+)|(%x*)|(%x+)|([%dA-F,;]*)|(%a+)|(%x*)|(%x*)|(%x*)|(%x*)|(%a+)|(%x*)$')
     if session then
       assert(capturedAtMs=='0' or capturedAtMs:match('^[1-9]%d*$'),'timestamp is not canonical decimal')
-      result[#result+1]={session=session,seq=tonumber(seq),channel=tonumber(channel),capturedAtMs=capturedAtMs,who=who,body=body,spans=spans~='' and spans or nil,direction=direction,recipient=recipient,shard=shard,senderUnique=senderUnique,recipientUnique=recipientUnique,kind=kind,gameSession=gameSession,nativeStyle=nativeStyle}
+      result[#result+1]={session=session,seq=tonumber(seq),channel=tonumber(channel),capturedAtMs=capturedAtMs,who=who,body=body,spans=spans~='' and spans or nil,direction=direction,recipient=recipient,shard=shard,senderUnique=senderUnique,recipientUnique=recipientUnique,kind=kind,gameSession=gameSession,nativeStyle=nativeStyle,nativeClass=nativeClass}
     end
   end
   return result
@@ -476,8 +478,9 @@ for _,action in ipairs({'ENUM_TakeItemActionType_Loot','ENUM_TakeItemActionType_
 end
 all=records()
 assert(#all==4,'pickup source reasons or legitimate identical repeats were suppressed')
-for _,row in ipairs(all) do
-  assert(row.channel==-10102 and row.who=='' and row.body=='C4E3BBF1B5C3C1CB20A1BECEEFC6B7A3BABDE4D6B8A1BF','personal pickup text/category changed or stack count invented')
+local pickupReasons={hex(" \192\180\212\180\163\186\181\244\194\228"),hex(" \192\180\212\180\163\186\200\206\206\241"),hex(" \192\180\212\180\163\186\201\204\200\203"),hex("")}
+for index,row in ipairs(all) do
+  assert(row.channel==-10102 and row.who=='' and row.body=='C4E3BBF1B5C3C1CB20A1BECEEFC6B7A3BABDE4D6B8A1BF'..pickupReasons[index],'personal pickup source missing or stack count invented')
   assert(row.spans=='10,14,FFFF8000,'..ITEM_QUALITY_EPIC..',1800000000123,123456','personal pickup lost item color/identity/current-session clocks')
   assert(row.capturedAtMs==expectedTime(pickupTime),'pickup event timestamp was invented')
 end
@@ -601,8 +604,8 @@ do
   local oldGetter=avatar.GetCurrencyValue
   local queried={}
   local current=781165
-  local myrrh=currency({name='Myrrh',value=999999,storage=ENUM_CURRENCY_STORAGE_AVATAR})
-  local soul=currency({name='Soul token',storage=ENUM_CURRENCY_STORAGE_SOUL})
+  local myrrh=currency({name='Myrrh',value=999999,hideMaxValue=true,storage=ENUM_CURRENCY_STORAGE_AVATAR})
+  local soul=currency({name='Soul token',hideMaxValue=true,storage=ENUM_CURRENCY_STORAGE_SOUL})
   local suffix="\163\172\207\214\211\208\202\253\193\191\206\170"
   local stop="\161\163"
   local prefix='BBF5B1D2B1E4B6AFA3BA'
@@ -650,6 +653,26 @@ do
       {value=false},{value=math.huge},{value=-math.huge},{value=0/0},{value=9007199254740992}}) do
     fallback(function() return answer end)
   end
+  -- A personal runtime limit can differ from the resource definition. Zero
+  -- remains a valid limit. Hidden/missing/invalid limits never become a cap.
+  local cappedInfo={name='Capped',maxValue=999999,storage=ENUM_CURRENCY_STORAGE_AVATAR}
+  local capped=currency(cappedInfo)
+  local live={value=7,maxValue=100}
+  local limit="\163\172\201\207\207\222\206\170"
+  avatar.GetCurrencyValue=function(id) assert(id==capped);return live end
+  local function checkLimit(expected)
+    clear();events.EVENT_CURRENCY_VALUE_CHANGED{id=capped,delta=-3,maxValue=777}
+    local row=records()[1]
+    assert(#records()==1 and row.body==prefix..hex('Capped -3'..suffix..'7'..expected..stop),'live/hidden/max-safe currency cap incorrect')
+    assert(row.nativeStyle=='system_notice' and row.nativeClass==nil,'currency loss invented a red override')
+  end
+  checkLimit(limit..'100')
+  live.maxValue=0;checkLimit(limit..'0')
+  live.maxValue=9007199254740991;checkLimit(limit..'9007199254740991')
+  cappedInfo.hideMaxValue=true;checkLimit('')
+  cappedInfo.hideMaxValue=false;live.maxValue=nil;checkLimit('')
+  for _,bad in ipairs({false,-1,0.5,'100',math.huge,9007199254740992,0/0}) do live.maxValue=bad;checkLimit('') end
+  cappedInfo.sysVisualizeMode='ENUM_VisualizeMode_Custom';live.maxValue=100;checkLimit(limit..'100')
   avatar.GetCurrencyValue=oldGetter
   print('PASS: event-specific currency balances, exact zero/max-safe values, signed deltas, screenshot spending, one-time snapshots, excluded/paused privacy and unavailable-API fallback')
 end
@@ -919,7 +942,7 @@ assert(all[1].nativeStyle=='system_items_avatar','item loss native style lost')
 -- Optional sources are disabled before reading event fields/resources.
 CBReturnData.notifications=nil
 local forbidden=setmetatable({},{__index=function() error('disabled optional notification inspected') end})
-for _,name in ipairs({'EVENT_AVATAR_ITEM_TAKEN_BY_GROUPMATE','EVENT_AVATAR_MONEY_TAKEN_BY_GROUPMATE','EVENT_QUEST_OBJECTIVE_UPDATED','EVENT_QUEST_TIMER_UPDATED','EVENT_MEMBER_MEDAL_FINISHED','EVENT_AVATAR_FRIEND_ONLINE_CHANGED','EVENT_AVATAR_FRIEND_ADDED','EVENT_AVATAR_FRIEND_REMOVED','EVENT_GUILD_MEMBER_ONLINE_STATUS_CHANGED','EVENT_GUILD_MEMBER_ADDED','EVENT_GUILD_MEMBER_KICKED','EVENT_GROUP_MEMBER_ADDED','EVENT_GROUP_MEMBER_REMOVED','EVENT_REPUTATION_VALUE_CHANGED','EVENT_REPUTATION_LEVEL_CHANGED'}) do events[name](forbidden) end
+for _,name in ipairs({'EVENT_AVATAR_ITEM_TAKEN_BY_GROUPMATE','EVENT_AVATAR_MONEY_TAKEN_BY_GROUPMATE','EVENT_QUEST_OBJECTIVE_UPDATED','EVENT_QUEST_TIMER_UPDATED','EVENT_MEMBER_MEDAL_FINISHED','EVENT_AVATAR_FRIEND_ONLINE_CHANGED','EVENT_AVATAR_FRIEND_ADDED','EVENT_AVATAR_FRIEND_REMOVED','EVENT_GUILD_MEMBER_ONLINE_STATUS_CHANGED','EVENT_GUILD_MEMBER_ADDED','EVENT_GUILD_MEMBER_KICKED','EVENT_GROUP_MEMBER_ADDED','EVENT_GROUP_MEMBER_REMOVED','EVENT_REPUTATION_LEVEL_CHANGED'}) do events[name](forbidden) end
 assert(#records()==1 and count('CAPTURE_ERROR')==0,'disabled opt-in source inspected or emitted')
 CBReturnData.notifications={social=true,progress=true,partyLoot=true}
 clear()
@@ -988,13 +1011,40 @@ all=records()
 for i=1,4 do assert(all[i].nativeStyle=='system_friends','friend native style lost') end
 assert(all[5].nativeStyle=='system_guild_notice' and all[6].nativeStyle==nil and all[7].nativeStyle=='system_guild_notice','guild style guessed or lost')
 assert(all[8].nativeStyle=='system_party_notice' and all[9].nativeStyle=='system_party_notice','party native style lost')
+-- Friend metadata remains optional; losing a getter never drops the notice.
+do
+  local friendQueries=0
+  social.GetFriendInfo=function(id) assert(id==991);friendQueries=friendQueries+1;return {isBestFriend=true} end
+  clear();events.EVENT_AVATAR_FRIEND_ONLINE_CHANGED{id=991,name='CloseFriend',isOnline=true,sysStatus='ENUM_AvatarOnlineStatus_Shadow'}
+  assert(#records()==1 and records()[1].body==hex("\214\191\211\209\201\207\207\223\163\186CloseFriend\163\168\210\198\182\175\182\203\163\169"),'best-friend/mobile label missing')
+  social.GetFriendInfo=function() error('friend info not ready') end
+  events.EVENT_AVATAR_FRIEND_ONLINE_CHANGED{id=991,name='CloseFriend',isOnline=false,sysStatus='ENUM_AvatarOnlineStatus_Offline'}
+  assert(#records()==2 and records()[2].body==hex("\186\195\211\209\207\194\207\223\163\186CloseFriend"),'missing friend info dropped notice')
+  CBReturnData.notifications=nil
+  social.GetFriendInfo=function() friendQueries=friendQueries+1;return {} end
+  events.EVENT_AVATAR_FRIEND_ONLINE_CHANGED{id=991,name='CloseFriend',isOnline=true}
+  assert(#records()==2 and friendQueries==1,'disabled social notices queried friend metadata')
+  CBReturnData.notifications={social=true,progress=true,partyLoot=true};social.GetFriendInfo=nil
+  clear();events.EVENT_GUILD_MEMBER_KICKED{kicked='Leaving',kicker='Leaving'}
+  events.EVENT_GUILD_MEMBER_KICKED{kicked='Removed',kicker='Officer'}
+  events.EVENT_GUILD_MEMBER_KICKED{kicked='UnknownCause'}
+  assert(#records()==3 and records()[1].body==hex("Leaving\192\235\191\170\193\203\185\171\187\225\161\163") and records()[2].body==hex("Removed\177\187Officer\210\198\179\246\185\171\187\225\161\163") and records()[3].body==hex("UnknownCause\210\209\192\235\191\170\185\171\187\225\161\163"),'guild departure cause/actor conflated')
+end
 -- Factions remain opt-in; actual XP/destiny rewards are basic official events.
 local faction={GetInfo=function() return {name='Faction'} end}
-clear();events.EVENT_REPUTATION_VALUE_CHANGED{factionId=faction,delta=-7}
+clear();events.EVENT_AVATAR_PROGRESS_GAINED{sysType='ENUM_DevelopmentTrack_Reputation',factionId=faction,total=-7,bonus=-2,value=193}
 events.EVENT_REPUTATION_LEVEL_CHANGED{factionId=faction}
-events.EVENT_REPUTATION_VALUE_CHANGED{factionId={GetInfo=function() return {name='Hidden',hideNotification=true} end},delta=4}
-all=records();assert(#all==2 and all[1].body:find(hex('-7'),1,true),'reputation policy changed')
-assert(all[1].nativeStyle==nil and all[2].nativeStyle=='system_notice','reputation style changed')
+events.EVENT_AVATAR_PROGRESS_GAINED{sysType='ENUM_DevelopmentTrack_Reputation',factionId={GetInfo=function() return {name='Hidden',hideNotification=true} end},total=4,value=10}
+all=records();assert(#all==2 and all[1].body:find(hex('-7'),1,true),'reputation reward policy changed')
+assert(all[1].nativeStyle=='system_progress_reputation' and all[1].nativeClass=='LogColorLightRed' and all[2].nativeStyle=='system_notice','reputation native filter/class lost')
+assert(all[1].body:find(hex("\198\228\214\208\186\236\192\2512\181\227\161\163"),1,true) and all[1].body:find(hex("\181\177\199\176\201\249\205\251\206\170193\181\227\161\163"),1,true),'reputation bonus or current total omitted')
+assert(events.EVENT_REPUTATION_VALUE_CHANGED==nil,'state event can duplicate native reputation rewards')
+clear();CBReturnData.notifications=nil
+events.EVENT_AVATAR_PROGRESS_GAINED{sysType='ENUM_DevelopmentTrack_Reputation',factionId=setmetatable({},{__index=function() error('disabled faction inspected') end}),total=4,value=10}
+assert(#records()==0 and count('CAPTURE_ERROR')==0,'disabled reputation reward queried faction')
+CBReturnData.notifications={progress=true}
+events.EVENT_AVATAR_PROGRESS_GAINED{sysType='ENUM_DevelopmentTrack_Reputation',factionId=faction,total=4,bonus=0,value=-1}
+assert(#records()==1 and records()[1].nativeClass==nil and records()[1].body:find(hex("\181\177\199\176\201\249\205\251\206\170-1\181\227\161\163"),1,true),'signed current reputation value lost')
 assert(events.EVENT_AVATAR_EXPERIENCE_CHANGED==nil,'state initialization must not masquerade as earned XP')
 ENUM_DevelopmentTrack_Experience=7241
 CBReturnData.notifications=nil
@@ -1010,20 +1060,24 @@ do
   local lookupCount,formatted=0,{}
   avatar.GetExpToLevel=function(level) assert(level==11 or level==12);lookupCount=lookupCount+1;return boundary end
   avatar.GetDestinyPoints=function() lookupCount=lookupCount+1;return {total=113000000,bonus=100} end
-  common.FormatInt=function(value,format) assert(format=='%dK5');formatted[#formatted+1]=value;return 'N'..string.format('%.0f',value) end
+  common.FormatInt=function(value,format)
+    if format=='%d' then return string.format('%.0f',value) end
+    assert(format=='%dK5');formatted[#formatted+1]=value;return 'N'..string.format('%.0f',value)
+  end
   CBReturnData.notifications={progress=false};clear()
   events.EVENT_AVATAR_PROGRESS_GAINED{sysType='ENUM_DevelopmentTrack_Experience',total=620,bonus=99,level=10,value=785000}
   boundary=2000000
   events.EVENT_AVATAR_PROGRESS_GAINED{sysType='ENUM_DevelopmentTrack_Experience',total=7620,level=11,value=1000001}
   events.EVENT_AVATAR_DESTINY_POINTS_CHANGED{total=620,bonus=99,current=999}
   local rows=records()
-  assert(#rows==3 and rows[1].body==hex("\196\227\187\241\181\195\193\203620\181\227\190\173\209\233\161\163\201\253\214\193\207\194\210\187\188\182\187\185\208\232N215000\181\227\161\163") and rows[2].body==hex("\196\227\187\241\181\195\193\2037620\181\227\190\173\209\233\161\163\201\253\214\193\207\194\210\187\188\182\187\185\208\232N999999\181\227\161\163"),'first XP/level-up reward, remaining getter or default capture incorrect')
-  assert(rows[3].body==hex("\196\227\187\241\181\195\193\203620\195\182\195\252\212\203\181\227\202\253\161\163\185\178\211\208N113000000\181\227\161\163"),'destiny live total or included bonus misread')
+  assert(#rows==3 and rows[1].body==hex("\196\227\187\241\181\195\193\203620\181\227\190\173\209\233\161\163\198\228\214\208\186\236\192\25199\181\227\161\163\201\253\214\193\207\194\210\187\188\182\187\185\208\232N215000\181\227\161\163") and rows[2].body==hex("\196\227\187\241\181\195\193\2037620\181\227\190\173\209\233\161\163\201\253\214\193\207\194\210\187\188\182\187\185\208\232N999999\181\227\161\163"),'first XP/level-up reward, remaining getter or default capture incorrect')
+  assert(rows[3].body==hex("\196\227\187\241\181\195\193\203620\195\182\195\252\212\203\181\227\202\253\161\163\198\228\214\208\186\236\192\25199\181\227\161\163\185\178\211\208N113000000\181\227\161\163"),'destiny live total or included bonus misread')
   assert(formatted[1]==215000 and formatted[2]==999999 and formatted[3]==113000000,'native number formatter not used for remaining/current totals')
   boundary=0;clear()
   events.EVENT_AVATAR_PROGRESS_GAINED{sysType='ENUM_DevelopmentTrack_Experience',total=-5,level=10,value=1}
   events.EVENT_AVATAR_DESTINY_POINTS_CHANGED{total=-7}
   rows=records();assert(#rows==2 and rows[1].body:find(hex("\196\227\202\167\200\165\193\2035\181\227\190\173\209\233\161\163\201\253\214\193\207\194\210\187\188\182\187\185\208\232N0\181\227\161\163"),1,true) and rows[2].body:find(hex("\196\227\202\167\200\165\193\2037\195\182\195\252\212\203\181\227\202\253\161\163"),1,true),'negative reward direction or remaining clamp incorrect')
+  assert(rows[1].nativeClass=='LogColorLightRed' and rows[2].nativeClass=='LogColorLightRed','negative XP/destiny colors missing')
   local before=lookupCount
   clear()
   for _,value in ipairs({0,0.5,-0.5,'20',false,math.huge,-math.huge,9007199254740992,0/0}) do
@@ -1053,6 +1107,45 @@ do
   end
   avatar.GetExpToLevel=savedExp;avatar.GetDestinyPoints=savedDestiny;common.FormatInt=savedFormat
   CBReturnData.notifications={social=true,progress=true,partyLoot=true}
+end
+-- Cross-source pairing must not discard a dedicated reward's native class.
+do
+  local oldExp=avatar.GetExpToLevel;avatar.GetExpToLevel=nil
+  local body="\196\227\202\167\200\165\193\2036\181\227\190\173\209\233\161\163"
+  clear();events.EVENT_AVATAR_PROGRESS_GAINED{sysType='ENUM_DevelopmentTrack_Experience',total=-6}
+  events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',sysChatChannel='system_progress_experience',text=body}
+  assert(#records()==1 and records()[1].nativeClass=='LogColorLightRed','plain generic echo displaced richer reward color')
+  body="\196\227\202\167\200\165\193\2038\181\227\190\173\209\233\161\163"
+  clear();events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',sysChatChannel='system_progress_experience',text=body}
+  events.EVENT_AVATAR_PROGRESS_GAINED{sysType='ENUM_DevelopmentTrack_Experience',total=-8}
+  assert(#records()==2 and records()[2].nativeClass=='LogColorLightRed','already emitted unstyled generic swallowed later native class')
+  avatar.GetExpToLevel=oldExp
+end
+-- Soul progress is its own documented delta, not a second ordinary XP row.
+do
+  local old=soulProgressLib
+  local queries=0
+  soulProgressLib={GetMaxLevel=function() queries=queries+1;return 12 end,
+    GetExperienceBySoulLevel=function(level) queries=queries+1;assert(level==11 or level==12);return level==11 and 1000 or 2000 end}
+  local observer
+  CBReturnCaptureObserver=function(row) observer=row end
+  clear();events.EVENT_SOUL_PROGRESS_EXPERIENCE_CHANGED{deltaValue=45,currentValue=800,currentLevel=10,deltaLevel=0}
+  local row=records()[1]
+  assert(#records()==1 and row.body==hex("\196\227\187\241\181\195\193\20345\181\227\193\233\187\234\190\173\209\233\161\163\201\253\214\193\207\194\210\187\188\182\187\185\208\232200\181\227\161\163") and row.nativeStyle=='system_progress_soulexperience' and row.nativeClass==nil,'soul reward or remaining amount missing')
+  events.EVENT_SOUL_PROGRESS_EXPERIENCE_CHANGED{deltaValue=-7,currentValue=2500,currentLevel=12}
+  row=records()[2]
+  assert(#records()==2 and row.body==hex("\196\227\202\167\200\165\193\2037\181\227\193\233\187\234\190\173\209\233\161\163\201\253\214\193\207\194\210\187\188\182\187\185\208\2320\181\227\161\163") and row.nativeClass=='LogColorLightRed' and observer.nativeClass==row.nativeClass,'soul loss/class/max-level clamp incorrect')
+  local before=queries
+  for _,bad in ipairs({0,0.5,'7',false,math.huge,-math.huge,9007199254740992,0/0}) do
+    events.EVENT_SOUL_PROGRESS_EXPERIENCE_CHANGED{deltaValue=bad,currentValue=0,currentLevel=0}
+  end
+  assert(#records()==2 and queries==before,'invalid soul delta emitted or queried a total')
+  CBReturnData.capture=false;events.EVENT_SOUL_PROGRESS_EXPERIENCE_CHANGED{deltaValue=7,currentValue=100,currentLevel=10}
+  assert(#records()==2 and queries==before,'paused soul capture queried progress')
+  CBReturnData.capture=true;clear();soulProgressLib.GetMaxLevel=function() error('unavailable soul boundary') end
+  events.EVENT_SOUL_PROGRESS_EXPERIENCE_CHANGED{deltaValue=9,currentValue=0,currentLevel=10}
+  assert(#records()==1 and records()[1].body==hex("\196\227\187\241\181\195\193\2039\181\227\193\233\187\234\190\173\209\233\161\163"),'optional soul getter failure lost known reward')
+  CBReturnCaptureObserver=nil;soulProgressLib=old
 end
 -- Native send feedback has its own normal-path assertions. Rejected sends
 -- never become chat echoes; Mute times are remaining d/h/m/s, not timestamps.
@@ -1140,7 +1233,7 @@ events.EVENT_AVATAR_MONEY_TAKEN{money=765}
 assert(#records()==2,'cross-source exact duplicate remained or same-source repeated money was suppressed')
 -- Paused expanded events are anonymous and do not dereference secret fields.
 CBReturnData.capture=false;clear()
-local pausedSources={'EVENT_AVATAR_MONEY_TAKEN','EVENT_AVATAR_MONEY_DROPPED','EVENT_AVATAR_ITEM_DROPPED','EVENT_AVATAR_ITEM_TAKEN_BY_GROUPMATE','EVENT_AVATAR_MONEY_TAKEN_BY_GROUPMATE','EVENT_QUEST_READY_TO_RETURN_CHANGED','EVENT_QUEST_COMPLETED','EVENT_QUEST_FAILED','EVENT_QUEST_DISCARDED','EVENT_QUEST_ABANDONED','EVENT_QUEST_OBJECTIVE_UPDATED','EVENT_QUEST_TIMER_UPDATED','EVENT_AVATAR_MEDAL_FINISHED','EVENT_MEMBER_MEDAL_FINISHED','EVENT_AVATAR_FRIEND_ONLINE_CHANGED','EVENT_AVATAR_FRIEND_ADDED','EVENT_AVATAR_FRIEND_REMOVED','EVENT_GUILD_MEMBER_ONLINE_STATUS_CHANGED','EVENT_GUILD_MEMBER_ADDED','EVENT_GUILD_MEMBER_KICKED','EVENT_GROUP_MEMBER_ADDED','EVENT_GROUP_MEMBER_REMOVED','EVENT_REPUTATION_VALUE_CHANGED','EVENT_REPUTATION_LEVEL_CHANGED','EVENT_AVATAR_PROGRESS_GAINED','EVENT_AVATAR_DESTINY_POINTS_CHANGED','EVENT_CHAT_MESSAGE_REJECTED','EVENT_CHAT_SENT_TO_ALT'}
+local pausedSources={'EVENT_AVATAR_MONEY_TAKEN','EVENT_AVATAR_MONEY_DROPPED','EVENT_AVATAR_ITEM_DROPPED','EVENT_AVATAR_ITEM_TAKEN_BY_GROUPMATE','EVENT_AVATAR_MONEY_TAKEN_BY_GROUPMATE','EVENT_QUEST_READY_TO_RETURN_CHANGED','EVENT_QUEST_COMPLETED','EVENT_QUEST_FAILED','EVENT_QUEST_DISCARDED','EVENT_QUEST_ABANDONED','EVENT_QUEST_OBJECTIVE_UPDATED','EVENT_QUEST_TIMER_UPDATED','EVENT_AVATAR_MEDAL_FINISHED','EVENT_MEMBER_MEDAL_FINISHED','EVENT_AVATAR_FRIEND_ONLINE_CHANGED','EVENT_AVATAR_FRIEND_ADDED','EVENT_AVATAR_FRIEND_REMOVED','EVENT_GUILD_MEMBER_ONLINE_STATUS_CHANGED','EVENT_GUILD_MEMBER_ADDED','EVENT_GUILD_MEMBER_KICKED','EVENT_GROUP_MEMBER_ADDED','EVENT_GROUP_MEMBER_REMOVED','EVENT_REPUTATION_LEVEL_CHANGED','EVENT_AVATAR_PROGRESS_GAINED','EVENT_AVATAR_DESTINY_POINTS_CHANGED','EVENT_SOUL_PROGRESS_EXPERIENCE_CHANGED','EVENT_CHAT_MESSAGE_REJECTED','EVENT_CHAT_SENT_TO_ALT'}
 for _,name in ipairs(pausedSources) do events[name](forbidden) end
 assert(count('SEEN2')==#pausedSources and count('CHAT6')==0 and count('CAPTURE_ERROR')==0,'paused expanded source dereferenced fields or emitted content')
 CBReturnData.capture=true
@@ -1375,7 +1468,7 @@ do
 end
 print('PASS: official shared-state money templates with nested ValuedText, exact denominations, preserved sentence wording, optional-resource failures/icon-only fallback and paused privacy')
 
-print('PASS: capture '..mode..' CHAT6 identities/observer with official recipient-only outgoing whisper shards, stable inferred login sessions across reloads with safe-clock omission, 37 official event subscriptions, money/item loss, quest lifecycle/progress/timer, typed medals, opt-in social/party/reputation, default live XP/destiny rewards, special template values, normal rejected-send and alternate-recipient feedback with safe Mute duration, expanded pause privacy; 2500 messages, privacy off, dynamic channels, paired source dedupe, legitimate repeats, zero/sparse object fragments, ordered item/medal labels, nine official quality colors, CP936 object spans, CHAT6 immutable Unix timestamps and bounded exact item/session metadata, live NPC say/ask/whisper and source pairing without conversation reads, native system families/valued-text/resource-list rendering, native generic-message ignore filtering, three canonical pickup/currency/quest events with signed deltas, valid repeats, no startup inventory/balance/questbook scans, live event-specific currency totals and paused resource privacy, unresolved-template rejection, paused formatter privacy, bounded client combat with omitted-count summary, CP936 boundaries, visible errors, timer flush, session reload')
+print('PASS: capture '..mode..' CHAT6 identities/observer with official recipient-only outgoing whisper shards, stable inferred login sessions across reloads with safe-clock omission, 37 official event subscriptions, money/item loss, quest lifecycle/progress/timer, typed medals, opt-in social/party/reputation, default live XP/destiny rewards, special template values, normal rejected-send and alternate-recipient feedback with safe Mute duration, expanded pause privacy; 2500 messages, privacy off, dynamic channels, paired source dedupe, legitimate repeats, zero/sparse object fragments, ordered item/medal labels, nine official quality colors, CP936 object spans, CHAT6 immutable Unix timestamps and bounded exact item/session metadata, live NPC say/ask/whisper and source pairing without conversation reads, native system families/valued-text/resource-list rendering, native generic-message ignore filtering, three canonical pickup/currency/quest events with signed deltas, valid repeats, no startup inventory/balance/questbook scans, live event-specific currency totals/caps, pickup reasons, native bonus/current/remaining reward fields, soul XP, friend/guild details and explicit negative classes with paused resource privacy, unresolved-template rejection, paused formatter privacy, bounded client combat with omitted-count summary, CP936 boundaries, visible errors, timer flush, session reload')
 print('PASS: 104 exact native nonplayer style keys, normalized/safe optional metadata, confirmed dedicated-event mappings and verified spouse whisper without paused/public family queries')
 '''
 

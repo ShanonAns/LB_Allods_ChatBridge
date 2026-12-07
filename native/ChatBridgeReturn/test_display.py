@@ -1902,7 +1902,60 @@ for _,sample in ipairs({{'system_items_avatar','LogColorLightGreen','0xFF55E155'
     assert(w.Line1.values.originalPart2=='[Sword]' and w.Line1.format:find("color='0x"..quality.."'",1,true),'native exact style overwrote item quality')
   end
 end
-print('PASS: all 116 audited native keys (104 nonplayer, 12 player), exact CSS and ARGB fallback, read-only custom child colors, unknown/cross-group safety, exact routine captions with unchanged filters/items, spouse whisper guard, wrapped paging/theme retention and preserved item quality spans')
+-- Native template classes are independent of filter membership and take
+-- precedence over custom filter colors, without manufacturing object spans.
+do
+  saved.showOriginal=true;saved.showChannel=false
+  mission={GetAvatarRemoteConfigSection=function() return {system_progress_experience='LogColorPink'} end}
+  local function explicitRow(channel,key,nativeClass)
+    saved.view=viewFor(channel)
+    CBReturnData.rows={{id='explicit-native',channel=channel,nativeStyle=key,nativeClass=nativeClass,
+      who='',orig=hex('original'),zh=hex('loss')}}
+    reload()
+  end
+  for _,sample in ipairs({{-10101,'system_progress_experience'},
+    {-10101,'system_progress_destiny'},{-10002,'system_notice'},
+    {-10003,'npc_say'},{-10200,'combat_message'},{-10100,false}}) do
+    explicitRow(sample[1],sample[2],'LogColorLightRed')
+    checkLine(w.Line1,'explicit loss','LogColorLightRed','0xFFE17D7D')
+    assert(w.Line1.values.value=='loss' and w.Line1.values.original==' (original)',
+      'explicit native class changed text or original')
+    assert(w.Line1.format:find("<span color='0xFFAAA79F'>",1,true),
+      'explicit native class recolored the muted original')
+    assert(CBReturnData.rows[1].nativeStyle==sample[2],
+      'explicit native class replaced its filter identity')
+    local setter=w.Line1.SetClassVal;w.Line1.SetClassVal=function() error('fixture CSS unavailable') end
+    reload();checkLine(w.Line1,'explicit fallback','LogColorLightRed','0xFFE17D7D',false)
+    w.Line1.SetClassVal=setter
+  end
+  for _,bad in ipairs({'LogColorUnknown','logcolorlightred',"LogColorLightRed'><rs class='INJECTED'>",99,false,{}}) do
+    explicitRow(-10101,'system_progress_destiny',bad)
+    checkLine(w.Line1,'invalid explicit class','LogColorSlateBlue','0xFF6A5ACD')
+    assert(not w.Line1.format:find('INJECTED',1,true),'explicit native class executed markup')
+  end
+  explicitRow(CHAT_TYPE_PARTY,'players_party','LogColorLightRed')
+  checkLine(w.Line1,'player explicit class denied','LogColorBlue','0xFF327DE1')
+  explicitRow(CHAT_TYPE_WHISPER,'players_spouse','LogColorLightRed')
+  checkLine(w.Line1,'spouse explicit class denied','LogColorPink','0xFFFB5EAD')
+  mission=nil;saved.view='system'
+  for _,quality in ipairs({'FF999999','FFDCDCDC','FF00E526','FF2080FF','FFC040FF','FFFF8000','FF00FFD2','FFE0FF40','FFFB5EAD'}) do
+    local text='lost '..object
+    CBReturnData.rows={{id='explicit-quality',channel=-10102,nativeStyle='system_items_avatar',nativeClass='LogColorLightRed',who='',
+      orig=hex('saw '..object),zh=hex(text),objects='5,'..#object..','..quality,translatedObjects='6,'..#object..','..quality}}
+    reload();checkLine(w.Line1,'explicit class quality','LogColorLightRed','0xFFE17D7D')
+    assert(w.Line1.values.value=='lost [Sword]' and w.Line1.values.part2=='[Sword]'
+      and w.Line1.values.originalPart2=='[Sword]' and w.Line1.format:find("color='0x"..quality.."'",1,true),
+      'explicit native class changed the item identity or quality color')
+  end
+  local lineSetter,titleSetter=w.Line1.SetFormat,w.Title.SetFormat
+  local lineWrites,titleWrites=0,0
+  w.Line1.SetFormat=function(self,value) lineWrites=lineWrites+1;return lineSetter(self,value) end
+  w.Title.SetFormat=function(self,value) titleWrites=titleWrites+1;return titleSetter(self,value) end
+  for i=1,6 do events.EVENT_SECOND_TIMER() end
+  assert(lineWrites==0 and titleWrites==0,'unchanged explicit native class repainted the row/title on the refresh timer')
+  w.Line1.SetFormat=lineSetter;w.Title.SetFormat=titleSetter
+end
+print('PASS: all 116 audited native keys (104 nonplayer, 12 player), exact CSS/ARGB fallback, read-only custom colors, independent allowlisted native classes and legacy filters, player-class rejection, stable timer rendering, captions, wraps and preserved item quality spans')
 '''
 
 

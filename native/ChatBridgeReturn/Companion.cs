@@ -211,9 +211,10 @@ public sealed partial class App : Form {
         var links=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true,Margin=Padding.Empty};
         links.Controls.Add(ProjectLink("版本下载与完整记录 ↗",Distribution.ProjectUrl+"/releases","打开已发布版本下载与更新记录"));links.Controls.Add(ProjectLink("反馈问题与建议 ↗",Distribution.ProjectUrl+"/issues","打开项目问题反馈"));project.Controls.Add(links);
         var changes=Card(body,"本次更新 · "+Distribution.Version);
-          changes.Controls.Add(Muted("特殊货币变动消息现在会显示变动后的现有数量。"));
+        changes.Controls.Add(Muted("补充货币数量上限、物品来源、成长红利和升级剩余，完善声望与灵魂经验提示；区分挚友、移动端在线及公会离开／移出，修正相关提示颜色。"));
         aboutHistory=Expandable(body,"历史更新记录");
         string[] versions={
+            "1.4.6 · 货币现有数量",
             "1.4.5 · 刷新稳定性与翻译恢复",
             "1.4.4 · 界面显示与文字换行",
             "1.4.3 · 界面样式调整",
@@ -233,6 +234,7 @@ public sealed partial class App : Form {
             "0.9.5–0.9.10 · 阅读外观与帮助",
         };
         string[] notes={
+            "特殊货币变动消息增加变动后的现有数量。",
             "修复标题与物品图标刷新闪烁，改善连接与翻译服务状态同步，服务恢复后重试未完成消息。",
             "修复游戏内界面无法正常显示的问题，改善窄窗口文字换行，保留版本号和顶部清屏按钮。",
             "增加品牌标识、扁平分类标签和消息分隔线。",
