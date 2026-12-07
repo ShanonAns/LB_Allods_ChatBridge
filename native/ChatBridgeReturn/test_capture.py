@@ -76,7 +76,7 @@ avatar={
   GetInteractorNextCues=function() error('must not inspect future dialogue replies') end,
   SelectInteractorCue=function() error('must not make dialogue choices') end,
   GetCurrencies=function() error('must not enumerate startup currency balances') end,
-  GetCurrencyValue=function() error('must not query balances to infer currency gains') end,
+  GetCurrencyValue=function() error('currency balance unavailable in this fixture') end,
   GetQuestBook=function() error('must not read existing quests as new acceptance') end,
   GetQuestHistory=function() error('must not read quest history') end,
 }
@@ -595,6 +595,64 @@ assert(#records()==0,'missing/bad currency info fabricated a localized name')
 -- provides no login-sync discriminator; no startup balances are read or replayed.
 events.EVENT_CURRENCY_VALUE_CHANGED{id=token,delta=1,sysName='runtime-token'}
 assert(#records()==1 and records()[1].body=='BBF5B1D2B1E4B6AFA3BA'..hex('Token +1'),'documented currency contract incorrectly requires unofficial visibility fields')
+do
+  -- The signed event delta stays authoritative. Snapshot the exact event ID's
+  -- current value once; do not invent a balance from payload/name/previous delta.
+  local oldGetter=avatar.GetCurrencyValue
+  local queried={}
+  local current=781165
+  local myrrh=currency({name='Myrrh',value=999999,storage=ENUM_CURRENCY_STORAGE_AVATAR})
+  local soul=currency({name='Soul token',storage=ENUM_CURRENCY_STORAGE_SOUL})
+  local suffix="\163\172\207\214\211\208\202\253\193\191\206\170"
+  local stop="\161\163"
+  local prefix='BBF5B1D2B1E4B6AFA3BA'
+  avatar.GetCurrencyValue=function(id)
+    assert(id==myrrh or id==soul,'balance lookup changed the exact event CurrencyId')
+    queried[#queried+1]=id
+    return {value=current,maxValue=9999999}
+  end
+  clear();events.EVENT_CURRENCY_VALUE_CHANGED{id=myrrh,delta=-185830,value=123,remaining=456}
+  local rows=records()
+  assert(#rows==1 and rows[1].body==prefix..hex('Myrrh -185830'..suffix..'781165'..stop),'screenshot spending lost the actual remaining amount')
+  assert(rows[1].nativeStyle=='system_notice' and rows[1].spans==nil and rows[1].who=='','balance text changed native currency metadata')
+  current=0;events.EVENT_CURRENCY_VALUE_CHANGED{id=myrrh,delta=-781165}
+  current=9007199254740991;events.EVENT_CURRENCY_VALUE_CHANGED{id=soul,delta=20}
+  rows=records()
+  assert(#rows==3 and rows[2].body==prefix..hex('Myrrh -781165'..suffix..'0'..stop)
+    and rows[3].body==prefix..hex('Soul token +20'..suffix..'9007199254740991'..stop),'zero/max-safe/soul balance was omitted or rounded')
+  assert(queried[1]==myrrh and queried[2]==myrrh and queried[3]==soul and #queried==3,'currency balance not queried exactly once per accepted event')
+  CBReturnCaptureTick();flush()
+  assert(#queried==3 and records()[1].body==rows[1].body,'timer refreshed or rewrote a historical balance')
+  current=100;clear()
+  events.EVENT_CURRENCY_VALUE_CHANGED{id=myrrh,delta=20}
+  events.EVENT_CURRENCY_VALUE_CHANGED{id=myrrh,delta=20}
+  assert(#records()==2 and records()[1].body==records()[2].body,'same-source repeated currency messages suppressed')
+  local before=#queried
+  for _,p in ipairs({{id=myrrh,delta=0},{id=myrrh,delta='20'},{id=myrrh,delta=0.5},
+      {id=myrrh,delta=20,isVisible=false},{id=currency({name='Coupon',isCoupon=true}),delta=1},
+      {id=currency({name='Guild',storage=ENUM_CURRENCY_STORAGE_GUILD}),delta=1},
+      {id=currency({name=''}),delta=1},{delta=1}}) do events.EVENT_CURRENCY_VALUE_CHANGED(p) end
+  assert(#queried==before,'filtered/invalid currency event read a balance')
+  clear();CBReturnData.capture=false
+  events.EVENT_CURRENCY_VALUE_CHANGED{id=myrrh,delta=-10}
+  assert(#queried==before and #records()==0 and count('SEEN2')==1,'paused capture queried/exposed a balance')
+  CBReturnData.capture=true
+  -- Missing/failed/malformed getters keep the useful delta and never fake zero.
+  local function fallback(getter)
+    avatar.GetCurrencyValue=getter
+    clear();events.EVENT_CURRENCY_VALUE_CHANGED{id=myrrh,delta=-10,value=777,remaining=888}
+    assert(#records()==1 and records()[1].body==prefix..hex('Myrrh -10') and count('CAPTURE_ERROR')==0,'unavailable balance lost delta or invented a total')
+  end
+  fallback(nil);fallback(false)
+  fallback(function() error('replication not ready') end)
+  fallback(function() return nil end)
+  for _,answer in ipairs({false,42,'42',{}, {value=-1},{value=0.5},{value='781165'},
+      {value=false},{value=math.huge},{value=-math.huge},{value=0/0},{value=9007199254740992}}) do
+    fallback(function() return answer end)
+  end
+  avatar.GetCurrencyValue=oldGetter
+  print('PASS: event-specific currency balances, exact zero/max-safe values, signed deltas, screenshot spending, one-time snapshots, excluded/paused privacy and unavailable-API fallback')
+end
 -- Acceptance comes only from QUEST_RECEIVED. Flatten the documented ValuedText
 -- title; never inspect the quest book/history or publish title markup.
 local questQueries,questFlattens=0,0
@@ -1317,7 +1375,7 @@ do
 end
 print('PASS: official shared-state money templates with nested ValuedText, exact denominations, preserved sentence wording, optional-resource failures/icon-only fallback and paused privacy')
 
-print('PASS: capture '..mode..' CHAT6 identities/observer with official recipient-only outgoing whisper shards, stable inferred login sessions across reloads with safe-clock omission, 37 official event subscriptions, money/item loss, quest lifecycle/progress/timer, typed medals, opt-in social/party/reputation, default live XP/destiny rewards, special template values, normal rejected-send and alternate-recipient feedback with safe Mute duration, expanded pause privacy; 2500 messages, privacy off, dynamic channels, paired source dedupe, legitimate repeats, zero/sparse object fragments, ordered item/medal labels, nine official quality colors, CP936 object spans, CHAT6 immutable Unix timestamps and bounded exact item/session metadata, live NPC say/ask/whisper and source pairing without conversation reads, native system families/valued-text/resource-list rendering, native generic-message ignore filtering, three canonical pickup/currency/quest events with signed deltas, valid repeats, no inventory/balance/questbook reads and paused resource privacy, unresolved-template rejection, paused formatter privacy, bounded client combat with omitted-count summary, CP936 boundaries, visible errors, timer flush, session reload')
+print('PASS: capture '..mode..' CHAT6 identities/observer with official recipient-only outgoing whisper shards, stable inferred login sessions across reloads with safe-clock omission, 37 official event subscriptions, money/item loss, quest lifecycle/progress/timer, typed medals, opt-in social/party/reputation, default live XP/destiny rewards, special template values, normal rejected-send and alternate-recipient feedback with safe Mute duration, expanded pause privacy; 2500 messages, privacy off, dynamic channels, paired source dedupe, legitimate repeats, zero/sparse object fragments, ordered item/medal labels, nine official quality colors, CP936 object spans, CHAT6 immutable Unix timestamps and bounded exact item/session metadata, live NPC say/ask/whisper and source pairing without conversation reads, native system families/valued-text/resource-list rendering, native generic-message ignore filtering, three canonical pickup/currency/quest events with signed deltas, valid repeats, no startup inventory/balance/questbook scans, live event-specific currency totals and paused resource privacy, unresolved-template rejection, paused formatter privacy, bounded client combat with omitted-count summary, CP936 boundaries, visible errors, timer flush, session reload')
 print('PASS: 104 exact native nonplayer style keys, normalized/safe optional metadata, confirmed dedicated-event mappings and verified spouse whisper without paused/public family queries')
 '''
 

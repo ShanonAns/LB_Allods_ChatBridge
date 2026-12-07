@@ -458,15 +458,24 @@ local function currencyChanged(p,capturedAtMs)
   if not exactInteger(type(p.delta)=="number" and math.abs(p.delta) or nil,0) or p.delta==0 then return end
   local ok,info=pcall(function() return p.id:GetInfo() end)
   if not ok or type(info)~="table" then failure("currency_info");return end
-  -- Match the native ChatLog coupon/guild exclusions. Do not read balances or
-  -- enumerate currencies at startup: emit only the supplied live signed delta.
+  -- Match native ChatLog coupon/guild exclusions. Never enumerate currencies
+  -- at startup or infer gains from balances: direction/amount use this delta.
   local guild=_G.ENUM_CURRENCY_STORAGE_GUILD
   if info.isCoupon or (guild~=nil and info.storage==guild)
     or info.sysStorage=="ENUM_CURRENCY_STORAGE_GUILD" then return end
   local name=text(info.name)
   if name=="" or name:match("^%s*$") then failure("currency_name");return end
-  originalEvent(-10101,"",currencyPrefix..name.." "..(p.delta>0 and "+" or "")
-    ..string.format("%.0f",p.delta),capturedAtMs,nil,"currency")
+  local body=currencyPrefix..name.." "..(p.delta>0 and "+" or "")..string.format("%.0f",p.delta)
+  -- The event supplies only a delta; the documented getter returns a table
+  -- with the current value. Snapshot just this live currency once, as native
+  -- ScriptCommonMessages does; refreshes must never recalculate old balances.
+  if avatar and type(avatar.GetCurrencyValue)=="function" then
+    local found,value=pcall(avatar.GetCurrencyValue,p.id)
+    if found and type(value)=="table" and exactInteger(value.value,0) then
+      body=body.."\163\172\207\214\211\208\202\253\193\191\206\170"..string.format("%.0f",value.value).."\161\163"
+    end
+  end
+  originalEvent(-10101,"",body,capturedAtMs,nil,"currency")
 end
 local function questReceived(p,capturedAtMs)
   if type(p)~="table" then return end

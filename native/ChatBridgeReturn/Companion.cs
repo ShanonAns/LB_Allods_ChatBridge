@@ -211,10 +211,11 @@ public sealed partial class App : Form {
         var links=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true,Margin=Padding.Empty};
         links.Controls.Add(ProjectLink("版本下载与完整记录 ↗",Distribution.ProjectUrl+"/releases","打开已发布版本下载与更新记录"));links.Controls.Add(ProjectLink("反馈问题与建议 ↗",Distribution.ProjectUrl+"/issues","打开项目问题反馈"));project.Controls.Add(links);
         var changes=Card(body,"本次更新 · "+Distribution.Version);
-          changes.Controls.Add(Muted("修复游戏内界面无法正常显示的问题。"));
-          changes.Controls.Add(Muted("改善窄窗口文字换行，保留版本号和顶部清屏按钮。"));
+          changes.Controls.Add(Muted("特殊货币变动消息现在会显示变动后的现有数量。"));
         aboutHistory=Expandable(body,"历史更新记录");
         string[] versions={
+            "1.4.5 · 刷新稳定性与翻译恢复",
+            "1.4.4 · 界面显示与文字换行",
             "1.4.3 · 界面样式调整",
             "1.4.2 · 版本显示与顶栏调整",
             "1.4.1 · 界面布局与未读消息",
@@ -232,6 +233,8 @@ public sealed partial class App : Form {
             "0.9.5–0.9.10 · 阅读外观与帮助",
         };
         string[] notes={
+            "修复标题与物品图标刷新闪烁，改善连接与翻译服务状态同步，服务恢复后重试未完成消息。",
+            "修复游戏内界面无法正常显示的问题，改善窄窗口文字换行，保留版本号和顶部清屏按钮。",
             "增加品牌标识、扁平分类标签和消息分隔线。",
             "恢复标题版本号与顶部清屏按钮，改善窄窗口文字显示并调整石墨蓝界面。",
             "调整游戏内界面布局，收起面板显示未读数量，状态栏显示当前翻译服务。",
