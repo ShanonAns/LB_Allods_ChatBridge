@@ -1,8 +1,8 @@
 # LB_Allods_ChatBridge
 
-**巫师之怒玩家聊天翻译助手 · 1.5.0**
+**巫师之怒玩家聊天翻译助手 · 1.5.1**
 
-> 顶部显示新消息数量，一键跳到最新，移除底部重复提示。
+> 改善自动刷新时的物品图标显示，保留顶部新消息数量与一键跳转。
 
 > 首次安装或升级请先退出旧助手和游戏，再打开新版 EXE 点击“开始翻译”，安装完成后进入游戏。只替换或打开 EXE 不会更新游戏插件。
 
@@ -16,7 +16,7 @@
 
 ## 下载与安装
 
-正式版 v1.4.5 安装包：[EXE](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/download/v1.4.5/LB_Allods_ChatBridge-v1.4.5.exe) · [ZIP](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/download/v1.4.5/LB_Allods_ChatBridge-v1.4.5.zip) · [所有版本](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases)。v1.4.5 已验收并正式发布；v1.4.6 候选源码独立保留。v1.4.7 系统消息完善候选版另行保留。v1.4.8 复制与提示修复源码及安装包另行保留。v1.4.9 阅读导航优化源码及安装包另行保留。当前 v1.5.0 为新消息按钮优化候选版，尚未完成游戏内验收。
+正式版 v1.4.5 安装包：[EXE](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/download/v1.4.5/LB_Allods_ChatBridge-v1.4.5.exe) · [ZIP](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/download/v1.4.5/LB_Allods_ChatBridge-v1.4.5.zip) · [所有版本](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases)。v1.4.5 已验收并正式发布；v1.4.6 候选源码独立保留。v1.4.7 系统消息完善候选版另行保留。v1.4.8 复制与提示修复源码及安装包另行保留。v1.4.9 阅读导航优化源码及安装包另行保留。v1.5.0 新消息按钮优化源码及安装包保留。当前 v1.5.1 为物品图标刷新修复候选版，尚未完成游戏内验收。
 
 运行环境：Windows，需安装 .NET Framework 4.5 或更高版本。详细的图形化使用帮助已放在 EXE 内，无需另外下载使用说明 TXT。
 
@@ -171,6 +171,7 @@ MyMemory 长消息每段按自身内容选择俄语／英语源语言，已成�
 项目 GitHub 地址：[https://github.com/ShanonAns/LB_Allods_ChatBridge](https://github.com/ShanonAns/LB_Allods_ChatBridge)。EXE 的“关于项目”提供项目主页、[已发布版本列表](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases)和问题反馈入口，并展示当前本地版本与更新内容。程序不会自动联网检查更新，点击链接时才通过浏览器打开对应页面。
 
 ## 更新记录
+- **v1.5.1：**修复自动刷新时物品图标闪烁，保留顶部新消息数量和一键跳转。
 - **v1.5.0：**顶部恢复新消息数量按钮，点击直达最新；移除底部重复提示，保留醒目颜色与收起栏数量。
 - **v1.4.9：**滚动条增加直达底部按钮，移除重复翻页按钮，增加聊天显示空间；新消息数量改为醒目金色。
 - **v1.4.8：**支持游戏内一键复制名字、原文和译文；区分翻译服务限制与助手连接提示，修正物品使用、购买、出售、丢弃等动作表述。
@@ -206,11 +207,11 @@ python -m pip install lupa==2.8
 python native/ChatBridgeReturn/build_package.py
 ```
 
-当前源码版本 1.5.0，构建后生成：
-- `build/LB_Allods_ChatBridge-v1.5.0/LB_Allods_ChatBridge-v1.5.0.exe`
-- `build/LB_Allods_ChatBridge-v1.5.0.zip`
+当前源码版本 1.5.1，构建后生成：
+- `build/LB_Allods_ChatBridge-v1.5.1/LB_Allods_ChatBridge-v1.5.1.exe`
+- `build/LB_Allods_ChatBridge-v1.5.1.zip`
 
-构建清单记录公开输入和产物的 SHA256；历史构建与验证报告按版本保存在 `build/`，只代表各自代码快照。构建产物不提交到源码分支，玩家安装包从版本发布页下载。已验收的 v1.4.5 以独立标签和发布附件保留，v1.4.6 已推送的候选源码保留。v1.5.0 的 EXE、程序集和游戏插件由同一版本号生成，目前仍为待游戏内验收的候选版。v1.4.7、v1.4.8、v1.4.9 包均保留；本次仅调整顶部新消息按钮及底部重复提示。
+构建清单记录公开输入和产物的 SHA256；历史构建与验证报告按版本保存在 `build/`，只代表各自代码快照。构建产物不提交到源码分支，玩家安装包从版本发布页下载。已验收的 v1.4.5 以独立标签和发布附件保留，v1.4.6 已推送的候选源码保留。v1.5.1 的 EXE、程序集和游戏插件由同一版本号生成，目前仍为待游戏内验收的候选版。v1.4.7、v1.4.8、v1.4.9、v1.5.0 包均保留；本次修复物品图标自动刷新闪烁，保留顶部新消息按钮。
 
 ## 离线验证
 

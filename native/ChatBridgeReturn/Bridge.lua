@@ -171,10 +171,14 @@ local previousMemory=type(_G)=="table" and rawget(_G,"CBReturnComposeMemory")
 local memory=type(previousMemory)=="table" and previousMemory or {}
 local declareGlobal=type(_G)=="table" and rawget(_G,"Global")
 if type(declareGlobal)=="function" then pcall(declareGlobal,"CBReturnComposeMemory",memory) end
--- Keep bounded internal row/item identity tokens and geometry across managed
--- reloads. This transient UI state contains no chat text, names or textures.
+-- A managed reload can replace the Lua VM while retaining native widgets.
+-- Restore bounded UI identities/geometry from avatar preferences in that case;
+-- neither this snapshot nor the transient global contains text or textures.
 local itemIconMemory=type(_G)=="table" and rawget(_G,"CBReturnItemIconMemory") or nil
-if type(itemIconMemory)~="table" then itemIconMemory={schema=1,session="",items={}} end
+if type(itemIconMemory)~="table" or itemIconMemory.schema~=1 or type(itemIconMemory.items)~="table" then
+  local ok,saved=preferenceConfig.read("LB_Allods_ChatBridgeItemIcons")
+  itemIconMemory=ok and type(saved)=="table" and saved or {schema=1,session="",items={}}
+end
 if itemIconMemory.schema~=1 or type(itemIconMemory.items)~="table" then
   itemIconMemory={schema=1,session="",items={}}
 end
@@ -819,6 +823,14 @@ function itemIcons.snapshot()
   itemIconMemory.session=itemIcons.stableGameSession(itemIcons.currentSession or "") and itemIcons.currentSession or ""
   itemIconMemory.items=items
 end
+function itemIcons.persist()
+  -- Called only at the reload boundary, never from the bounded frame callback.
+  -- snapshot() constructs an allowlisted, userdata-free table; do not persist
+  -- native texture handles or the queues that also reference chat text.
+  itemIcons.snapshot()
+  return preferenceConfig.write("LB_Allods_ChatBridgeItemIcons",
+    {schema=1,session=itemIconMemory.session,items=itemIconMemory.items})
+end
 function itemIcons.restore(session)
   if itemIcons.restored and itemIcons.restoredSession==session then return end
   itemIcons.restored=true;itemIcons.restoredSession=session or ""
@@ -857,8 +869,13 @@ function itemIcons.restore(session)
       itemIcons.pool[index]=slot;itemIcons.poolCount=index
       local entry=cacheValid and saved[index] or nil
       if entry and entry.index==index then
-        -- The named native child still exists, so preserve its bound texture and visibility across managed refreshes.
-        slot.liveKey=entry.key;slot.signature=entry.signature;slot.visible=true;slot.needsTextureBind=false
+        -- A name/cache hit alone cannot prove that the native form survived.
+        -- Check the real layer too: recreated children start without a texture.
+        local textureOk,texture=pcall(function() return icon:GetBackgroundTexture() end)
+        local visibleOk,visible=pcall(function() return icon:IsVisibleEx() end)
+        slot.liveKey=entry.key;slot.signature=entry.signature
+        slot.visible=textureOk and texture~=nil and visibleOk and visible==true
+        slot.needsTextureBind=not textureOk or texture==nil
         itemIcons.liveByKey[entry.key]=slot
       else
         pcall(function() icon:Show(false);measure:Show(false);icon:SetBackgroundTexture(nil) end)
@@ -1178,13 +1195,12 @@ function itemIcons.queue(widget,run,prefix,physicalLine,size,key,signature,style
   iconStage("widget=1")
   local queueStep="texture"
   local ok=pcall(function()
-    -- A matched, unchanged native child keeps its texture attached across the
-    -- normal 3-second refresh. A restored metadata-only slot gets one bind,
-    -- because Lua reload memory cannot prove the native child kept its texture.
-    if slot.liveKey~=key or slot.needsTextureBind then
-      slot.icon:SetBackgroundTexture(run.icon)
-      slot.needsTextureBind=false
-    end
+    -- TextureId implements ResourceId.__eq in the official API. Compare the
+    -- native resource, not a Lua wrapper address or a saved "already bound" flag.
+    -- Unchanged layers stay attached; recreated/cleared/changed layers recover.
+    local textureOk,texture=pcall(function() return slot.icon:GetBackgroundTexture() end)
+    if not textureOk or texture~=run.icon then slot.icon:SetBackgroundTexture(run.icon) end
+    slot.needsTextureBind=false
     local metricValue="<r name='value' parsing='no'/>"
     if style then metricValue="<rs class='channel_style'>"..metricValue.."</rs>" end
     local formatText="<header color='0x00FFFFFF' alignx='left' fontsize='"..size.."' shadow='1'>"..metricValue.."</header>"
@@ -3020,6 +3036,7 @@ local function refresh(manual)
   providerControl.refreshRetryPending=false
   providerControl.reloadElapsed=0
   refreshElapsed=0
+  itemIcons.safeCall("persist",itemIcons.persist)
   clearItemBindings()
   busy=true
   local ok=pcall(function()

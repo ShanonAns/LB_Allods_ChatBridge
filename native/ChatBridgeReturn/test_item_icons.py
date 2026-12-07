@@ -16,6 +16,12 @@ local frameItemReads,imageReads=0,{}
 local textRectReads,smartMetricReads=0,0
 local gapText=string.char(0xA1,0xA1)
 local textureIds={}
+-- Official TextureId is a ResourceId userdata whose __eq compares the
+-- underlying resource, even when native calls return distinct Lua wrappers.
+local textureEquality={__eq=function(left,right) return left.resourceKey==right.resourceKey end}
+local function textureId(id)
+  return setmetatable({fixtureTexture=true,itemId=id,resourceKey='native-item:'..id},textureEquality)
+end
 local inheritedFrameRegister,inheritedFrameUnregister=advEvent.RegisterEventHandler,advEvent.UnRegisterEventHandler
 local frameContext,frameEvent=nil,nil
 advEvent.RegisterEventHandler=function(context,fn,name,filter,flags)
@@ -161,6 +167,13 @@ local function extend(widget,metricContract)
       self.repositions=(self.repositions or 0)+1
     end
     return reposition(self,includeContainers)
+  end
+  function widget:GetBackgroundTexture()
+    -- This getter is documented for every Widget and returns TextureId or nil.
+    -- Reading the actual native layer must not be replaced by cached metadata.
+    self.textureReads=(self.textureReads or 0)+1
+    if self.failTextureRead then error('fixture native texture read unavailable') end
+    return self.texture
   end
   function widget:SetBackgroundTexture(value)
     assert(self.resourceType=='WidgetPanel','texture assigned to a nontexture template')
@@ -418,12 +431,12 @@ local function noProbes()
 end
 local function native(id,name,available)
   local object=addNative(id,name)
-  local texture={fixtureTexture=true,itemId=id}
+  local texture=textureId(id)
   textureIds[id]=texture
   function object:GetImage()
     assert(not inFrame,'texture lookup inside the constrained frame handler')
     imageReads[id]=(imageReads[id] or 0)+1
-    if available==false then return nil end;return texture
+    if available==false then return nil end;return textureId(id)
   end
   return object
 end
@@ -777,6 +790,160 @@ do
   end
   Global=oldGlobal
 end
+-- Native texture state may diverge from saved keys without destroying the
+-- child. Check its actual layer on every refresh, repair missing/wrong layers,
+-- and compare TextureIds by native resource equality rather than Lua wrappers.
+do
+  local oldGlobal=Global;Global=function(name,value) _G[name]=value end
+  local first,second=nativeItems[4101]:GetImage(),nativeItems[4101]:GetImage()
+  assert(not rawequal(first,second) and first==second and first~=textureIds[4102],
+    'TextureId fixture did not model distinct wrappers with native resource equality')
+  local row=itemRow(4101,'Sword');row.session=encoded('g-500000-1-1')
+  fresh({row});frames()
+  local icon=icons()[1]
+  assert(icon and #icons()==1 and icon:GetBackgroundTexture()==first,
+    'native texture verification fixture started without its item')
+  local binds,hides=icon.textureWrites,icon.hideWrites
+  reload();frames()
+  assert(icon.textureWrites==binds and icon.hideWrites==hides,
+    'equal-resource TextureId wrappers unnecessarily rebound or hid a retained item')
+  for _,actual in ipairs({false,textureIds[4102]}) do
+    icon.texture=actual or nil
+    local before=icon.textureWrites
+    reload();frames()
+    assert(#icons()==1 and icon.visible and icon.texture==first and icon.textureWrites==before+1,
+      'saved icon metadata prevented repair of a missing or incorrect native texture')
+    assertRowAnchors();noProbes()
+  end
+  -- If the official getter is denied, cached metadata cannot certify a wrong
+  -- texture. Safe rebinding or the existing text-only fallback are acceptable.
+  icon.texture=textureIds[4102];icon.failTextureRead=true
+  local before=icon.textureWrites
+  reload();frames()
+  assert(not icon.visible or icon.texture==first and icon.textureWrites>before,
+    'failed native texture read trusted cached metadata and retained the wrong item')
+  icon.failTextureRead=nil
+  noProbes()
+  Global=oldGlobal
+end
+-- Managed reload is also allowed to start a fresh Lua VM while the native
+-- form survives. Global() declares a variable; it does not guarantee that its
+-- value survives an addon reload. Keep avatar state/native widgets, discard
+-- only the transient icon memory, and require stable visible textures anyway.
+do
+  local oldGlobal=Global;Global=function(name,value) _G[name]=value end
+  local object=itemOpening..'[Sword]'..itemClosing;local objects={}
+  for index=1,20 do objects[#objects+1]=record((index-1)*#object+1,#object,4101) end
+  local row={id='fresh-vm-stable-icons',session=encoded('g-500000-1-1'),channel=77,who='',orig='',
+    zh=encoded(string.rep(object,20)),translatedObjects=table.concat(objects,';')}
+  fresh({row},{auto=true});CBReturnData.refreshSeconds=3;saved.windowHeight=900;reload();frames()
+  local stable,visibleCount={},#icons()
+  for _,icon in ipairs(icons()) do
+    assert(icon.texture and icon.texture.itemId==4101,'fresh-VM fixture started without a native texture')
+    stable[icon]={texture=icon.texture,binds=icon.textureWrites,hides=icon.hideWrites}
+  end
+  assert(visibleCount>8,'fresh-VM fixture did not exercise multiple frame batches')
+  -- Persist only a newly allowlisted metadata projection, even when an old
+  -- transient table or nested signature contains unknown/private fields.
+  CBReturnItemIconMemory.unknown='PRIVATE_ICON_CACHE_SENTINEL'
+  for _,entry in pairs(CBReturnItemIconMemory.items) do
+    entry.unknown='PRIVATE_ICON_ENTRY_SENTINEL'
+    entry.signature.unknown='PRIVATE_ICON_SIGNATURE_SENTINEL'
+  end
+  local function assertMetadataOnly()
+    local cache=(avatarSections[avatarKey] or {}).LB_Allods_ChatBridgeItemIcons
+    assert(type(cache)=='table' and cache.schema==1 and cache.session=='g-500000-1-1'
+      and type(cache.items)=='table' and next(cache.items)~=nil,'refresh did not persist its bounded icon metadata')
+    local top={schema=true,session=true,items=true}
+    for key in pairs(cache) do assert(top[key],'icon cache persisted an unknown top-level field') end
+    local fields={index=true,key=true,signature=true}
+    local signature={x=true,y=true,w=true,h=true,font=true,line=true,prefixHash=true}
+    for _,entry in pairs(cache.items) do
+      for key in pairs(entry) do assert(fields[key],'icon cache persisted chat/native object fields') end
+      for key in pairs(entry.signature) do assert(signature[key],'icon cache persisted unknown signature fields') end
+      assert(type(entry.key)=='string' and type(entry.signature.prefixHash)=='string',
+        'icon cache retained native objects instead of opaque scalar metadata')
+    end
+  end
+  for iteration=1,3 do
+    for tick=1,3 do events.EVENT_SECOND_TIMER() end
+    assertMetadataOnly()
+    CBReturnItemIconMemory=nil
+    reload()
+    for icon,before in pairs(stable) do
+      assert(icon.visible and icon.texture==before.texture and icon.textureWrites==before.binds
+        and icon.hideWrites==before.hides,'fresh-VM three-second refresh hid or rebound a retained native texture')
+    end
+    frames();assertRowAnchors()
+    assert(#icons()==visibleCount,'fresh-VM refresh lost a visible item')
+    for icon,before in pairs(stable) do
+      assert(icon.visible and icon.texture==before.texture and icon.textureWrites==before.binds
+        and icon.hideWrites==before.hides,'finished fresh-VM refresh batches flashed a retained native texture')
+    end
+  end
+  -- The opposite lifecycle is valid too: metadata survives while the native
+  -- children were destroyed. A matching saved key must never be mistaken for
+  -- evidence that a newly created child already owns that item's texture.
+  local replacements={}
+  for index=1,768 do
+    local previous=w['ItemIcon'..index]
+    if not previous then break end
+    local replacement=mainForm:CreateChildByDesc(iconDescriptor,false,'ItemIcon'..index)
+    assert(replacement~=previous and replacement.texture==nil,'replacement icon retained the old native texture')
+    replacements[index]=replacement
+  end
+  CBReturnItemIconMemory=nil
+  reload();frames()
+  assert(#icons()==visibleCount,'retained metadata lost icons after native children were recreated')
+  for _,icon in ipairs(icons()) do
+    assert(icon==replacements[tonumber(icon:GetName():match('(%d+)$'))]
+      and icon.texture and icon.texture.itemId==4101 and (icon.textureWrites or 0)>=1,
+      'retained metadata incorrectly trusted a newly created child without its native texture')
+  end
+  assertRowAnchors();noProbes()
+  -- Avatar metadata is longer lived than one login. Losing transient memory
+  -- must not let an old session cache display or rebind an expired identity.
+  worldMs,playMs=2000000,1000
+  CBReturnItemIconMemory=nil
+  reload();frames()
+  assert(#icons()==0,'fresh-VM reload restored a prior-session texture from retained metadata')
+  noProbes()
+  worldMs,playMs=1000000,500000
+  Global=oldGlobal
+end
+-- Preference denial must degrade to validated text/icons, never suppress a
+-- reload or promote a stale cache to proof of native texture ownership.
+do
+  local oldGlobal=Global;Global=function(name,value) _G[name]=value end
+  local row=itemRow(4101,'Sword');row.session=encoded('g-500000-1-1')
+  for _,failure in ipairs({'read','write'}) do
+    fresh({row},{auto=true});CBReturnData.refreshSeconds=3;reload();frames()
+    local get,set=userMods.GetAvatarConfigSection,userMods.SetAvatarConfigSection
+    local before=reloads
+    if failure=='write' then
+      userMods.SetAvatarConfigSection=function(name,value)
+        if name=='LB_Allods_ChatBridgeItemIcons' then error('fixture icon preference write denied') end
+        return set(name,value)
+      end
+    end
+    for tick=1,3 do events.EVENT_SECOND_TIMER() end
+    assert(reloads>before,'icon preference write failure prevented the managed data refresh')
+    userMods.SetAvatarConfigSection=set
+    if failure=='read' then
+      userMods.GetAvatarConfigSection=function(name)
+        if name=='LB_Allods_ChatBridgeItemIcons' then error('fixture icon preference read denied') end
+        return get(name)
+      end
+    end
+    CBReturnItemIconMemory=nil
+    reload();frames()
+    userMods.GetAvatarConfigSection=get
+    assert(#icons()==1 and icons()[1].texture==textureIds[4101],
+      'icon preference denial lost the validated item texture or restored an incorrect one')
+    assertRowAnchors();noProbes()
+  end
+  Global=oldGlobal
+end
 -- Persist a middle part of one long item message, then append/refresh. Reading
 -- must remain on that part and count the new source once, not once per item.
 do
@@ -988,6 +1155,9 @@ do
     fresh({(itemRow(4101,'Sword'))});frames()
     local target=w[failure[2]];assert(target and type(target[failure[3]])=='function','queue failure fixture target missing: '..failure[1])
     local original=target[failure[3]]
+    -- A healthy retained layer must skip the setter. Empty it first so the
+    -- texture-denial case proves the required binding path really ran.
+    if failure[1]=='texture' then target.texture=nil end
     if failure[4]=='hide' then
       local hidden=0
       target[failure[3]]=function(self,visible)
@@ -1065,7 +1235,7 @@ do
   end
   Global=oldGlobal
 end
-print('PASS: multi-item native-row anchors for 1/2/3/8/20 objects, bilingual names, font14/22/30 x width420/700/1100 and all pages; retained textures across three-second refresh batches; DEFAULT GetTextRect block-width regression, resource-only INTERNAL sizing and actual virtual GetSmartPlacementPlain measurements; distinct-prefix X and independent-row Y with pixel/virtual ratios0.75/1/1.25/2 and DEFAULT-Y probe height regression; official third-argument clone naming, creation-time parent indexing and unguarded SetName regression; first/multiple/repeated/reloaded clone/template identities preserved; official partial SetTextStyle-only API, no invented setters, style-rebuild rebinding and missing/denied style fallbacks; inline native item textures, prior-frame proportional measurements, eight-item native-query batch budget and retirement, original/translation IDs and tooltip hit regions, native bracket placement, screenshot personal pickup stacks and plain money rows, quality/name/quantity preservation, adjacent instances, font14/22/30 x width420/700/875/1400, wrapping/paging/settings/clear, missing/denied API and stale identity fallbacks. Offline contracts only; real game raster/font/hover validation remains required.')
+print('PASS: multi-item native-row anchors for 1/2/3/8/20 objects, bilingual names, font14/22/30 x width420/700/1100 and all pages; retained textures across three-second refresh batches, transient-memory loss and native-child recreation with session isolation, native texture verification/repair and ResourceId equality across distinct wrappers, allowlisted metadata-only persistence and denied preference IO fallback; DEFAULT GetTextRect block-width regression, resource-only INTERNAL sizing and actual virtual GetSmartPlacementPlain measurements; distinct-prefix X and independent-row Y with pixel/virtual ratios0.75/1/1.25/2 and DEFAULT-Y probe height regression; official third-argument clone naming, creation-time parent indexing and unguarded SetName regression; first/multiple/repeated/reloaded clone/template identities preserved; official partial SetTextStyle-only API, no invented setters, style-rebuild rebinding and missing/denied style fallbacks; inline native item textures, prior-frame proportional measurements, eight-item native-query batch budget and retirement, original/translation IDs and tooltip hit regions, native bracket placement, screenshot personal pickup stacks and plain money rows, quality/name/quantity preservation, adjacent instances, font14/22/30 x width420/700/875/1400, wrapping/paging/settings/clear, missing/denied API and stale identity fallbacks. Offline contracts only; real game raster/font/hover validation remains required.')
 '''
 
 def run(addon, directory, base_harness, item_harness):
