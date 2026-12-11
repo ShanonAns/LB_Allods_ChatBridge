@@ -61,7 +61,8 @@ local function deliverFeedSnapshot(fields)
   for key,value in pairs(fields or {}) do if key=='rows' then rows=value else meta[key]=value end end
   local revision=meta.revision;local count=#rows;local parts=math.ceil(count/16)
   local function deliver(phase,extra)
-    local event={protocol=1,source='UserAddon/LB_Allods_ChatBridgeFeed',target='UserAddon/LB_Allods_ChatBridge',revision=revision,phase=phase}
+    local event={protocol=1,source='UserAddon/LB_Allods_ChatBridgeFeed',target='UserAddon/LB_Allods_ChatBridge',revision=revision,phase=phase,
+      publicationSession=meta.publicationSession,publicationSequence=meta.publicationSequence}
     for key,value in pairs(extra) do event[key]=value end
     assert(type(events.SCRIPT_LB_CHATBRIDGE_DATA)=='function','persistent feed receiver is unavailable')
     events.SCRIPT_LB_CHATBRIDGE_DATA(event)
@@ -149,9 +150,11 @@ local function assertSelected(names,selected,marker)
 end
 assert(w.Compose.variantResets and w.Settings.variantResets,'button fixtures did not apply static variant labels')
 local function assertHeader()
-  assert(w.Title.values.value==__TITLE__,'display title lost the localized name or packaged version')
-  local previous={w.Title}
-  for _,name in ipairs({'ReaderUnread','Clear','Compose','Settings','Compact'}) do
+  local tight=w.ReaderStatus.visible
+  assert(tight or w.Title.values.value==__TITLE__,'display title lost the localized name or packaged version')
+  local previous=tight and {} or {w.Title}
+  local names=tight and {'ReaderStatus','ReaderUnread','Compose','ReaderTools'} or {'ReaderUnread','Clear','Compose','Settings','Compact'}
+  for _,name in ipairs(names) do
     local item=w[name];local p=item.placement
     assert(item.visible and p.posY+p.sizeY<=w.ViewAll.placement.posY,'header action is not above the category tabs: '..name)
     assert(p.posX>=0 and p.posY>=0 and p.posX+p.sizeX<=mainForm.placement.sizeX+1,'header action escapes the frame: '..name)
@@ -286,7 +289,7 @@ setmetatable(_G,fixtureGlobalMeta)
 rawset(_G,'os',fixtureOs)
 saved.showTimestamp=false
 loadfile(__BRIDGE__)()
-CBReturnData.rows[1].capturedAtMs=1760000000000
+CBReturnData.rows[1].capturedAtMs=1760000000000;deliverFeedSnapshot{rows=CBReturnData.rows}
 click('Timestamp');click('Settings');click('ScrollTop');assert(saved.showTimestamp==true and w.Line1.values.value:match('^%[%d%d:%d%d%] %[#77%] '),'timestamp toggle or formatted prefix failed');click('Settings')
 click('Channel');assert(saved.showChannel==false and not w.Line1.values.value:find('[#77]',1,true),'channel prefix did not hide independently')
 click('Channel');click('Timestamp');assert(saved.showChannel==true and saved.showTimestamp==false,'display toggles did not restore their defaults')
@@ -435,7 +438,7 @@ assert(loadfile(__BRIDGE__))();click('ViewSystem')
 assert(collect()=='NOTICEPLAIN' and w.Line1.classValues.channel_style=='LogColorYellow' and w.Line2.classValues.channel_style=='LogColorWhite','native notice color recolored ordinary system text')
 click('ViewPlayers');assert(collect()==__WAITING__,'captured system notice leaked into player chat')
 click('ViewAll');assert(collect()=='NOTICEPLAIN','captured notice is absent from comprehensive view')
-CBReturnData.rows=mixedRows;click('ViewAll')
+CBReturnData.rows=mixedRows;deliverFeedSnapshot{rows=mixedRows};click('ViewAll')
 assert(collect()=='AAABBBWARNDAILYLOOTCCCFRIENDUNKNOWNSHOUTERROR','temporary category checks altered mixed history or leaked combat into comprehensive preferences')
 -- Old NPC-only preferences are appearance migration data, not new filters.
 saved.channel='npc';saved.fontSize=22;saved.density='compact';saved.densityVersion=2;saved.wide=true;saved.hiddenChannels={[999]=true};saved.pendingChannels={[999]=true};saved.partX=0.08;saved.partY=0.16
@@ -924,7 +927,10 @@ local function footerGeometry()
     assert((notice.textAttributes.color=='0xFFFFD166')==(count>0),'header shortcut attention color does not match unread state')
     local font=tonumber(notice.textAttributes.fontsize)
     assert(font and font>=15 and notice.placement.sizeX>=font*(4+#tostring(count)*0.6)+10,'header unread caption cannot fit its current count')
-    assert(notice.placement.posY==w.Clear.placement.posY and notice.placement.posX+notice.placement.sizeX<=w.Clear.placement.posX,'new-message shortcut is not directly before Clear in the header action row')
+    if w.ReaderStatus.visible then
+      assert(notice.placement.posY==w.Compose.placement.posY and notice.placement.posX+notice.placement.sizeX<=w.Compose.placement.posX,'compact new-message shortcut overlaps compose')
+      separate('ReaderUnread','ReaderStatus');separate('ReaderUnread','ReaderTools')
+    else assert(notice.placement.posY==w.Clear.placement.posY and notice.placement.posX+notice.placement.sizeX<=w.Clear.placement.posX,'new-message shortcut is not directly before Clear in the header action row') end
   end
 end
 local function geometry()
@@ -1074,11 +1080,37 @@ STATUS_HARNESS = r'''
 -- An active assistant needs enabled capture, a game receipt and fresh data.
 local clockMs,sequence=1796083200000,0
 local function hex(value) return (value:gsub('.',function(c) return string.format('%02X',c:byte()) end)) end
-local function click(name) reactions.button_click{widget=mainForm.children[name]} end
+local function click(name)
+  local w=mainForm.children
+  if name=='Settings' and not w.Settings:IsVisibleEx() and w.ReaderStatus:IsVisibleEx() then
+    local closing=w.FontDown:IsVisibleEx()
+    assert(w.ReaderTools:IsVisibleEx(),'compact settings lost its More entry')
+    reactions.button_click{widget=w.ReaderTools}
+    assert(w.Settings:IsVisibleEx() and w.ReaderClose:IsVisibleEx(),'More lost the settings/close actions')
+    if closing then reactions.button_click{widget=w.ReaderClose};return end
+  end
+  reactions.button_click{widget=w[name]}
+end
 local function status()
+  local w=mainForm.children
+  if w.ReaderStatus:IsVisibleEx() then
+    local geometry=copy(mainForm.placement)
+    local owner,dataOwner,page=mainForm,CBReturnData,w.Page.values.value
+    local settingsOpen,composeOpen=w.FontDown:IsVisibleEx(),w.ComposeInput:IsVisibleEx()
+    assert(w.ReaderStatus.placement.sizeX>=24 and w.ReaderStatus.placement.sizeY>=24,'compact status entry is too small')
+    click('ReaderStatus')
+    assert(w.ReaderInput:IsVisibleEx() and w.ReaderClose:IsVisibleEx(),'compact status did not open readable detail and close actions')
+    local result=w.ReaderInput:GetText()
+    assert(type(result)=='string' and result:find('v'..__ADDON_VERSION__,1,true),'compact detail lost its packaged version')
+    click('ReaderClose')
+    assert(mainForm==owner and CBReturnData==dataOwner and w.Page.values.value==page,'compact status detail changed the reader owner or history page')
+    assert(w.FontDown:IsVisibleEx()==settingsOpen and w.ComposeInput:IsVisibleEx()==composeOpen,'compact status detail did not return to its prior card')
+    for _,key in ipairs({'posX','posY','sizeX','sizeY'}) do assert(mainForm.placement[key]==geometry[key],'compact status detail changed reader geometry: '..key) end
+    return result
+  end
   local result={}
   for index=1,8 do
-    local item=mainForm.children[index==1 and 'Status' or ('Status'..index)]
+    local item=w[index==1 and 'Status' or ('Status'..index)]
     if item.visible then result[#result+1]=item.values.value or '' end
   end
   return table.concat(result)
@@ -1104,7 +1136,7 @@ end
 local function fresh(options)
   options=options or {};sequence=sequence+1;clockMs=1796083200000;avatarSections={}
   saved={fontSize=22,showOriginal=false,showNickname=false,showChannel=false,theme='native',inlineVersion=1,displayVersion=5,
-    windowWidth=options.width or 700,windowHeight=options.height or 390,partX=0.02,partY=0.12}
+    windowWidth=options.width or 700,windowHeight=options.height or 420,partX=0.02,partY=0.12}
   CBReturnComposeMemory=nil;mainForm=__FORM__
   common.GetLocalDateTimeMs=function() return clockMs end
   common.GetLocalDateTime=nil;common.GetMsFromDateTime=nil
@@ -1239,6 +1271,7 @@ do
       click('Compose');input=mainForm.children.ComposeInput;expectedInput='unsubmitted draft';input:SetText(expectedInput);reactions.compose_changed()
     elseif context=='history' then click('ScrollTop')
     elseif context=='drag' then events.EVENT_DND_PICK_ATTEMPT{srcId=mainForm.children.ResizeHandle.dndId,posX=500,posY=300} end
+    if input then input:SetFocus(true) end
     local before=reloads;local pageBefore=mainForm.children.Page.values.value
     for second=1,21 do
       if context=='typing' and reactions.reader_input_changed then reactions.reader_input_changed() end
@@ -1246,7 +1279,10 @@ do
       tick(1,1000)
       active()
       assert(mainForm==owner and CBReturnData==dataOwner,'feed replaced a native/data owner during '..context)
-      if input then assert(input.visible and input:GetText()==expectedInput,'feed changed an unsubmitted '..context..' input') end
+      if input then
+        assert(input.visible and input:GetText()==expectedInput,'feed changed an unsubmitted '..context..' input')
+        assert(input.focus==true and mainForm.children[input.name]==input,'feed changed the native editor owner/focus during '..context)
+      end
     end
     assert(reloads==before+7,'UI work starved the three-second feed scheduler: '..context)
     if context=='settings' then assert(mainForm.children.SettingsTitle.visible,'feed closed settings') end
@@ -1330,9 +1366,10 @@ do
     for index=first,#logs do assert(not logs[index]:find('PRIVATE_FAILURE_SENTINEL',1,true),'transport diagnostic leaked exception contents') end
   end
   fresh();local before=reloads;local first=#logs+1
-  CBReturnFlushCapture=function() error('PRIVATE_FAILURE_SENTINEL capture flush') end
+  local flushCalls=0
+  CBReturnFlushCapture=function() flushCalls=flushCalls+1;error('PRIVATE_FAILURE_SENTINEL capture flush') end
   click('Refresh')
-  assert(reloads==before+1 and countLog('CBRETURN|REFRESH_CAPTURE_FLUSH_FAILED',first)==1,'capture flush failure disabled or mislabeled the independent feed')
+  assert(reloads==before+1 and flushCalls==0,'ordinary feed refresh flushed the persistent capture pairing window')
   noPrivate(first);CBReturnFlushCapture=nativeFlush
 
   for _,failure in ipairs({'throw','false','missing'}) do
@@ -1563,6 +1600,27 @@ for _,width in ipairs({420,490,700,875}) do
   fresh{width=width};active()
   local w=mainForm.children
   local function statusBounds()
+    if w.ReaderStatus:IsVisibleEx() then
+      local buttons={};local bottom=0
+      for name,item in pairs(w) do
+        if item.resourceType=='WidgetButton' and item:IsVisibleEx() then
+          local p=item.placement
+          assert(p.posX>=0 and p.posY>=0 and p.sizeX>0 and p.sizeY>0 and p.posX+p.sizeX<=mainForm.placement.sizeX+1 and p.posY+p.sizeY<=mainForm.placement.sizeY+1,'compact status control escapes frame: '..name)
+          for _,other in ipairs(buttons) do
+            local q=other.placement
+            assert(p.posX+p.sizeX<=q.posX+1 or q.posX+q.sizeX<=p.posX+1 or p.posY+p.sizeY<=q.posY+1 or q.posY+q.sizeY<=p.posY+1,'compact status controls overlap: '..name..'/'..other.name)
+          end
+          buttons[#buttons+1]=item
+        end
+      end
+      for _,name in ipairs({'ReaderStatus','ReaderUnread','Compose','ReaderTools'}) do
+        local item=w[name]
+        if item:IsVisibleEx() then bottom=math.max(bottom,item.placement.posY+item.placement.sizeY) end
+      end
+      for index=1,8 do assert(not w[index==1 and 'Status' or ('Status'..index)]:IsVisibleEx(),'compact status leaked an inline row') end
+      assert(status():find(__STATUS_ACTIVE__,1,true),'compact status detail lost the active connection state')
+      return bottom
+    end
     local bottom,rows=0,0
     for index=1,8 do
       local item=w[index==1 and 'Status' or ('Status'..index)]
@@ -1579,12 +1637,30 @@ for _,width in ipairs({420,490,700,875}) do
     return bottom
   end
   local bottom=statusBounds()
+  tick();bottom=statusBounds();active()
   for _,name in ipairs({'ViewAll','ReaderAllChannels'}) do assert(w[name].placement.posY>=bottom-1,'status overlaps navigation: '..name) end
   for index=1,12 do local line=w['Line'..index];if line.visible then assert(line.placement.posY>=bottom-1,'status overlaps chat rows') end end
   click('Settings');bottom=statusBounds()
   assert(w.SettingsPanel.placement.posY>=bottom-1,'status overlaps settings')
 end
-print('PASS: assistant/capture/fresh heartbeat gate, explicit +8h/-5h30m game-clock acknowledgement, immediate/reload/periodic clock receipts, strict flags and timestamp rejection, legacy fallback, finite cached-anchor leases, future/rollback expiry, UTC processing ages, stale queue freeze, no ETA, status-row-only updates and separated status layout')
+-- Compact status stays one-line across an entire lease and expires live.
+for _,width in ipairs({420,490}) do
+  fresh{width=width,height=337}
+  local w=mainForm.children
+  assert(w.ReaderStatus:IsVisibleEx() and w.ReaderStatus.values.button_label==__STATUS_COMPACT_ONLINE__,'compact reader did not start with its online summary')
+  local owner,dataOwner=mainForm,CBReturnData
+  local geometry,page=copy(mainForm.placement),w.Page.values.value
+  for second=1,16 do
+    tick(1,1000)
+    for index=1,8 do assert(not w[index==1 and 'Status' or ('Status'..index)]:IsVisibleEx(),'compact timer revived an inline status row') end
+    assert(w.ReaderStatus.values.button_label==(second<=15 and __STATUS_COMPACT_ONLINE__ or __STATUS_COMPACT_UNCONFIRMED__),'compact status did not change at the freshness lease boundary')
+    assert(mainForm==owner and CBReturnData==dataOwner and w.Page.values.value==page,'compact status timer moved the reader or its native owner')
+    for _,key in ipairs({'posX','posY','sizeX','sizeY'}) do assert(mainForm.placement[key]==geometry[key],'compact status timer relaid out the reader: '..key) end
+  end
+  expect(__STATUS_UNCONFIRMED__);absent(__STATUS_ACTIVE__)
+  assert(w.ReaderStatus.values.button_label==__STATUS_COMPACT_UNCONFIRMED__,'opening stale detail changed its visible compact summary')
+end
+print('PASS: assistant/capture/fresh heartbeat gate, explicit +8h/-5h30m game-clock acknowledgement, immediate/reload/periodic clock receipts, strict flags and timestamp rejection, legacy fallback, finite cached-anchor leases, future/rollback expiry, UTC processing ages, stale queue freeze, no ETA, status-row-only updates and separated status layout; compact detail reachability and live one-line expiry without hidden-row revival')
 '''
 
 ITEM_HARNESS = r'''
@@ -2372,6 +2448,7 @@ def main():
         bridge = (addon / 'Bridge.lua').read_text(encoding='ascii')
         assert '__ADDON_VERSION__' not in bridge, 'unexpanded build version in generated Lua'
         values = {'__TITLE__': fixture.lua_bytes(('聊天翻译 v' + build_package.VERSION).encode('gbk')),
+                  '__ADDON_VERSION__': fixture.literal(build_package.VERSION),
                   '__BRIDGE__': fixture.literal((addon / 'Bridge.lua').as_posix()),
                   '__CHINESE__': fixture.lua_bytes(chinese.encode('gbk')),
                   '__ORIGINAL__': fixture.lua_bytes(original.encode('gbk')),
@@ -2448,6 +2525,7 @@ def main():
             '__STATUS_QUEUE_STALE__': '队列:状态待刷新', '__STATUS_QUEUE_IDLE__': '队列:空闲',
             '__STATUS_OLDEST__': '最久', '__STATUS_USED__': '已用', '__STATUS_SECONDS__': '秒',
             '__STATUS_TITLE__': '标题', '__STATUS_RESIZE__': '右下角拉伸',
+            '__STATUS_COMPACT_ONLINE__': '在线', '__STATUS_COMPACT_UNCONFIRMED__': '未确认',
             '__STATUS_ETA__': '预计', '__STATUS_REMAINING__': '剩余',
         }
         for key, value in status_values.items():

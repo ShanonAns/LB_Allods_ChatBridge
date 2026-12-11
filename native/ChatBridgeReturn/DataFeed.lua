@@ -56,12 +56,18 @@ local function prepare(data,source)
     if count>MAX_ROWS then return nil end
   end
   for index=1,count do if type(data.rows[index])~="table" then return nil end end
+  local session,sequence=data.publicationSession,data.publicationSequence
+  if session~=nil or sequence~=nil then
+    if type(session)~="string" or #session~=32 or session:find("[^0-9a-f]")
+      or type(sequence)~="number" or sequence<1 or sequence>9007199254740991 or sequence%1~=0 then return nil end
+  end
   local parts=math.ceil(count/ROWS_PER_PART)
   local meta={}
   for key,value in pairs(data) do if key~="rows" then meta[key]=value end end
   local events={}
   local function append(phase,extra)
-    local event={protocol=1,source=source,target=TARGET,revision=data.revision,phase=phase}
+    local event={protocol=1,source=source,target=TARGET,revision=data.revision,phase=phase,
+      publicationSession=session,publicationSequence=sequence}
     for key,value in pairs(extra) do event[key]=value end
     local accepted,copy=pcall(boundedCopy,event,1,{keys=0,strings=0},{})
     if not accepted then return false end

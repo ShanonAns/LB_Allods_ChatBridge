@@ -225,6 +225,10 @@ def verify_generation_and_producer(addon):
     assert len(vm.messages) == 42 and vm.runtime.eval(b'__second==nil and __unregistered==1'), 'ordinary timer cannot finish the largest transaction within two ticks'
 
     for invalid in (
+        b'CBReturnData.publicationSequence=1',
+        b'CBReturnData.publicationSession=string.rep("A",32);CBReturnData.publicationSequence=1',
+        b'CBReturnData.publicationSession=string.rep("a",32);CBReturnData.publicationSequence=9007199254740992',
+        b'CBReturnData.publicationSession=string.rep("b",32);CBReturnData.publicationSequence=1.5',
         b'CBReturnData.rows[641]={id="too-many"}',
         b'CBReturnData.rows[2]={id="sparse"};CBReturnData.rows[1]=nil',
         b'CBReturnData.bad=function()end',
@@ -308,7 +312,7 @@ common.StateUnloadManagedAddon=function() error('normal refresh explicitly unloa
 saved={fontSize=22,showOriginal=false,showNickname=false,showChannel=true,
   theme='native',displayVersion=5,inlineVersion=1,clearedIds={},partX=0.02,partY=0.12}
 local firstRow=itemRow(4101,'Sword');firstRow.id='persistent-icon'
-CBReturnData={revision='primary-initial',capture=true,auto=true,assistantConnected=true,
+CBReturnData={revision='primaryInitial',capture=true,auto=true,assistantConnected=true,
   provider='mymemory',refreshSeconds=3,historyLimit=80,rowOrder='oldest-first',
   publishedAtMs=nowMs,gameClockConfirmed=true,gamePublishedAtMs=nowMs,
   channelRevision=0,settingsRevision=0,observedChannels={},hiddenChannels={},rows={firstRow}}
@@ -423,6 +427,19 @@ __startDrag=function()
   assert(w.DragHandle.picked,'lifecycle fixture did not begin an actual native drag')
 end
 __dropDrag=function() events.EVENT_DND_DROP_ATTEMPT{srcId=77} end
+__pairAcrossFeed=function(richFirst)
+  local before=#logs
+  local function plain() events.EVENT_CHAT_MESSAGE{sender='Pair',msg='one line',chatType=CHAT_TYPE_PARTY} end
+  local function rich() events.EVENT_CHAT_MESSAGE_WITH_OBJECTS{sender='Pair',messages={[0]={text='one line'}},chatType=CHAT_TYPE_PARTY} end
+  if richFirst then rich() else plain() end
+  reactions.button_click{widget=w.Refresh}
+  nowMs=nowMs+200
+  if richFirst then plain() else rich() end
+  CBReturnFlushCapture()
+  local count=0
+  for i=before+1,#logs do if logs[i]:match('^CBRETURN|CHAT6|') then count=count+1 end end
+  return count
+end
 __capture=function()
   local before=#logs
   events.EVENT_CHAT_MESSAGE{sender='Persistent',msg='capture stays in the primary VM',chatType=CHAT_TYPE_PARTY}
@@ -517,6 +534,10 @@ def packets(addon, payload):
 
 
 def verify_persistent_window(addon):
+    for rich_first in (True, False):
+        pair_host = TwoAddonHost(addon)
+        assert pair_host.call('__pairAcrossFeed', rich_first) == 1, 'feed refresh split one source pair into two capture IDs'
+        assert pair_host.feed_reloads == 1, 'pairing regression never crossed an actual feed reload'
     host = TwoAddonHost(addon)
     for sequence in range(1, 7):
         host.heartbeat(('heartbeat-%d' % sequence).encode('ascii'))
@@ -593,7 +614,7 @@ def verify_persistent_window(addon):
     for event in packets(addon, candidate):
         host.deliver(event)
     assert host.main.globals()[b'__capture']() == 0, 'capture still uses stale capture=true after snapshot mutation'
-    candidate[b'revision'] = b'capture-resumed'
+    candidate[b'revision'] = b'captureResumed'
     candidate[b'capture'] = candidate[b'auto'] = True
     for event in packets(addon, candidate):
         host.deliver(event)
@@ -608,6 +629,47 @@ def verify_persistent_window(addon):
     host.finish_feed()
     assert host.snapshot()[b'revision'] == b'feed-loaded-again' and host.main.globals()[b'__identity']()
     print('PASS: transaction recovery, real ChatCapture pause/resume through stable shared data, and managed feed load/reload routing with nonstandard runtime enum values')
+
+
+def verify_publication_order(addon):
+    host = TwoAddonHost(addon)
+    base = host.snapshot()
+    a, b = b'a' * 32, b'b' * 32
+
+    def batch(session, seq, revision, wall):
+        candidate = deepcopy(base)
+        candidate.update({b'publicationSession': session, b'publicationSequence': seq,
+                          b'revision': revision, b'publishedAtMs': wall})
+        candidate[b'rows'][1][b'zh'] = revision.hex().upper().encode('ascii')
+        result = packets(addon, candidate)
+        assert all(p[b'publicationSession'] == session and p[b'publicationSequence'] == seq for p in result)
+        return result
+
+    def deliver(items):
+        for packet in items:
+            host.deliver(packet)
+
+    first = batch(a, 40, b'first', 2000000)
+    rolled = batch(a, 41, b'rolled', 1900000)
+    deliver(first); deliver(rolled); deliver(first)
+    assert host.snapshot()[b'revision'] == b'rolled', 'new sequence was lost to clock rollback or replaced by a replay'
+    old = batch(a, 42, b'sameRevision', 2200000)
+    new = batch(b, 1, b'sameRevision', 1800000)
+    deliver(old[:1]); deliver(new[:1]); deliver(old); deliver(new[1:])
+    assert host.snapshot()[b'publicationSession'] == b and host.snapshot()[b'publicationSequence'] == 1
+    deliver(batch(a, 99, b'retired', 3000000))
+    deliver(packets(addon, {**base, b'revision': b'downgrade', b'publishedAtMs': 4000000}))
+    assert host.snapshot()[b'revision'] == b'sameRevision', 'retired or legacy writer replaced a committed ordered publisher'
+    next_pub = batch(b, 3, b'next', 1700000)
+    deliver(next_pub[:1]); deliver(batch(b, 2, b'olderInFlight', 4000000))
+    malformed_begin = deepcopy(first[0]); malformed_begin[b'meta'][b'oversize'] = b'x' * 200001
+    host.deliver(malformed_begin); deliver(next_pub[1:])
+    assert host.snapshot()[b'revision'] == b'next', 'out-of-order begin or chunks destroyed the newer staged publication'
+    repeat = batch(b, 3, b'next', 1600000)
+    repeat[0][b'meta'][b'capture'] = False
+    deliver(repeat)
+    assert host.snapshot()[b'capture'] is True, 'duplicate sequence reapplied mutable content'
+    print('PASS: ordered publication accepts UTC rollback, survives helper rollover, rejects old runs/chunks, duplicate content and legacy downgrade')
 
 
 def verify_control_receipts(addon):
@@ -662,6 +724,7 @@ def verify_control_receipts(addon):
         host.commit(payload)
         assert host.view('__providerView')[b'record'][b'providerRequestRevision'] == request, 'unrelated provider acknowledgement cleared the pending switch'
         payload[b'providerAckRevision'] = request
+        payload[b'providerAckRequestId'] = state[b'record'][b'providerRequestId']
         host.commit(payload)
         state = host.view('__providerView')
         assert state[b'record'][b'provider'] == provider and b'providerRequested' not in state[b'record'] and b'providerRequestRevision' not in state[b'record']
@@ -811,7 +874,8 @@ def verify_independent_polling(addon):
     before = host.view('__tooltipView')
     baseline_text = host.call('__rendered')
     payload = host.snapshot()
-    payload.update({b'provider': b'google', b'providerAckRevision': request})
+    payload.update({b'provider': b'google', b'providerAckRevision': request,
+                    b'providerAckRequestId': host.view('__providerView')[b'record'][b'providerRequestId']})
     payload[b'rows'][1][b'zh'] = b'6E6577207472616E736C6174696F6E'
     host.commit(payload, b'tooltip-provider-ack')
     assert host.snapshot()[b'provider'] == b'google', 'tooltip delayed the current provider data'
@@ -893,6 +957,7 @@ def main():
         addon = build_package.generate_addon(Path(folder) / 'Addon')
         verify_generation_and_producer(addon)
         verify_persistent_window(addon)
+        verify_publication_order(addon)
         verify_control_receipts(addon)
         verify_independent_polling(addon)
         verify_destructive_reload_regression(addon, folder)

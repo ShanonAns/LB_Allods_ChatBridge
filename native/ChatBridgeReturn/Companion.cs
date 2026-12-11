@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Diagnostics;
@@ -29,6 +29,9 @@ public sealed partial class App : Form {
     readonly Label homeState=new Label(),homeDetail=new Label(),finderHint=new Label(),keyState=new Label(),numbers=new Label(),legacyHint=new Label(),homeServiceAlert=new Label(),draftState=new Label();readonly LinkLabel deepSeekLink=new LinkLabel();
     readonly Label homeService=new Label(),homeGame=new Label();readonly Icon appIcon=Branding.CreateIcon();
     readonly List<Row> rows=new List<Row>();readonly HashSet<string> activeRevisions=new HashSet<string>();readonly Queue<string> revisionOrder=new Queue<string>();
+    readonly Dictionary<string,long> publicationTimes=new Dictionary<string,long>(StringComparer.Ordinal);
+    long lastAcknowledgedPublicationMs=-1;bool publicationWriteFailed;Func<long> fixtureDeliveryClock;
+    long DeliveryNowMs {get {return fixtureDeliveryClock==null?uptime.ElapsedMilliseconds:fixtureDeliveryClock();}}
     readonly ChatBuffer buffer=new ChatBuffer();readonly LogTail tail=new LogTail();readonly Timer timer=new Timer();
     readonly HashSet<string> retiredCaptureSessions=new HashSet<string>(StringComparer.Ordinal);readonly Queue<string> retiredCaptureSessionOrder=new Queue<string>();
     string activeCaptureSession,activeCaptureRoot;int activeCaptureEpoch=-1;
@@ -37,14 +40,16 @@ public sealed partial class App : Form {
     Func<string> diagnosticsSavePath;
     readonly string preferencesFile,credentialsFile,personalGlossaryFile;readonly bool fixtureMode;string personalGlossaryLoadWarning,initialHighlightKeywords="",initialHighlightColor="gold";bool initialHighlightEnabled,initialShowTimestamp,initialShowChannel=true,initialShowNickname=true;
     System.Threading.CancellationTokenSource activeRequest;
+    Func<string,string,System.Threading.CancellationToken,Task<string>> fixtureDraftTranslation;
     GameDraft pendingDraft;string pendingDraftRoot,draftCleanupRoot,draftCleanupMessage;DateTime pendingDraftExpiresUtc;bool drafting;
     ComposeRequest queuedCompose,activeCompose;ComposeStatus composeStatus;string composeStatusRoot,pendingDraftComposeId,previewLanguage="ru";bool composePublishPending;
     ServiceStatus serviceStatus;string serviceStatusRoot;bool servicePublishPending;
-    sealed class PendingProviderSwitch {public string Root,Revision,Provider;public int Epoch;}
+    sealed class PendingProviderSwitch {public string Root,Revision,Provider,RequestId;public int Epoch;}
     PendingProviderSwitch pendingGameProviderSwitch;
+    readonly HashSet<string> providerRequestsSeen=new HashSet<string>(StringComparer.Ordinal);readonly Queue<string> providerRequestOrder=new Queue<string>();
     readonly HashSet<string> composeSeen=new HashSet<string>();readonly Queue<string> composeSeenOrder=new Queue<string>();
     bool busy,reading,initializing=true,closing,reflowing,discovering,gameReady,migratedLegacy;
-    int captureEpoch;long settingsRevision,channelRevision,highlightRevision;string gameProviderAckRevision;int lastPublishedQueueDepth=-1;string lastPublishedQueueState;bool queueStatusPublishPending,lastPublishedAssistantConnected;DateTime activeAutomaticStartedUtc=DateTime.MinValue;DateTime nextQueueAgePublishUtc=DateTime.MinValue,nextRecoveryScanUtc=DateTime.MinValue;DateTime next=DateTime.MinValue,lastWarning=DateTime.MinValue,lastGameSeenUtc=DateTime.MinValue;Row activeAutomaticRow;bool channelStatePublishPending;
+    int captureEpoch;long settingsRevision,channelRevision,highlightRevision;string gameProviderAckRevision,gameProviderAckRequestId;int lastPublishedQueueDepth=-1;string lastPublishedQueueState;bool queueStatusPublishPending,lastPublishedAssistantConnected;DateTime activeAutomaticStartedUtc=DateTime.MinValue;DateTime nextQueueAgePublishUtc=DateTime.MinValue,nextRecoveryScanUtc=DateTime.MinValue;DateTime next=DateTime.MinValue,lastWarning=DateTime.MinValue,lastGameSeenUtc=DateTime.MinValue;Row activeAutomaticRow;bool channelStatePublishPending;
     string currentRoot,rememberedRoot,publishedRevision,confirmedRevision,lastFailure;
     long gameClockSampleMs;DateTime gameClockSampleReceivedUtc=DateTime.MinValue;string gameClockSampleRoot,gameClockSampleRevision;int gameClockSampleEpoch=-1;
     public App(string initialRoot=null,bool startCapture=false,bool fixture=false):this(initialRoot,startCapture,fixture,null) {}
@@ -86,8 +91,28 @@ public sealed partial class App : Form {
         Shown+=async delegate {Rectangle available=Screen.FromControl(this).WorkingArea;Size=new Size(Math.Min(Width,available.Width),Math.Min(Height,available.Height));ReflowReading();tabs.TabPages[0].AutoScrollPosition=Point.Empty;if(fixture)return;if(initialRoot!=null) {string root=GameDiscovery.NormalizeCandidate(initialRoot);if(root!=null) {SetCandidates(new[]{root});if(startCapture)StartSelected();}}else await Discover();};
         if(!fixture)timer.Start();
     }
-    protected override void Dispose(bool disposing) {if(disposing) {translationCache.Clear();if(lifetime!=null)lifetime.Dispose();timer.Dispose();}base.Dispose(disposing);if(disposing)appIcon.Dispose();}
-    void Shutdown() {if(closing)return;ResetGameProviderSwitch();MarkPendingReaderRows("paused");ClearGameClockSample();CancelCompose("助手已退出，请重新打开并开始翻译。");closing=true;translationCache.Clear();timer.Stop();CancelRequest();pendingDraft=null;pendingDraftRoot=null;pendingDraftComposeId=null;if(currentRoot!=null)try {PublishRows(currentRoot,rows,false);}catch {}key.Clear();}
+    bool exitPublicationPending,exitRetriesFinished;int exitRetryCount;Timer exitRetryTimer;
+    bool TryExitPublication() {
+        if(currentRoot==null)return true;
+        try {PublishRows(currentRoot,rows,false);return true;}
+        catch(IOException){return false;}catch(UnauthorizedAccessException){return false;}
+    }
+    protected override void Dispose(bool disposing) {if(disposing) {translationCache.Clear();if(lifetime!=null)lifetime.Dispose();timer.Dispose();if(exitRetryTimer!=null)exitRetryTimer.Dispose();}base.Dispose(disposing);if(disposing)appIcon.Dispose();}
+    void Shutdown() {if(closing)return;ResetGameProviderSwitch();MarkPendingReaderRows("paused");ClearGameClockSample();CancelCompose("助手已退出，请重新打开并开始翻译。");closing=true;translationCache.Clear();timer.Stop();CancelRequest();pendingDraft=null;pendingDraftRoot=null;pendingDraftComposeId=null;exitPublicationPending=!TryExitPublication();key.Clear();}
+    protected override void OnFormClosing(FormClosingEventArgs e) {
+        base.OnFormClosing(e); // AppLifetime obtains the user's choice before invoking Shutdown.
+        if(e.Cancel||!closing||!exitPublicationPending||exitRetriesFinished)return;
+        if(e.CloseReason==CloseReason.WindowsShutDown||e.CloseReason==CloseReason.TaskManagerClosing)return;
+        e.Cancel=true;if(exitRetryTimer!=null)return;
+        homeState.Text="正在退出 · 等待游戏文件释放";homeDetail.Text="正在重试清除待填草稿和暂停状态。";Enabled=false;
+        exitRetryTimer=new Timer {Interval=200};exitRetryTimer.Tick+=delegate {RetryExitPublication();};exitRetryTimer.Start();
+    }
+    void RetryExitPublication() {
+        exitRetryCount++;exitPublicationPending=!TryExitPublication();if(exitPublicationPending&&exitRetryCount<3)return;
+        exitRetriesFinished=true;if(exitRetryTimer!=null){exitRetryTimer.Stop();exitRetryTimer.Dispose();exitRetryTimer=null;}Enabled=true;
+        if(exitPublicationPending&&!fixtureMode)MessageBox.Show(this,"助手已停止，但游戏文件暂时无法更新。若有待填入的草稿，请在游戏中取消或等待其过期，再检查输入栏。","退出前同步未完成",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+        Close();
+    }
     void BuildShell() {
         var shell=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=3,Margin=Padding.Empty,Padding=Padding.Empty,BackColor=Theme.Canvas};
         shell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,196));shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
@@ -206,16 +231,21 @@ public sealed partial class App : Form {
     }
     void BuildAbout(TabPage page) {
         var body=Page(page);var project=Card(body,"LB_Allods_ChatBridge");
-        aboutVersion.Text="当前版本  "+Distribution.Version;aboutVersion.AutoSize=true;aboutVersion.ForeColor=Theme.Accent;aboutVersion.Font=new Font(Font.FontFamily,11,FontStyle.Bold);aboutVersion.Margin=new Padding(0,0,0,10);project.Controls.Add(aboutVersion);
+        aboutVersion.Text="当前版本  "+Distribution.Version+" · 候选版";aboutVersion.AutoSize=true;aboutVersion.ForeColor=Theme.Accent;aboutVersion.Font=new Font(Font.FontFamily,11,FontStyle.Bold);aboutVersion.Margin=new Padding(0,0,0,10);project.Controls.Add(aboutVersion);
         var purpose=Label("项目初衷");purpose.Font=new Font(Font.FontFamily,11,FontStyle.Bold);purpose.Margin=new Padding(0,2,0,4);project.Controls.Add(purpose);
         project.Controls.Add(Muted("希望中文玩家在巫师之怒中更方便地阅读外文聊天、参与队伍交流。让阅读和发言留在游戏内，EXE 负责后台翻译，减少来回切换。"));
         projectLink=ProjectLink(Distribution.ProjectUrl,Distribution.ProjectUrl,"打开项目 GitHub 主页");projectLink.Font=new Font(Font.FontFamily,10);projectLink.Margin=new Padding(0,6,0,8);project.Controls.Add(projectLink);
         var links=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true,Margin=Padding.Empty};
         links.Controls.Add(ProjectLink("版本下载与完整记录 ↗",Distribution.ProjectUrl+"/releases","打开已发布版本下载与更新记录"));links.Controls.Add(ProjectLink("反馈问题与建议 ↗",Distribution.ProjectUrl+"/issues","打开项目问题反馈"));project.Controls.Add(links);
         var changes=Card(body,"本次更新 · "+Distribution.Version);
-        changes.Controls.Add(Muted("修复偶发的“连接未确认”与翻译服务显示不同步，改善长时间运行及暂停恢复后的消息接收。"));
+        changes.Controls.Add(Muted("新聊天先显示原文，译文返回后在原位置接管。"));
+        changes.Controls.Add(Muted("小窗口采用紧凑导航与“更多”菜单，可查看状态详情和完整译文。"));
+        changes.Controls.Add(Muted("修复装备消息附近的漏句、重复和顺序异常，改进遮挡未读、搜索返回及复制最新译文。"));
+        changes.Controls.Add(Muted("取消或断线后不再填入旧稿，保留中文供手动重试；不覆盖聊天栏已有文字，仍由玩家手动发送。"));
+        changes.Controls.Add(Muted("减少滚动与刷新时的重复排版。升级后请点击“开始翻译”更新两个插件，再重启游戏。"));
         aboutHistory=Expandable(body,"历史更新记录");
         string[] versions={
+            "1.5.3 · 连接与服务状态同步",
             "1.5.2 · 独立刷新与图标稳定",
             "1.5.1 · 物品图标刷新恢复",
             "1.5.0 · 顶部新消息数量与跳转",
@@ -242,6 +272,7 @@ public sealed partial class App : Form {
             "0.9.5–0.9.10 · 阅读外观与帮助",
         };
         string[] notes={
+            "修复偶发的“连接未确认”与翻译服务显示不同步，改善长时间运行及暂停恢复后的消息接收。",
             "保持聊天窗口开启，译文独立刷新，减少物品图标和标题闪烁。",
             "改进物品图标缓存与刷新后的恢复。",
             "顶部显示新消息数量，点击直达最新；移除底部重复提示，保留醒目颜色与收起栏数量。",
@@ -284,12 +315,15 @@ public sealed partial class App : Form {
     void UpdateProvider() {bool deep=TranslationServices.RequiresKey(Provider);keyArea.Visible=deep;providerHint.Text=TranslationServices.Description(Provider);privacyNotice.Text="开始后，俄语／英语候选玩家聊天发送到 "+TranslationServices.DisplayName(Provider)+(deep?"，按账户用量计费；中文、其他文字脚本、系统及 NPC 保留原文。":"；不会自动转付费，中文、其他文字脚本、系统及 NPC 保留原文。");UpdateKeyState();ReflowReading();}
     string PublishRows(string root,IList<Row> values,bool enabled) {
         EnsureReaderClipboardRoot(root);UpdateReaderClipboardClock(DateTime.UtcNow);
-        GameDraft draft=enabled&&pendingDraft!=null&&DateTime.UtcNow<pendingDraftExpiresUtc&&String.Equals(root,pendingDraftRoot,StringComparison.OrdinalIgnoreCase)?pendingDraft:null;
+        ComposeStatus compose=String.Equals(root,composeStatusRoot,StringComparison.OrdinalIgnoreCase)?composeStatus:null;
+        GameDraft draft=enabled&&pendingDraft!=null&&DateTime.UtcNow<pendingDraftExpiresUtc&&String.Equals(root,pendingDraftRoot,StringComparison.OrdinalIgnoreCase)&&pendingDraft.CanPublish(compose)?pendingDraft:null;
         DateTime now=DateTime.UtcNow;string queueState=!enabled?"paused":activeAutomaticRow!=null?"processing":buffer.Count>0?"waiting":"idle";
-        bool connected=HasGameConnection(root,enabled,now);long gamePublishedAtMs;bool gameClockConfirmed=TryGamePublicationClock(root,enabled,now,out gamePublishedAtMs);
+        bool connected=HasGameConnection(root,enabled,now)&&DeliveryFresh();long gamePublishedAtMs=0;bool gameClockConfirmed=connected&&TryGamePublicationClock(root,enabled,now,out gamePublishedAtMs);
         long processingStartedAtMs=enabled&&activeAutomaticRow!=null&&activeAutomaticStartedUtc!=DateTime.MinValue?Math.Min(Bridge.UnixMilliseconds(now),Bridge.UnixMilliseconds(activeAutomaticStartedUtc)):0;
         var retained=new List<Row>();
-        string revision=Bridge.Publish(root,values,enabled,true,(int)refreshSeconds.Value,(int)fontSize.Value,settingsRevision,draft,String.Equals(root,composeStatusRoot,StringComparison.OrdinalIgnoreCase)?composeStatus:null,String.Equals(root,serviceStatusRoot,StringComparison.OrdinalIgnoreCase)?serviceStatus:null,new List<int>(buffer.Channels.Keys),null,channelRevision,highlightRevision,initialHighlightEnabled,initialHighlightKeywords,initialHighlightColor,buffer.Count,buffer.Capacity,buffer.OldestWaitSeconds(now),queueState,initialShowTimestamp,initialShowChannel,initialShowNickname,connected,processingStartedAtMs,retained,gameClockConfirmed,gamePublishedAtMs,readerHistoryLimit,readerNotifications,Provider,gameProviderAckRevision,readerClipboard);
+        string revision;try {revision=Bridge.Publish(root,values,enabled,true,(int)refreshSeconds.Value,(int)fontSize.Value,settingsRevision,draft,compose,String.Equals(root,serviceStatusRoot,StringComparison.OrdinalIgnoreCase)?serviceStatus:null,new List<int>(buffer.Channels.Keys),null,channelRevision,highlightRevision,initialHighlightEnabled,initialHighlightKeywords,initialHighlightColor,buffer.Count,buffer.Capacity,buffer.OldestWaitSeconds(now),queueState,initialShowTimestamp,initialShowChannel,initialShowNickname,connected,processingStartedAtMs,retained,gameClockConfirmed,gamePublishedAtMs,readerHistoryLimit,readerNotifications,Provider,gameProviderAckRevision,readerClipboard,gameProviderAckRequestId);}
+        catch(IOException) {publicationWriteFailed=true;throw;}catch(UnauthorizedAccessException) {publicationWriteFailed=true;throw;}
+        publicationWriteFailed=false;
         if(readerClipboard.GamePublishedAtMs>0)readerClipboardClockPublishedUtc=now;
         var mutable=values as List<Row>;if(mutable!=null) {mutable.Clear();mutable.AddRange(retained);}
         lastPublishedQueueDepth=enabled?buffer.Count:0;lastPublishedQueueState=queueState;lastPublishedAssistantConnected=connected;nextQueueAgePublishUtc=now.AddSeconds(5);queueStatusPublishPending=false;
@@ -310,11 +344,21 @@ public sealed partial class App : Form {
         long elapsed=(long)age;if(gameClockSampleMs>ChatObjects.MaximumSafeInteger-elapsed)return false;
         gamePublishedAtMs=gameClockSampleMs+elapsed;return true;
     }
+    void ClearDisconnectedCompose(string message) {
+        if(queuedCompose==null&&activeCompose==null&&pendingDraftComposeId==null)return;
+        CancelCompose(message);
+        if(pendingDraftComposeId!=null)DiscardDraft(message,false);
+        PublishCompose();
+    }
+    void LoseGameConnection(string message) {
+        gameReady=false;lastGameSeenUtc=DateTime.MinValue;ClearGameClockSample();InvalidateCaptureSession();ClearDisconnectedCompose(message);
+    }
+    void ExpireGameConnection(DateTime now) {if(gameReady&&!HasGameConnection(currentRoot,capture.Checked,now))LoseGameConnection("游戏连接已超时，已取消等待；请重新点击翻译。");}
     void ObserveGameHeartbeat(string line,DateTime receivedUtc) {
         var heartbeat=Regex.Match(line,@"CBRETURN\|HEARTBEAT\|([a-zA-Z0-9]+)\|([01])(?:\|([0-9]{1,16}))?[ \t\r]*$");
         if(currentRoot==null||!capture.Checked||closing||!heartbeat.Success||!IsActiveRevision(heartbeat.Groups[1].Value))return;
-        if(heartbeat.Groups[2].Value!="1") {gameReady=false;lastGameSeenUtc=DateTime.MinValue;ClearGameClockSample();InvalidateCaptureSession();return;}
-        confirmedRevision=heartbeat.Groups[1].Value;gameReady=true;lastGameSeenUtc=receivedUtc;
+        if(heartbeat.Groups[2].Value!="1") {LoseGameConnection("游戏连接已断开，已取消等待；请连接后重新点击翻译。");return;}
+        confirmedRevision=heartbeat.Groups[1].Value;AcknowledgePublication(confirmedRevision);gameReady=true;lastGameSeenUtc=receivedUtc;
         long gameNowMs;
         if(!heartbeat.Groups[3].Success||!Bridge.TryCapturedAt(heartbeat.Groups[3].Value,out gameNowMs)||gameNowMs<=0) {ClearGameClockSample();return;}
         gameClockSampleMs=gameNowMs;gameClockSampleReceivedUtc=receivedUtc;gameClockSampleRoot=currentRoot;gameClockSampleRevision=confirmedRevision;gameClockSampleEpoch=captureEpoch;
@@ -322,7 +366,7 @@ public sealed partial class App : Form {
     string CurrentQueueState() {return !capture.Checked?"paused":activeAutomaticRow!=null?"processing":buffer.Count>0?"waiting":"idle";}
     void PublishQueueStatusIfDue(bool force=false) {
         if(currentRoot==null||closing)return;DateTime now=DateTime.UtcNow;string state=CurrentQueueState();
-        bool changed=buffer.Count!=lastPublishedQueueDepth||state!=lastPublishedQueueState||HasGameConnection(currentRoot,capture.Checked,now)!=lastPublishedAssistantConnected;
+        bool changed=buffer.Count!=lastPublishedQueueDepth||state!=lastPublishedQueueState||(HasGameConnection(currentRoot,capture.Checked,now)&&DeliveryFresh())!=lastPublishedAssistantConnected;
         bool ageDue=now>=nextQueueAgePublishUtc;
         if(!force&&!queueStatusPublishPending&&!changed&&!ageDue)return;
         try {RecordRevision(PublishRows(currentRoot,rows,capture.Checked),false);}
@@ -352,7 +396,10 @@ public sealed partial class App : Form {
     }
     void DiscardDraft(string message,bool publish) {
         bool hadDraft=pendingDraft!=null;string root=pendingDraftRoot;
-        if(hadDraft&&pendingDraftComposeId!=null&&composeStatus!=null&&composeStatus.Id==pendingDraftComposeId&&(composeStatus.State=="ready"||composeStatus.State=="processing")) {composeStatus.State="cancelled";composeStatus.Message=message;}
+        if(hadDraft&&pendingDraftComposeId!=null&&composeStatus!=null&&composeStatus.Id==pendingDraftComposeId) {
+            if(composeStatus.State=="ready"||composeStatus.State=="processing") {composeStatus.State="cancelled";composeStatus.Message=message;}
+            composeStatus.DraftRevision=null;
+        }
         pendingDraft=null;pendingDraftRoot=null;pendingDraftComposeId=null;
         if(hadDraft||drafting)draftState.Text=message;
         if(hadDraft) {draftCleanupRoot=root;draftCleanupMessage=message;}
@@ -361,7 +408,8 @@ public sealed partial class App : Form {
     }
     void QueueDraft(string text,string language="ru",string composeId=null) {
         if(draftCleanupRoot!=null)throw new IOException("正在清理上次草稿，请稍后重试。");
-        var draft=new GameDraft(text,language);draftPreview.Text=draft.Text;previewLanguage=draft.Language;pendingDraft=draft;pendingDraftRoot=currentRoot;pendingDraftComposeId=composeId;pendingDraftExpiresUtc=DateTime.UtcNow.AddSeconds(90);
+        if(composeId!=null&&(composeStatus==null||composeStatus.Id!=composeId||composeStatus.State!="ready"||!String.Equals(currentRoot,composeStatusRoot,StringComparison.OrdinalIgnoreCase)))throw new IOException("发言请求已结束，请重新点击翻译。");
+        var draft=new GameDraft(text,language,composeId);draftPreview.Text=draft.Text;previewLanguage=draft.Language;pendingDraft=draft;pendingDraftRoot=currentRoot;pendingDraftComposeId=composeId;pendingDraftExpiresUtc=draft.ExpiresUtc;
         if(composeId!=null&&composeStatus!=null&&composeStatus.Id==composeId)composeStatus.DraftRevision=draft.Id;
         try {RecordRevision(PublishRows(currentRoot,rows,capture.Checked),false);}
         catch {pendingDraft=null;pendingDraftRoot=null;pendingDraftComposeId=null;throw;}
@@ -376,7 +424,7 @@ public sealed partial class App : Form {
         if(pendingDraftComposeId!=null&&composeStatus!=null&&composeStatus.Id==pendingDraftComposeId) {composeStatus.State=applied?"complete":"failed";composeStatus.Message=message;}
         DiscardDraft(message,true);Say(message);
     }
-    void ExpireDraft() {if(pendingDraft!=null&&DateTime.UtcNow>=pendingDraftExpiresUtc) {if(pendingDraftComposeId!=null&&composeStatus!=null&&composeStatus.Id==pendingDraftComposeId) {composeStatus.State="failed";composeStatus.Message="90 秒内未收到游戏确认，请在助手复制译文或重试。";}DiscardDraft("90 秒内未收到游戏确认，已取消等待；请检查游戏输入框后重试。",true);}}
+    void ExpireDraft() {DateTime now=DateTime.UtcNow;if(pendingDraft!=null&&(now>=pendingDraftExpiresUtc||pendingDraft.RemainingMs(now)==0)) {if(pendingDraftComposeId!=null&&composeStatus!=null&&composeStatus.Id==pendingDraftComposeId) {composeStatus.State="failed";composeStatus.Message="90 秒内未收到游戏确认，请在助手复制译文或重试。";}DiscardDraft("90 秒内未收到游戏确认，已取消等待；请检查游戏输入框后重试。",true);}}
     void RetryDraftCleanup() {
         if(draftCleanupRoot==null)return;string root=draftCleanupRoot;
         try {if(String.Equals(root,currentRoot,StringComparison.OrdinalIgnoreCase))RecordRevision(PublishRows(root,rows,capture.Checked),false);else {Bridge.Publish(root,Bridge.ReadRows(root),false,true,(int)refreshSeconds.Value,(int)fontSize.Value,settingsRevision);draftCleanupRoot=null;}UpdateDraftControls();}
@@ -397,7 +445,7 @@ public sealed partial class App : Form {
     }
     void CancelCompose(string message) {
         ComposeRequest request=queuedCompose??activeCompose;queuedCompose=null;
-        if(activeCompose!=null)CancelRequest();
+        if(activeCompose!=null) {activeCompose=null;CancelRequest();}
         if(request!=null)SetComposeState(request,"cancelled",message,false);
         else if(pendingDraftComposeId!=null&&composeStatus!=null&&composeStatus.Id==pendingDraftComposeId) {composeStatus.State="cancelled";composeStatus.Message=message;}
         if(!closing)UpdateDraftControls();
@@ -415,14 +463,18 @@ public sealed partial class App : Form {
                 SetComposeState(new ComposeRequest {Id=envelope.Groups[1].Value,Language=envelope.Groups[2].Value,Root=currentRoot,Input=""},"failed","输入无法按游戏编码读取，请使用单行中文，去掉表情或特殊符号后重试；也可在助手输入。");
             }return;
         }
-        if(!composeSeen.Add(request.Id))return;composeSeenOrder.Enqueue(request.Id);if(composeSeenOrder.Count>512)composeSeen.Remove(composeSeenOrder.Dequeue());
         if(!capture.Checked||!IsActiveRevision(request.Revision)||currentRoot==null)return;
+        if(!composeSeen.Add(request.Id))return;composeSeenOrder.Enqueue(request.Id);if(composeSeenOrder.Count>512)composeSeen.Remove(composeSeenOrder.Dequeue());
         request.Root=currentRoot;request.Epoch=captureEpoch;
-        if(queuedCompose!=null||activeCompose!=null||pendingDraftComposeId!=null)return;
+        bool replacingCompose=queuedCompose!=null||activeCompose!=null||pendingDraftComposeId!=null;
+        if(replacingCompose) {
+            CancelCompose("新的游戏内发言已排队，已取消上次等待。");
+            if(pendingDraftComposeId!=null)DiscardDraft("旧发言草稿已取消，新的游戏内发言已排队。",true);
+        }
         if(drafting)CancelRequest();
-        if(pendingDraft!=null)DiscardDraft("旧草稿已取消，新的游戏内发言已排队。",true);
+        if(!replacingCompose&&pendingDraft!=null)DiscardDraft("旧草稿已取消，新的游戏内发言已排队。",true);
         if(draftCleanupRoot!=null)draftCleanupMessage="旧草稿已取消，新的游戏内发言已排队。";
-        gameReady=true;lastGameSeenUtc=DateTime.UtcNow;queuedCompose=request;draftInput.Text=request.Input;draftLanguage.SelectedIndex=request.Language=="en"?1:0;draftPreview.Clear();
+        AcknowledgePublication(request.Revision);gameReady=true;lastGameSeenUtc=DateTime.UtcNow;queuedCompose=request;draftInput.Text=request.Input;draftLanguage.SelectedIndex=request.Language=="en"?1:0;draftPreview.Clear();
         draftState.Text=draftCleanupRoot!=null?"游戏内中文发言已排队，正在清理旧草稿…":drafting?"游戏内中文发言已排队，正在取消上次翻译…":"游戏内中文发言已排队，等待翻译服务…";SetComposeState(request,"queued",draftState.Text);UpdateDraftControls();
     }
     void AdvanceChannelRevision() {long now=(long)(DateTime.UtcNow-new DateTime(1970,1,1)).TotalMilliseconds;channelRevision=Math.Max(Math.Min(channelRevision+1,MaximumChannelRevision-1),Math.Min(now,MaximumChannelRevision-1));}
@@ -462,18 +514,20 @@ public sealed partial class App : Form {
         bool showServiceAlert=serviceStatus!=null&&(serviceStatusRoot==null||currentRoot==null||String.Equals(serviceStatusRoot,currentRoot,StringComparison.OrdinalIgnoreCase));
         finderHint.Text=discovering?"正在查找游戏…":found?"已找到游戏，下次自动选中":"没有找到时，选择含 bin 和 data 的游戏文件夹";
         start.Text=capture.Checked?"暂停翻译":InstalledRoot!=null?"开始翻译":"安装并开始翻译";
+        bool synchronized=IsSynchronized(DateTime.UtcNow),deliveryPending=installed&&capture.Checked&&gameReady&&!synchronized;
         if(discovering) {homeState.Text="正在寻找游戏";homeDetail.Text="通常只需几秒，找到后会显示在游戏位置中。";}
-        else if(showServiceAlert) {homeState.Text=installed&&capture.Checked&&gameReady?"助手已连接 · 翻译服务需处理":installed&&!capture.Checked?"翻译已暂停 · 服务需处理":"翻译服务需处理";homeDetail.Text=serviceStatus.Message;}
+        else if(deliveryPending) {homeState.Text=publicationWriteFailed?"游戏日志在线 · 译文同步受阻":"游戏日志在线 · 等待同步确认";homeDetail.Text=publicationWriteFailed?"游戏文件暂时无法更新，助手会自动重试。请检查文件占用和目录权限。":"已收到游戏日志，正在等待游戏确认近期发布的快照。";}
+        else if(showServiceAlert) {homeState.Text=installed&&synchronized?"助手已连接 · 翻译服务需处理":installed&&!capture.Checked?"翻译已暂停 · 服务需处理":"翻译服务需处理";homeDetail.Text="请查看下方服务提醒；可以重试或在服务设置中切换翻译服务。";}
         else if(lastFailure!=null) {homeState.Text="还差一步";homeDetail.Text=lastFailure;}
         else if(!installed) {homeState.Text=!found?"先找到游戏":Provider=="deepseek"&&!DeepSeekSettings.ValidKey(key.Text.Trim())?"填好密钥就能开始":"准备好了";homeDetail.Text="点开始会自动安装插件。第一次请在游戏内勾选 “巫师之怒聊天翻译”和“巫师之怒翻译同步”两个模块。";}
         else if(!capture.Checked) {homeState.Text="已暂停";homeDetail.Text="点开始即可继续。游戏内设置会在下一次自动刷新时生效。";}
         else if(!gameReady) {homeState.Text="等待游戏连接";homeDetail.Text=(migratedLegacy?"旧版已迁移。请重启游戏，启用 ":"请在游戏插件管理中启用 ")+"“巫师之怒聊天翻译”和“巫师之怒翻译同步”两个模块，并开启用户插件日志。";}
-        else {homeState.Text=busy?"正在翻译…":"已连接 · 翻译运行中";homeDetail.Text=buffer.Count>0&&DateTime.UtcNow<next?TranslationServices.DisplayName(Provider)+" 正在排队，请求至少间隔 "+TranslationServices.MinimumIntervalSeconds(Provider)+" 秒；游戏每 "+refreshSeconds.Value+" 秒检查已有译文。":"使用 "+TranslationServices.DisplayName(Provider)+"；游戏每 "+refreshSeconds.Value+" 秒检查已有译文。在线翻译时间另计，阅读历史页时暂缓刷新。";}
-        homeState.ForeColor=showServiceAlert?Color.FromArgb(142,84,17):lastFailure!=null?Color.FromArgb(166,64,54):installed&&capture.Checked&&gameReady?Color.FromArgb(38,131,103):Theme.Accent;
+        else {homeState.Text=busy?"正在翻译…":"已连接 · 翻译运行中";homeDetail.Text=buffer.Count>0&&DateTime.UtcNow<next?TranslationServices.DisplayName(Provider)+" 正在排队，请求至少间隔 "+TranslationServices.MinimumIntervalSeconds(Provider)+" 秒；游戏每 "+refreshSeconds.Value+" 秒检查已有译文。":"使用 "+TranslationServices.DisplayName(Provider)+"；游戏每 "+refreshSeconds.Value+" 秒检查已有译文。在线翻译时间另计，阅读历史时继续同步并保留当前位置。";}
+        homeState.ForeColor=showServiceAlert||deliveryPending?Color.FromArgb(142,84,17):lastFailure!=null?Color.FromArgb(166,64,54):installed&&synchronized?Color.FromArgb(38,131,103):Theme.Accent;
         homeService.Text="翻译服务  ·  "+TranslationServices.DisplayName(Provider);homeGame.Text=found?"游戏位置  ·  "+SelectedRoot:"游戏位置  ·  自动查找中，也可在服务设置中手动选择";
         homeServiceAlert.Visible=showServiceAlert;
         if(showServiceAlert) {homeServiceAlert.Text="翻译服务提醒  ·  "+serviceStatus.Message;homeServiceAlert.ForeColor=Color.FromArgb(142,84,17);homeServiceAlert.BackColor=Color.FromArgb(255,244,222);}
-        numbers.Text="已翻译  "+buffer.Translated+"    排队  "+buffer.Count+(cacheHits>0?"    重复复用  "+cacheHits:"")+(buffer.Dropped>0?"    未排入  "+buffer.Dropped:"");if(lifetime!=null)lifetime.RefreshStatus();ReflowReading();
+        numbers.Text="已翻译  "+buffer.Translated+"    排队  "+buffer.Count+(cacheHits>0?"    重复复用  "+cacheHits:"")+(buffer.Dropped>0?"    未排入  "+buffer.Dropped:"");if(lifetime!=null)lifetime.RefreshStatus(); // Geometry changes and opening a section reflow the text; plain heartbeat ticks do not.
     }
     static void WrapLabels(Control parent) {foreach(Control control in parent.Controls) {if(control is Label||control is CheckBox) {var maximum=new Size(Math.Max(90,parent.ClientSize.Width-parent.Padding.Horizontal-control.Margin.Horizontal-8),0);if(control.MaximumSize!=maximum)control.MaximumSize=maximum;}if(control.HasChildren)WrapLabels(control);}}
     void ReflowReading() {if(reflowing||IsDisposed)return;reflowing=true;try {
@@ -659,15 +713,16 @@ public sealed partial class App : Form {
             activeRequest=request;request.CancelAfter(120000);
             try {
                 draftState.Text="正在翻译为"+GameLanguageName(language)+"…";if(origin!=null)SetComposeState(origin,"processing",draftState.Text);
-                string translated=await TranslationServices.TranslateToGame(input,translationProvider,key.Text.Trim(),language,request.Token);request.Token.ThrowIfCancellationRequested();
+                string translated=await (fixtureMode&&fixtureDraftTranslation!=null?fixtureDraftTranslation(input,language,request.Token):TranslationServices.TranslateToGame(input,translationProvider,key.Text.Trim(),language,request.Token));request.Token.ThrowIfCancellationRequested();
                 if(closing||root!=currentRoot||epoch!=captureEpoch||(fillGame&&!capture.Checked))return;
+                if(origin!=null) {ExpireGameConnection(DateTime.UtcNow);if(composeStatus==null||composeStatus.Id!=origin.Id||composeStatus.State!="processing")return;}
                 previewLanguage=language;draftPreview.Text=TranslationServices.ValidateGameDraft(translated,language);translatedReady=true;
                 if(Regex.IsMatch(input,@"[\p{L}]"))ClearServiceStatus(true);
                 if(fillGame) {if(origin!=null)SetComposeState(origin,"ready","译文就绪：请打开原生聊天栏，随后自动填入。",false);QueueDraft(translated,language,origin==null?null:origin.Id);}
                 else draftState.Text="译文已就绪，可复制，或连接游戏后填入。";
             }
-            catch(OperationCanceledException) {if(!closing) {draftState.Text=origin==null&&queuedCompose!=null?"游戏内中文发言已排队，等待翻译服务…":"已取消或翻译超时，请重试。";if(origin!=null&&composeStatus!=null&&composeStatus.State!="cancelled")SetComposeState(origin,"failed",draftState.Text);}}
-            catch(Exception ex) {if(!closing)ReportDraftFailure(origin,ex,translationProvider,translatedReady);}
+            catch(OperationCanceledException) {if(!closing&&(origin==null||composeStatus!=null&&composeStatus.Id==origin.Id&&composeStatus.State!="cancelled")) {draftState.Text=origin==null&&queuedCompose!=null?"游戏内中文发言已排队，等待翻译服务…":"已取消或翻译超时，请重试。";if(origin!=null)SetComposeState(origin,"failed",draftState.Text);}}
+            catch(Exception ex) {if(!closing&&(origin==null||composeStatus!=null&&composeStatus.Id==origin.Id&&composeStatus.State!="cancelled"))ReportDraftFailure(origin,ex,translationProvider,translatedReady);}
             finally {drafting=false;if(Object.ReferenceEquals(activeRequest,request))activeRequest=null;if(origin!=null&&Object.ReferenceEquals(activeCompose,origin))activeCompose=null;if(!closing) {SyncProviderCooldown();SetBusy(false);UpdateDiagnostics();}}
         }
     }
@@ -701,24 +756,34 @@ public sealed partial class App : Form {
     // Pausing capture invalidates work still waiting to apply. Keep an already
     // completed provider receipt until the game can read it, even if the new
     // service immediately pauses capture on an authentication/balance error.
-    void RecordRevision(string revision,bool reset) {if(reset) {pendingGameProviderSwitch=null;ClearGameClockSample();ResetReaderClipboardHeartbeat();InvalidateCaptureSession();activeRevisions.Clear();revisionOrder.Clear();confirmedRevision=null;}publishedRevision=revision;if(activeRevisions.Add(revision))revisionOrder.Enqueue(revision);if(revisionOrder.Count>128)activeRevisions.Remove(revisionOrder.Dequeue());}
+    void RecordRevision(string revision,bool reset) {
+        if(reset) {pendingGameProviderSwitch=null;ClearGameClockSample();ResetReaderClipboardHeartbeat();InvalidateCaptureSession();activeRevisions.Clear();revisionOrder.Clear();publicationTimes.Clear();lastAcknowledgedPublicationMs=-1;confirmedRevision=null;}
+        publishedRevision=revision;if(activeRevisions.Add(revision)) {revisionOrder.Enqueue(revision);publicationTimes[revision]=DeliveryNowMs;}
+        if(revisionOrder.Count>128){string old=revisionOrder.Dequeue();activeRevisions.Remove(old);publicationTimes.Remove(old);}
+    }
+    void AcknowledgePublication(string revision) {long sent;if(revision!=null&&publicationTimes.TryGetValue(revision,out sent)&&sent>lastAcknowledgedPublicationMs)lastAcknowledgedPublicationMs=sent;}
+    bool DeliveryFresh() {long age=DeliveryNowMs-lastAcknowledgedPublicationMs;return lastAcknowledgedPublicationMs>=0&&age>=0&&age<=1000L*Math.Max(15,(int)refreshSeconds.Value+10);}
+    bool IsSynchronized(DateTime now) {return !publicationWriteFailed&&HasGameConnection(currentRoot,capture.Checked,now)&&DeliveryFresh();}
     bool IsActiveRevision(string revision) {return activeRevisions.Contains(revision)||String.Equals(confirmedRevision,revision,StringComparison.Ordinal);}
-    void ResetGameProviderSwitch() {pendingGameProviderSwitch=null;gameProviderAckRevision=null;}
+    void ResetGameProviderSwitch() {pendingGameProviderSwitch=null;gameProviderAckRevision=gameProviderAckRequestId=null;providerRequestsSeen.Clear();providerRequestOrder.Clear();}
     void ObserveProviderRequest(string line) {
-        var request=Regex.Match(line,@"CBRETURN\|PROVIDER\|([a-zA-Z0-9_-]{1,80})\|([a-z]+)[ \t\r]*$");
-        if(currentRoot==null||closing||!request.Success)return;
-        string revision=request.Groups[1].Value,requested=request.Groups[2].Value;
-        if(!IsActiveRevision(revision)||Array.IndexOf(TranslationServices.ProviderIds,requested)<0||String.Equals(gameProviderAckRevision,revision,StringComparison.Ordinal)||pendingGameProviderSwitch!=null)return;
-        // A request must not change the provider of an in-flight translation.
-        // Tick applies it at the next idle boundary, before starting more work.
-        pendingGameProviderSwitch=new PendingProviderSwitch {Root=currentRoot,Revision=revision,Provider=requested,Epoch=captureEpoch};
+        ProviderSwitchRequest request;if(currentRoot==null||closing||!ProviderSwitchRequest.TryRead(line,out request)||!IsActiveRevision(request.Revision))return;
+        if(request.RequestId==null) {
+            if(String.Equals(gameProviderAckRevision,request.Revision,StringComparison.Ordinal)||pendingGameProviderSwitch!=null)return;
+        } else {
+            if(!providerRequestsSeen.Add(request.RequestId))return;
+            providerRequestOrder.Enqueue(request.RequestId);if(providerRequestOrder.Count>512)providerRequestsSeen.Remove(providerRequestOrder.Dequeue());
+        }
+        // Latest explicit modern intent supersedes only queued control work.
+        // The service of an in-flight translation changes at the idle boundary.
+        pendingGameProviderSwitch=new PendingProviderSwitch {Root=currentRoot,Revision=request.Revision,Provider=request.Provider,RequestId=request.RequestId,Epoch=captureEpoch};
     }
     void ApplyPendingProviderSwitch() {
         PendingProviderSwitch request=pendingGameProviderSwitch;
         if(request==null)return;
         if(closing||currentRoot==null||!String.Equals(request.Root,currentRoot,StringComparison.OrdinalIgnoreCase)||request.Epoch!=captureEpoch) {pendingGameProviderSwitch=null;return;}
         if(busy)return;
-        pendingGameProviderSwitch=null;gameProviderAckRevision=request.Revision;
+        pendingGameProviderSwitch=null;gameProviderAckRevision=request.Revision;gameProviderAckRequestId=request.RequestId;
         if(request.Provider==TranslationServices.DeepSeekProvider&&!DeepSeekSettings.ValidKey(key.Text.Trim())) {
             string message="游戏内切换到 DeepSeek 失败：请先在助手的翻译服务设置中填写密钥。";
             serviceStatus=new ServiceStatus {State="warning",Message=message};serviceStatusRoot=currentRoot;lastFailure=message;servicePublishPending=true;Say(message);UpdateHome();return;
@@ -747,17 +812,19 @@ public sealed partial class App : Form {
         if(separator<1||!Int32.TryParse(session.Substring(separator+1),out generation)||generation>100000000)return;
         string revision=periodic?binding.Groups["revision"].Value:session.Substring(0,separator);
         if(!IsActiveRevision(revision)||retiredCaptureSessions.Contains(session))return;
-        if(activeCaptureSession!=null&&session!=activeCaptureSession)RetireCaptureSession(activeCaptureSession);
+        if(activeCaptureSession!=null&&session!=activeCaptureSession) {RetireCaptureSession(activeCaptureSession);ClearGameClockSample();ClearDisconnectedCompose("游戏会话已重启，已取消等待；请重新点击翻译。");}
         activeCaptureSession=session;activeCaptureRoot=currentRoot;activeCaptureEpoch=captureEpoch;
-        confirmedRevision=revision;gameReady=true;lastGameSeenUtc=receivedUtc;
+        confirmedRevision=revision;AcknowledgePublication(confirmedRevision);gameReady=true;lastGameSeenUtc=receivedUtc;
     }
     bool CaptureBelongsToCurrentRun(CaptureEvent item) {
         if(item.Id==null||!capture.Checked||closing||activeCaptureEpoch!=captureEpoch||!String.Equals(activeCaptureRoot,currentRoot,StringComparison.OrdinalIgnoreCase))return false;
         var session=Regex.Match(item.Id,@"\A([A-Za-z0-9]{1,48}-[1-9][0-9]{0,8}):[0-9]{1,12}\z");
         return session.Success&&String.Equals(activeCaptureSession,session.Groups[1].Value,StringComparison.Ordinal);
     }
+    const string LogReadWarning="暂未读到游戏日志，请检查用户插件日志是否开启。";
+    void ReportLogReadFailure(Exception error) {if((DateTime.UtcNow-lastWarning).TotalSeconds>10) {lastFailure=LogReadWarning;Say(lastFailure+error.Message);lastWarning=DateTime.UtcNow;}}
     async Task Tick() {
-        if(currentRoot==null||reading||closing)return;reading=true;
+        if(currentRoot==null||reading||closing)return;ExpireGameConnection(DateTime.UtcNow);reading=true;
         try {foreach(string line in tail.Read()) {
             ObserveReaderClipboardHeartbeat(line,DateTime.UtcNow);ObserveReaderClipboard(line);ObserveDraftReceipt(line);ObserveCompose(line);ObserveProviderRequest(line);ObserveCaptureSession(line,DateTime.UtcNow);
             CaptureEvent item;if(CaptureProtocol.TryRead(line,out item)) {
@@ -766,8 +833,9 @@ public sealed partial class App : Form {
             }
             ObserveGameHeartbeat(line,DateTime.UtcNow);
             if(line.Contains("CBRETURN|CAPTURE_ERROR")||line.Contains("CBRETURN|REFRESH_FAILED"))if((DateTime.UtcNow-lastWarning).TotalSeconds>10) {Say("游戏插件暂未完成采集或刷新，请查看游戏内状态。");lastWarning=DateTime.UtcNow;}
-        }if(gameReady&&!HasGameConnection(currentRoot,capture.Checked,DateTime.UtcNow)) {gameReady=false;ClearGameClockSample();}UpdateDiagnostics();}
-        catch(IOException ex) {if((DateTime.UtcNow-lastWarning).TotalSeconds>10) {lastFailure="暂未读到游戏日志，请检查用户插件日志是否开启。";Say(lastFailure+ex.Message);lastWarning=DateTime.UtcNow;UpdateHome();}}finally {reading=false;}
+        }if(lastFailure==LogReadWarning)lastFailure=serviceStatus==null?null:serviceStatus.Message;}
+        catch(IOException ex) {ReportLogReadFailure(ex);}catch(UnauthorizedAccessException ex) {ReportLogReadFailure(ex);}
+        finally {reading=false;ExpireGameConnection(DateTime.UtcNow);UpdateDiagnostics();}
         PublishReaderClipboardReceipt();
         ApplyPendingProviderSwitch();
         PublishOriginalRows();
@@ -788,7 +856,7 @@ public sealed partial class App : Form {
     DiagnosticsSnapshot DiagnosticSnapshot() {
         DateTime now=DateTime.UtcNow;
         return new DiagnosticsSnapshot {Provider=Provider,GameSelected=SelectedRoot!=null,Attached=currentRoot!=null,
-            CaptureEnabled=capture.Checked,Connected=gameReady,Busy=busy,
+            CaptureEnabled=capture.Checked,Connected=IsSynchronized(now),Busy=busy,
             UptimeSeconds=RuntimeDiagnostics.Seconds(uptime.Elapsed),
             HeartbeatAgeSeconds=lastGameSeenUtc==DateTime.MinValue?-1:RuntimeDiagnostics.Seconds(now-lastGameSeenUtc),
             RetryAfterSeconds=RuntimeDiagnostics.Seconds(next-now),RefreshSeconds=(int)refreshSeconds.Value,
@@ -851,7 +919,7 @@ public sealed partial class App : Form {
         if(serviceStatus!=null||File.ReadAllText(file).Contains("serviceState="))throw new Exception("Switching provider retained old quota failure");
         capture.Checked=true;ProcessFailure(new Row {automatic=true,channel=-2,original="Please translate this service failure fixture sentence."},captureEpoch,root,new DeepSeekException(429,privateError,TranslationFailureKind.QuotaOrRateLimited));
         if(!capture.Checked||serviceStatus==null||serviceStatus.State!="warning"||serviceStatus.Message.Contains("今日")||(next-DateTime.UtcNow).TotalSeconds<25)throw new Exception("Temporary limit was treated as a daily quota or not backed off");
-        gameReady=true;UpdateHome();if(homeState.Text!="助手已连接 · 翻译服务需处理"||homeState.ForeColor!=Color.FromArgb(142,84,17)||!serviceStatus.Message.Contains("更换服务商"))throw new Exception("Connected helper lost the separate rate-limit guidance");
+        ObserveGameHeartbeat("CBRETURN|HEARTBEAT|"+publishedRevision+"|1",DateTime.UtcNow);UpdateHome();if(homeState.Text!="助手已连接 · 翻译服务需处理"||homeState.ForeColor!=Color.FromArgb(142,84,17)||!serviceStatus.Message.Contains("更换服务商"))throw new Exception("Connected helper lost the separate rate-limit guidance");
         buffer.ClearQueue();Process(new Row {original="DPS",channel=-2,automatic=true}).GetAwaiter().GetResult();
         if(serviceStatus==null||lastFailure!=serviceStatus.Message||!File.ReadAllText(file).Contains("serviceState="))throw new Exception("Local glossary result falsely cleared remote service failure");
         capture.Checked=false;SelectProvider(TranslationServices.DeepSeekProvider);capture.Checked=true;
@@ -871,7 +939,7 @@ public sealed partial class App : Form {
     }
     void GameProviderSwitchFixture(string root,string log,string file) {
         if(busy||activeRequest!=null||pendingGameProviderSwitch!=null)throw new InvalidOperationException("Provider fixture requires an idle helper.");
-        string previousProvider=Provider,previousKey=key.Text,previousAck=gameProviderAckRevision,previousFailure=lastFailure,previousServiceRoot=serviceStatusRoot;
+        string previousProvider=Provider,previousKey=key.Text,previousAck=gameProviderAckRevision,previousAckId=gameProviderAckRequestId,previousFailure=lastFailure,previousServiceRoot=serviceStatusRoot;
         ServiceStatus previousService=serviceStatus;DateTime previousNext=next;bool previousCapture=capture.Checked;
         try {
             buffer.ClearQueue();capture.Checked=false;key.Text="";SelectProvider(TranslationServices.MyMemoryProvider);ClearServiceStatus(false);capture.Checked=true;
@@ -922,13 +990,51 @@ public sealed partial class App : Form {
             if(pendingGameProviderSwitch==null)throw new InvalidOperationException("Valid busy provider request was not retained.");
             capture.Checked=true;
             if(pendingGameProviderSwitch!=null||gameProviderAckRevision!=currentAck)throw new InvalidOperationException("Capture epoch reset retained unapplied work or erased a completed provider receipt.");
-            SetBusy(false);Tick().GetAwaiter().GetResult();
+            buffer.ClearQueue();SetBusy(false);Tick().GetAwaiter().GetResult();
             if(Provider!=TranslationServices.GoogleProvider)throw new InvalidOperationException("Invalidated provider request applied in a later session.");
             Console.WriteLine("PASS: game provider switches defer during busy work, acknowledge actual provider only when idle, work paused, reject missing keys, retain receipts across immediate service failure, retry publication and discard invalid/session-stale requests; no network");
         } finally {
-            activeRequest=null;SetBusy(false);buffer.ClearQueue();capture.Checked=false;key.Text=previousKey;SelectProvider(previousProvider);capture.Checked=previousCapture;ResetGameProviderSwitch();gameProviderAckRevision=previousAck;next=previousNext;
+            activeRequest=null;SetBusy(false);buffer.ClearQueue();capture.Checked=false;key.Text=previousKey;SelectProvider(previousProvider);capture.Checked=previousCapture;ResetGameProviderSwitch();gameProviderAckRevision=previousAck;gameProviderAckRequestId=previousAckId;next=previousNext;
             serviceStatus=previousService;serviceStatusRoot=previousServiceRoot;lastFailure=previousFailure;RecordRevision(PublishRows(root,rows,capture.Checked),false);UpdateHome();
         }
+    }
+    public void RunProviderSwitchTests() {
+        string root=Path.Combine(Path.GetTempPath(),"lb-provider-identity-"+Guid.NewGuid().ToString("N"));
+        Action<bool,string> check=delegate(bool ok,string message) {if(!ok)throw new InvalidOperationException("Provider identity fixture: "+message);};
+        try {
+            Directory.CreateDirectory(Path.Combine(root,"bin"));Directory.CreateDirectory(Path.Combine(root,"data"));Directory.CreateDirectory(Path.Combine(root,"Personal","Logs"));
+            File.WriteAllText(Path.Combine(root,"bin","AOgame.exe"),"INERT PROVIDER ID FIXTURE");string log=Path.Combine(root,"Personal","Logs","mods.txt");File.WriteAllText(log,"");
+            fixtureDeliveryClock=delegate {return 0;};SetCandidates(new[]{root});AttachRoot(root);string file=Path.Combine(Bridge.Addon(root),"Initial.lua");
+            GameProviderSwitchFixture(root,log,file);capture.Checked=false;key.Text="";SelectProvider(TranslationServices.MyMemoryProvider);ClearServiceStatus(false);ResetGameProviderSwitch();
+            string revision=publishedRevision,idA=Guid.NewGuid().ToString("N"),idB=Guid.NewGuid().ToString("N");
+            Func<string,string,string> wire=delegate(string id,string provider) {return "CBRETURN|PROVIDER|"+revision+"|"+provider+"|"+id;};
+            ObserveProviderRequest(wire(idA,"google"));Tick().GetAwaiter().GetResult();string payload=File.ReadAllText(file);
+            check(Provider==TranslationServices.GoogleProvider&&gameProviderAckRevision==revision&&gameProviderAckRequestId==idA&&payload.Contains("providerAckRequestId=\""+idA+"\""),"modern A lost its request ID in its actual-provider ACK");
+            ObserveProviderRequest(wire(idB,"free"));Tick().GetAwaiter().GetResult();payload=File.ReadAllText(file);
+            check(Provider==TranslationServices.FreeProvider&&gameProviderAckRevision==revision&&gameProviderAckRequestId==idB&&payload.Contains("providerAckRevision=\""+revision+"\"")&&payload.Contains("providerAckRequestId=\""+idB+"\""),"B from the same snapshot was rejected as already acknowledged A");
+            ObserveProviderRequest(wire(idA,"google"));ObserveProviderRequest(wire(idB,"mymemory"));ObserveProviderRequest("CBRETURN|PROVIDER|"+revision+"|google");Tick().GetAwaiter().GetResult();
+            check(Provider==TranslationServices.FreeProvider&&gameProviderAckRequestId==idB&&pendingGameProviderSwitch==null,"old A replay or legacy same-revision request rolled B back");
+            string idC=Guid.NewGuid().ToString("N"),idD=Guid.NewGuid().ToString("N");
+            using(var inflight=new System.Threading.CancellationTokenSource()) {
+                activeRequest=inflight;SetBusy(true);ObserveProviderRequest(wire(idC,"google"));ObserveProviderRequest(wire(idD,"mymemory"));ObserveProviderRequest(wire(idC,"google"));ObserveProviderRequest("CBRETURN|PROVIDER|"+revision+"|google");
+                Tick().GetAwaiter().GetResult();
+                check(Provider==TranslationServices.FreeProvider&&!inflight.IsCancellationRequested&&pendingGameProviderSwitch!=null&&pendingGameProviderSwitch.RequestId==idD&&gameProviderAckRequestId==idB,"busy modern B did not supersede queued A or disturbed the in-flight service");
+                activeRequest=null;SetBusy(false);Tick().GetAwaiter().GetResult();
+            }
+            check(Provider==TranslationServices.MyMemoryProvider&&gameProviderAckRequestId==idD&&gameProviderAckRevision==revision&&pendingGameProviderSwitch==null,"latest busy control request was not applied at idle");
+            string rejectedId=Guid.NewGuid().ToString("N");ObserveProviderRequest(wire(rejectedId,"deepseek"));Tick().GetAwaiter().GetResult();payload=File.ReadAllText(file);
+            check(Provider==TranslationServices.MyMemoryProvider&&gameProviderAckRequestId==rejectedId&&serviceStatus!=null&&serviceStatus.State=="warning"&&payload.Contains("providerAckRequestId=\""+rejectedId+"\""),"rejected modern target lost its exact ID or actual-provider ACK");
+            string retryId=Guid.NewGuid().ToString("N"),backup=file+".provider-id-fixture";File.Move(file,backup);Directory.CreateDirectory(file);
+            try {ObserveProviderRequest(wire(retryId,"google"));Tick().GetAwaiter().GetResult();check(Provider==TranslationServices.GoogleProvider&&gameProviderAckRequestId==retryId&&gameProviderAckRevision==revision&&servicePublishPending,"failed publication forgot the applied modern ACK pair");}
+            finally {Directory.Delete(file);File.Move(backup,file);}
+            Tick().GetAwaiter().GetResult();payload=File.ReadAllText(file);check(!servicePublishPending&&payload.Contains("providerAckRequestId=\""+retryId+"\"")&&payload.Contains("providerAckRevision=\""+revision+"\""),"modern ACK pair did not survive atomic publication retry");
+            foreach(string badId in new[]{"",new string('a',31),new string('A',32),new string('g',32),new string('a',33)}) {ObserveProviderRequest(wire(badId,"free"));bool invalid=false;try {Bridge.Publish(root,rows,false,true,providerAckRevision:revision,providerAckRequestId:badId);}catch(IOException) {invalid=true;}check(invalid&&File.ReadAllText(file)==payload&&pendingGameProviderSwitch==null,"invalid request/ACK ID changed current provider state or replaced valid data");}
+            bool missingRevision=false;try {Bridge.Publish(root,rows,false,true,providerAckRequestId:Guid.NewGuid().ToString("N"));}catch(IOException) {missingRevision=true;}check(missingRevision&&File.ReadAllText(file)==payload,"modern ACK ID without its snapshot revision was published");
+            ObserveProviderRequest(wire(Guid.NewGuid().ToString("N"),"unknown"));ObserveProviderRequest("CBRETURN|PROVIDER|staleProviderIdRevision|free|"+Guid.NewGuid().ToString("N"));check(pendingGameProviderSwitch==null,"invalid target or stale snapshot accepted a modern provider request");
+            for(int index=0;index<520;index++) {string id=Guid.NewGuid().ToString("N");ObserveProviderRequest(wire(id,"google"));ApplyPendingProviderSwitch();}
+            check(providerRequestsSeen.Count==512&&providerRequestOrder.Count==512,"modern provider request replay cache grew without a bound");
+            Console.WriteLine("PASS: modern provider A/B from one snapshot keep distinct ACK IDs, old A/legacy replays cannot roll back B, latest busy request applies only at idle, rejected targets and failed publications retain exact actual-provider ACK pairs, malformed IDs preserve valid output, replay memory bounded; legacy provider fixture retained; no network/game/clipboard");
+        } finally {activeRequest=null;pendingGameProviderSwitch=null;currentRoot=null;if(Directory.Exists(root))Directory.Delete(root,true);}
     }
     void ComposeFailureFixture(string root,string draftFile) {
         const string privateError="PRIVATE_ERROR_SENTINEL https://private.invalid/?key=sk-private-fixture PRIVATE_CHAT_FIXTURE";
@@ -955,6 +1061,20 @@ public sealed partial class App : Form {
         next=DateTime.MinValue;Console.WriteLine("PASS: game compose failure reason publication, private error redaction and real failed draft publication preserves copyable translation; no network");
     }
     void ComposeFixture(string log,string root,string draftFile,string directory,string stem) {
+        // Earlier UI fixtures intentionally retain failed chat rows. Resuming
+        // capture here must not recover them into unrelated provider work and
+        // advance this compose-only fixture's synthetic cooldown.
+        var previousRows=Bridge.UpsertRows(new List<Row>(),rows);
+        var previousRetries=new Dictionary<string,RecoveryBackoff>(recoveryRetries,StringComparer.Ordinal);
+        DateTime previousRecoveryScan=nextRecoveryScanUtc;var previousTranslation=fixtureDraftTranslation;
+        try {buffer.ClearQueue();rows.Clear();ComposeFixtureCore(log,root,draftFile,directory,stem);}
+        finally {
+            fixtureDraftTranslation=previousTranslation;buffer.ClearQueue();rows.Clear();rows.AddRange(previousRows);
+            recoveryRetries.Clear();foreach(var entry in previousRetries)recoveryRetries[entry.Key]=entry.Value;nextRecoveryScanUtc=previousRecoveryScan;
+            RecordRevision(PublishRows(root,rows,capture.Checked),false);
+        }
+    }
+    void ComposeFixtureCore(string log,string root,string draftFile,string directory,string stem) {
         ComposeFailureFixture(root,draftFile);
         string id=Guid.NewGuid().ToString("N"),revision=publishedRevision;
         string wire="CBRETURN|COMPOSE|"+id+"|en|"+revision+"|"+Bridge.HexDraft("123456");
@@ -979,9 +1099,25 @@ public sealed partial class App : Form {
         if(pendingDraft==null||pendingDraftComposeId!=id||draftPreview.Text!="234567"||composeStatus.State!="ready")throw new Exception("Replacement game input did not produce its own draft.");
         string replacementDraft=pendingDraft.Id;ObserveDraftReceipt("CBRETURN|DRAFT_APPLIED|"+supersededDraft);
         if(pendingDraft==null||pendingDraft.Id!=replacementDraft||composeStatus.State!="ready")throw new Exception("Old standalone receipt completed replacement game draft.");
-        ObserveCompose("CBRETURN|COMPOSE|"+Guid.NewGuid().ToString("N")+"|en|"+publishedRevision+"|"+Bridge.HexDraft("345678"));
-        if(pendingDraft==null||pendingDraft.Id!=replacementDraft||pendingDraftComposeId!=id||composeStatus.Id!=id||queuedCompose!=null)throw new Exception("New game request replaced another game-origin pending draft.");
-        ObserveDraftReceipt("CBRETURN|DRAFT_APPLIED|"+replacementDraft);if(pendingDraft!=null||composeStatus.State!="complete")throw new Exception("Replacement game receipt did not complete.");
+        int replacementTranslations=0;
+        fixtureDraftTranslation=delegate(string input,string language,System.Threading.CancellationToken token) {token.ThrowIfCancellationRequested();replacementTranslations++;return Task.FromResult(input);};
+        DateTime replacementCooldown=DateTime.UtcNow.AddSeconds(45);next=replacementCooldown;
+        id=Guid.NewGuid().ToString("N");string replacementWire="CBRETURN|COMPOSE|"+id+"|en|"+publishedRevision+"|"+Bridge.HexDraft("345678");ObserveCompose(replacementWire);
+        if(pendingDraft!=null||queuedCompose==null||queuedCompose.Id!=id||composeStatus.Id!=id||composeStatus.State!="queued")throw new Exception("Explicit game retry did not supersede the previous game-origin draft.");
+        string replacementRevision=publishedRevision;queuedMessage=draftState.Text;
+        foreach(string receipt in new[]{"WAITING","FAILED","APPLIED"})ObserveDraftReceipt("CBRETURN|DRAFT_"+receipt+"|"+replacementDraft);
+        if(pendingDraft!=null||queuedCompose==null||queuedCompose.Id!=id||composeStatus.Id!=id||composeStatus.State!="queued"||draftState.Text!=queuedMessage||publishedRevision!=replacementRevision||next!=replacementCooldown||replacementTranslations!=0)throw new Exception("Old game receipts changed the queued replacement or its cooldown.");
+        Tick().GetAwaiter().GetResult();
+        if(pendingDraft!=null||queuedCompose==null||queuedCompose.Id!=id||composeStatus.Id!=id||composeStatus.State!="queued"||next!=replacementCooldown||replacementTranslations!=0)throw new Exception("Replacement game input skipped the active provider cooldown.");
+        // Advance the synthetic gate, never wait for a real provider interval.
+        next=DateTime.MinValue;Tick().GetAwaiter().GetResult();
+        if(pendingDraft==null||pendingDraft.Id==replacementDraft||pendingDraftComposeId!=id||composeStatus.State!="ready"||draftPreview.Text!="345678")throw new Exception("Old game receipt completed or blocked the explicit replacement request.");
+        string completedReplacement=pendingDraft.Id;DateTime replacementExpiry=pendingDraftExpiresUtc;
+        ObserveCompose(replacementWire);foreach(string receipt in new[]{"WAITING","FAILED","APPLIED"})ObserveDraftReceipt("CBRETURN|DRAFT_"+receipt+"|"+replacementDraft);Tick().GetAwaiter().GetResult();
+        if(replacementTranslations!=1||pendingDraft==null||pendingDraft.Id!=completedReplacement||pendingDraftExpiresUtc!=replacementExpiry||pendingDraftComposeId!=id||composeStatus.Id!=id||composeStatus.State!="ready"||queuedCompose!=null||activeCompose!=null)throw new Exception("Replacement replay or old receipts retranslated/completed the new draft or renewed its lease.");
+        ObserveDraftReceipt("CBRETURN|DRAFT_APPLIED|"+completedReplacement);if(pendingDraft!=null||composeStatus.Id!=id||composeStatus.State!="complete")throw new Exception("Replacement game receipt did not complete.");
+        fixtureDraftTranslation=null;
+        Console.WriteLine("PASS: explicit replacement retains its ID through cooldown, old WAITING/FAILED/APPLIED receipts neither bypass the gate nor complete it, one translation after synthetic gate release and unchanged draft ID/deadline on replay; no provider request");
 
         var interruptedDraft=new System.Threading.CancellationTokenSource();activeRequest=interruptedDraft;drafting=true;SetBusy(true);id=Guid.NewGuid().ToString("N");
         try {
@@ -1027,6 +1163,110 @@ public sealed partial class App : Form {
         if(queuedCompose!=null)throw new Exception("Paused request replayed after restart.");
         next=DateTime.MinValue;
         Console.WriteLine("PASS: game-origin CP936 compose through logs, busy/cooldown queue, standalone pending/in-flight takeover, cleanup-failure retry, native-chat waiting without completion, stale-receipt rejection, target-aware draft/copy cache, source echo, exact receipt, dedupe, bad encoding reply, stale revision, game cancel, timeout and pause; no provider/game/clipboard operations");
+    }
+    public void RunComposeLifecycleTests() {
+        string root=Path.Combine(Path.GetTempPath(),"lb-compose-lifecycle-"+Guid.NewGuid().ToString("N"));
+        Action<bool,string> check=delegate(bool ok,string message) {if(!ok)throw new InvalidOperationException("Compose lifecycle fixture: "+message);};
+        try {
+            Directory.CreateDirectory(Path.Combine(root,"bin"));Directory.CreateDirectory(Path.Combine(root,"data"));Directory.CreateDirectory(Path.Combine(root,"Personal","Logs"));
+            File.WriteAllText(Path.Combine(root,"bin","AOgame.exe"),"INERT COMPOSE LIFECYCLE FIXTURE");string log=Path.Combine(root,"Personal","Logs","mods.txt");File.WriteAllText(log,"");
+            long deliveryClock=0;fixtureDeliveryClock=delegate {return deliveryClock;};SetCandidates(new[]{root});AttachRoot(root);
+            string file=Path.Combine(Bridge.Addon(root),"Initial.lua"),initialSession=publishedRevision+"-1";
+            ObserveCaptureSession("CBRETURN|SESSION|"+publishedRevision+"|"+initialSession,DateTime.UtcNow);
+            Func<string,string> ready=delegate(string input) {
+                string id=Guid.NewGuid().ToString("N");next=DateTime.MinValue;ObserveCompose("CBRETURN|COMPOSE|"+id+"|en|"+publishedRevision+"|"+Bridge.HexDraft(input));Tick().GetAwaiter().GetResult();
+                check(pendingDraft!=null&&pendingDraftComposeId==id&&pendingDraft.ComposeRequestId==id&&composeStatus.Id==id&&composeStatus.State=="ready"&&queuedCompose==null&&activeCompose==null,"explicit game request did not publish its own ready draft");return id;
+            };
+            string firstId=ready("123456"),firstDraft=pendingDraft.Id,firstWire="CBRETURN|COMPOSE|"+firstId+"|en|"+publishedRevision+"|313233343536";
+            ObserveCompose("CBRETURN|COMPOSE_CANCEL|"+firstId+"|oldRevision");ObserveCompose("CBRETURN|COMPOSE_CANCEL|"+Guid.NewGuid().ToString("N")+"|"+publishedRevision);
+            check(pendingDraft!=null&&pendingDraft.Id==firstDraft,"stale revision or unrelated ID cancelled A");
+            ObserveCompose("CBRETURN|COMPOSE_CANCEL|"+firstId+"|"+publishedRevision);
+            check(pendingDraft==null&&pendingDraftComposeId==null&&composeStatus.State=="cancelled"&&composeStatus.DraftRevision==null&&!File.ReadAllText(file).Contains("draftRevision=")&&CopyableDraft()=="123456","cancelled ready A retained a fillable association or lost its copyable preview");
+            ObserveCompose(firstWire);Tick().GetAwaiter().GetResult();check(queuedCompose==null&&pendingDraft==null,"cancelled A was automatically replayed");
+            string secondId=ready("234567"),secondDraft=pendingDraft.Id;DateTime secondExpiry=pendingDraftExpiresUtc;
+            ObserveDraftReceipt("CBRETURN|DRAFT_WAITING|"+firstDraft);ObserveDraftReceipt("CBRETURN|DRAFT_APPLIED|"+firstDraft);ObserveCompose("CBRETURN|COMPOSE_CANCEL|"+firstId+"|"+publishedRevision);
+            ObserveDraftReceipt("CBRETURN|DRAFT_WAITING|"+secondDraft);PublishReading();
+            check(pendingDraft!=null&&pendingDraft.Id==secondDraft&&pendingDraftExpiresUtc==secondExpiry&&composeStatus.Id==secondId&&composeStatus.State=="ready"&&File.ReadAllText(file).Contains("composeDraftRevision=\""+secondDraft+"\""),"old A receipt/cancel changed B or republishing renewed its ID/lease");
+            ObserveCompose("CBRETURN|COMPOSE_CANCEL|"+secondId+"|"+publishedRevision);
+            QueueDraft("Independent manual draft","en");string manualDraft=pendingDraft.Id;DateTime manualExpiry=pendingDraftExpiresUtc;
+            ObserveCompose("CBRETURN|COMPOSE_CANCEL|"+secondId+"|"+publishedRevision);lastGameSeenUtc=DateTime.UtcNow.AddSeconds(-36);Tick().GetAwaiter().GetResult();
+            check(!gameReady&&pendingDraft!=null&&pendingDraft.Id==manualDraft&&pendingDraftComposeId==null&&pendingDraftExpiresUtc==manualExpiry&&File.ReadAllText(file).Contains("draftRevision=\""+manualDraft+"\"")&&!File.ReadAllText(file).Contains("composeDraftRevision="),"old cancel or connection timeout removed/adopted an independent manual draft");
+            ObserveGameHeartbeat("CBRETURN|HEARTBEAT|"+publishedRevision+"|1",DateTime.UtcNow);ObserveCaptureSession("CBRETURN|SESSION|"+publishedRevision+"|manualCapture-2",DateTime.UtcNow);
+            check(pendingDraft!=null&&pendingDraft.Id==manualDraft,"capture restart removed an independent manual draft");ObserveDraftReceipt("CBRETURN|DRAFT_APPLIED|"+manualDraft);
+
+            SetBusy(true);string queuedId=Guid.NewGuid().ToString("N"),queuedWire="CBRETURN|COMPOSE|"+queuedId+"|en|"+publishedRevision+"|333435363738";ObserveCompose(queuedWire);
+            check(queuedCompose!=null&&queuedCompose.Id==queuedId,"queued disconnect setup failed");ObserveGameHeartbeat("CBRETURN|HEARTBEAT|"+publishedRevision+"|0",DateTime.UtcNow);SetBusy(false);
+            check(queuedCompose==null&&activeCompose==null&&pendingDraft==null&&composeStatus.State=="cancelled"&&!gameReady,"explicit disconnect retained queued compose");ObserveCompose(queuedWire);Tick().GetAwaiter().GetResult();check(queuedCompose==null&&pendingDraft==null,"disconnect replayed an old queued request");
+            string timedId=ready("345678"),timedDraft=pendingDraft.Id,renewedRevision=publishedRevision;lastGameSeenUtc=DateTime.UtcNow.AddSeconds(-36);
+            File.AppendAllText(log,"CBRETURN|HEARTBEAT|"+renewedRevision+"|1\n");Tick().GetAwaiter().GetResult();
+            check(gameReady&&pendingDraft==null&&pendingDraftComposeId==null&&composeStatus.Id==timedId&&composeStatus.State=="cancelled"&&!File.ReadAllText(file).Contains("draftRevision="),"a new heartbeat revived an old pending draft before timeout cleanup");
+            ObserveDraftReceipt("CBRETURN|DRAFT_APPLIED|"+timedDraft);ObserveCompose("CBRETURN|COMPOSE|"+timedId+"|en|"+publishedRevision+"|333435363738");Tick().GetAwaiter().GetResult();check(pendingDraft==null&&queuedCompose==null,"late receipt or duplicate timed-out ID restarted A");
+
+            foreach(bool helperTimedOut in new[]{true,false})foreach(bool lateError in new[]{false,true}) {
+                var completion=new TaskCompletionSource<string>();System.Threading.CancellationToken interrupted=default(System.Threading.CancellationToken);var context=System.Threading.SynchronizationContext.Current;
+                try {
+                    System.Threading.SynchronizationContext.SetSynchronizationContext(null);fixtureDraftTranslation=delegate(string input,string language,System.Threading.CancellationToken token) {interrupted=token;return completion.Task;};
+                    string activeId=Guid.NewGuid().ToString("N");next=DateTime.MinValue;ObserveCompose("CBRETURN|COMPOSE|"+activeId+"|en|"+publishedRevision+"|343536373839");Task running=Tick();
+                    check(!running.IsCompleted&&drafting&&busy&&activeCompose!=null&&activeCompose.Id==activeId&&composeStatus.State=="processing","deferred translation did not enter the actual active compose path");
+                    if(helperTimedOut) {
+                        lastGameSeenUtc=DateTime.UtcNow.AddSeconds(-36);Tick().GetAwaiter().GetResult();
+                        check(interrupted.IsCancellationRequested&&activeCompose==null&&queuedCompose==null&&pendingDraft==null&&composeStatus.Id==activeId&&composeStatus.State=="cancelled","active timeout retained request ownership or its provider request");
+                    } else {
+                        // The game can end its 15-second snapshot lease while
+                        // this helper's heartbeat is still below 35 seconds.
+                        deliveryClock+=16001;lastGameSeenUtc=DateTime.UtcNow.AddSeconds(-16);Tick().GetAwaiter().GetResult();
+                        check(gameReady&&HasGameConnection(root,true,DateTime.UtcNow)&&!interrupted.IsCancellationRequested&&activeCompose!=null&&activeCompose.Id==activeId&&composeStatus.State=="processing","game-only lease expiry incorrectly ended healthy in-flight A");
+                        ObserveGameHeartbeat("CBRETURN|HEARTBEAT|"+publishedRevision+"|1",DateTime.UtcNow);
+                    }
+                    secondId=Guid.NewGuid().ToString("N");string retryWire="CBRETURN|COMPOSE|"+secondId+"|en|"+publishedRevision+"|343536373839";File.AppendAllText(log,retryWire+"\n");Tick().GetAwaiter().GetResult();
+                    check(interrupted.IsCancellationRequested&&activeCompose==null&&queuedCompose!=null&&queuedCompose.Id==secondId&&composeStatus.Id==secondId&&composeStatus.State=="queued","explicit B without A cancel was silently dropped or failed to cancel A");
+                    ObserveCompose(retryWire);check(queuedCompose!=null&&queuedCompose.Id==secondId&&Regex.Matches(File.ReadAllText(log),"CBRETURN\\|COMPOSE\\|"+secondId+"\\|").Count==1,"explicit B identity was lost or automatically resubmitted");
+                    bool staleBlocked=false;try {QueueDraft("456789","en",activeId);}catch(IOException) {staleBlocked=true;}
+                    check(staleBlocked&&queuedCompose!=null&&queuedCompose.Id==secondId&&composeStatus.Id==secondId&&composeStatus.State=="queued"&&pendingDraft==null,"late A translation replaced or blocked the explicit retry B");
+                    if(lateError)completion.SetException(new IOException("synthetic retired A failure"));else completion.SetResult("456789");running.GetAwaiter().GetResult();
+                    check(!busy&&!drafting&&activeCompose==null&&activeRequest==null&&queuedCompose!=null&&queuedCompose.Id==secondId&&composeStatus.Id==secondId&&composeStatus.State=="queued"&&pendingDraft==null&&serviceStatus==null,"retired A result/error continuation overwrote B or reported a stale service failure");
+                } finally {fixtureDraftTranslation=null;System.Threading.SynchronizationContext.SetSynchronizationContext(context);}
+                bool sawProcessing=false;int retryTranslations=0;
+                try {
+                    fixtureDraftTranslation=delegate(string input,string language,System.Threading.CancellationToken token) {retryTranslations++;sawProcessing=composeStatus!=null&&composeStatus.Id==secondId&&composeStatus.State=="processing";return Task.FromResult("456789");};
+                    next=DateTime.MinValue;Tick().GetAwaiter().GetResult();check(sawProcessing&&retryTranslations==1&&pendingDraft!=null&&pendingDraftComposeId==secondId&&composeStatus.State=="ready","explicit retry B did not progress queued/processing/ready after cancelled A exited");
+                    string retryDraft=pendingDraft.Id;DateTime retryExpiry=pendingDraftExpiresUtc;Tick().GetAwaiter().GetResult();check(retryTranslations==1&&pendingDraft!=null&&pendingDraft.Id==retryDraft&&pendingDraftExpiresUtc==retryExpiry,"repeat Tick translated B again or renewed its draft");ObserveDraftReceipt("CBRETURN|DRAFT_APPLIED|"+retryDraft);
+                } finally {fixtureDraftTranslation=null;}
+            }
+
+            firstId=ready("567890");firstDraft=pendingDraft.Id;string retainedSession=activeCaptureSession;
+            ObserveCaptureSession("CBRETURN|SESSION|oldRevision|staleCapture-3",DateTime.UtcNow);ObserveCaptureSession("CBRETURN|SESSION|"+publishedRevision+"|"+retainedSession,DateTime.UtcNow);
+            check(pendingDraft!=null&&pendingDraft.Id==firstDraft,"stale or periodic same-session receipt cancelled a live draft");
+            ObserveCaptureSession("CBRETURN|SESSION|"+publishedRevision+"|newCapture-3",DateTime.UtcNow);
+            check(gameReady&&pendingDraft==null&&queuedCompose==null&&activeCompose==null&&composeStatus.Id==firstId&&composeStatus.State=="cancelled"&&!File.ReadAllText(file).Contains("draftRevision="),"new game session retained the prior session's compose draft");
+            Tick().GetAwaiter().GetResult();check(pendingDraft==null&&queuedCompose==null,"session replacement automatically retransmitted old input");
+
+            firstId=ready("678901");string backup=file+".blocked-fixture";File.Move(file,backup);Directory.CreateDirectory(file);
+            try {
+                ObserveGameHeartbeat("CBRETURN|HEARTBEAT|"+publishedRevision+"|0",DateTime.UtcNow);
+                check(pendingDraft==null&&pendingDraftComposeId==null&&draftCleanupRoot==root&&composePublishPending&&composeStatus.Id==firstId&&composeStatus.State=="cancelled"&&!draftTranslate.Enabled,"failed disconnect cleanup forgot its retry or allowed a stale pending draft");
+            } finally {Directory.Delete(file);File.Move(backup,file);}
+            Tick().GetAwaiter().GetResult();check(draftCleanupRoot==null&&!composePublishPending&&pendingDraft==null&&queuedCompose==null&&!File.ReadAllText(file).Contains("draftRevision="),"recovered write did not clear stale draft/status without resend");
+            secondId=ready("789012");check(pendingDraftComposeId==secondId,"cleanup recovery did not allow an explicit new retry");ObserveDraftReceipt("CBRETURN|DRAFT_APPLIED|"+pendingDraft.Id);
+            SetBusy(true);firstId=Guid.NewGuid().ToString("N");ObserveCompose("CBRETURN|COMPOSE|"+firstId+"|en|"+publishedRevision+"|383930313233");secondId=Guid.NewGuid().ToString("N");ObserveCompose("CBRETURN|COMPOSE|"+secondId+"|en|"+publishedRevision+"|383930313233");
+            ObserveCompose("CBRETURN|COMPOSE|"+firstId+"|en|"+publishedRevision+"|383930313233");ObserveCompose("CBRETURN|COMPOSE_CANCEL|"+firstId+"|"+publishedRevision);
+            check(queuedCompose!=null&&queuedCompose.Id==secondId&&composeStatus.Id==secondId&&composeStatus.State=="queued","queued B replacement was rolled back by old A replay/cancel");SetBusy(false);next=DateTime.MinValue;Tick().GetAwaiter().GetResult();check(pendingDraft!=null&&pendingDraftComposeId==secondId,"explicit queued B did not finish");ObserveDraftReceipt("CBRETURN|DRAFT_APPLIED|"+pendingDraft.Id);
+
+            firstId=ready("890123");firstDraft=pendingDraft.Id;secondId=Guid.NewGuid().ToString("N");backup=file+".replacement-fixture";File.Move(file,backup);Directory.CreateDirectory(file);
+            try {
+                ObserveCompose("CBRETURN|COMPOSE|"+secondId+"|en|"+publishedRevision+"|393031323334");Tick().GetAwaiter().GetResult();
+                check(pendingDraft==null&&pendingDraftComposeId==null&&draftCleanupRoot==root&&queuedCompose!=null&&queuedCompose.Id==secondId&&composeStatus.Id==secondId&&composeStatus.State=="queued","ready A cleanup failure discarded or prematurely started explicit B");
+            } finally {Directory.Delete(file);File.Move(backup,file);}
+            next=DateTime.MinValue;Tick().GetAwaiter().GetResult();ObserveDraftReceipt("CBRETURN|DRAFT_APPLIED|"+firstDraft);
+            check(draftCleanupRoot==null&&pendingDraft!=null&&pendingDraft.Id!=firstDraft&&pendingDraftComposeId==secondId&&composeStatus.State=="ready","ready A replacement failed to recover or accepted A's late receipt");ObserveDraftReceipt("CBRETURN|DRAFT_APPLIED|"+pendingDraft.Id);
+
+            SetBusy(true);firstId=Guid.NewGuid().ToString("N");ObserveCompose("CBRETURN|COMPOSE|"+firstId+"|en|"+publishedRevision+"|313233343536");QueueDraft("Independent manual draft beside queued compose","en");manualDraft=pendingDraft.Id;manualExpiry=pendingDraftExpiresUtc;
+            secondId=Guid.NewGuid().ToString("N");ObserveCompose("CBRETURN|COMPOSE|"+secondId+"|en|"+publishedRevision+"|313233343536");SetBusy(false);Tick().GetAwaiter().GetResult();
+            check(pendingDraft!=null&&pendingDraft.Id==manualDraft&&pendingDraftComposeId==null&&pendingDraftExpiresUtc==manualExpiry&&queuedCompose!=null&&queuedCompose.Id==secondId&&composeStatus.State=="queued"&&!File.ReadAllText(file).Contains("composeDraftRevision="),"A replacement discarded/adopted independent manual draft or skipped its wait gate");
+            ObserveDraftReceipt("CBRETURN|DRAFT_APPLIED|"+manualDraft);next=DateTime.MinValue;Tick().GetAwaiter().GetResult();check(pendingDraft!=null&&pendingDraftComposeId==secondId&&composeStatus.State=="ready","B did not continue after the independent manual draft finished");ObserveDraftReceipt("CBRETURN|DRAFT_APPLIED|"+pendingDraft.Id);
+            Console.WriteLine("PASS: explicit B replaces queued/active/ready A even after game-only 15s lease expiry while helper remains under 35s, B reaches queued/processing/ready without A cancel/replay, late A result/error isolation, atomic cleanup retry and independent manual wait gate; no network/game/clipboard or automatic request resend");
+            Console.WriteLine("PASS: ready A cancellation removes draft/association, old IDs/receipts isolate B, explicit disconnect and 35s timeout clean queued/active/ready compose, new heartbeat does not revive old pending, valid session restart cancels old work, cleanup retries after write failure, manual draft/preview/ID/deadline remain independent; explicit retry only, no network/game/clipboard");
+        } finally {CancelRequest();activeRequest=null;queuedCompose=activeCompose=null;pendingDraft=null;pendingDraftRoot=pendingDraftComposeId=draftCleanupRoot=null;currentRoot=null;if(Directory.Exists(root))Directory.Delete(root,true);}
     }
     void DiagnosticsFixture(string directory) {
         const string privateText="PRIVATE_APP_DIAGNOSTICS_SENTINEL";
@@ -1166,12 +1406,23 @@ public sealed partial class App : Form {
             GameGlossary.SetPersonalTerms(savedTerms);personalGlossaryEditor.Text=savedEditor;initialHighlightKeywords=savedKeywords;initialHighlightColor=savedColor;initialHighlightEnabled=savedEnabled;highlightRevision=savedRevision;highlightKeywordsEditor.Text=savedKeywords;highlightEnabled.Checked=savedEnabled;highlightColor.SelectedIndex=savedColor=="cyan"?1:savedColor=="pink"?2:savedColor=="green"?3:0;RecordRevision(PublishRows(root,rows,capture.Checked),false);
         }
     }
+    void DeliveryFailureFixture(string root) {
+        string file=Path.Combine(Bridge.Addon(root),"Initial.lua");long clock=100000,savedAck=lastAcknowledgedPublicationMs;string savedConfirmed=confirmedRevision;
+        try {
+            fixtureDeliveryClock=delegate{return clock;};lastAcknowledgedPublicationMs=-1;RecordRevision(PublishRows(root,rows,true),false);string held=publishedRevision;
+            Action acknowledge=delegate {ObserveGameHeartbeat("CBRETURN|HEARTBEAT|"+held+"|1",DateTime.UtcNow);UpdateHome();};acknowledge();if(!IsSynchronized(DateTime.UtcNow))throw new InvalidOperationException("Fresh publication acknowledgement was not recognized");
+            using(var handle=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read)) {string saved=File.ReadAllText(file);PublishQueueStatusIfDue(true);acknowledge();if(!gameReady||IsSynchronized(DateTime.UtcNow)||!homeState.Text.Contains("同步受阻")||File.ReadAllText(file)!=saved||Directory.GetFiles(Path.GetDirectoryName(file),"Initial.lua.*.new").Length!=0)throw new InvalidOperationException("Old readable snapshot hid failed output or leaked partial text");}
+            clock+=100000;PublishQueueStatusIfDue(true);acknowledge();if(!gameReady||IsSynchronized(DateTime.UtcNow)||!homeState.Text.Contains("等待同步确认")||!File.ReadAllText(file).Contains("assistantConnected=false"))throw new InvalidOperationException("Replaying an old confirmed revision renewed snapshot delivery");
+            held=publishedRevision;acknowledge();PublishQueueStatusIfDue();if(!IsSynchronized(DateTime.UtcNow)||!File.ReadAllText(file).Contains("assistantConnected=true"))throw new InvalidOperationException("A fresh snapshot acknowledgement did not restore two-way sync");
+            Console.WriteLine("PASS: readable locked snapshots report blocked output, repeated old receipts keep log liveness only, new delivery restores sync");
+        }finally {fixtureDeliveryClock=null;lastAcknowledgedPublicationMs=savedAck;confirmedRevision=savedConfirmed;RecordRevision(PublishRows(root,rows,capture.Checked),false);}
+    }
     void StatusPublicationFixture(string root) {
         string file=Path.Combine(Bridge.Addon(root),"Initial.lua");
         bool savedReady=gameReady,savedClosing=closing;DateTime savedSeen=lastGameSeenUtc,savedStarted=activeAutomaticStartedUtc;Row savedRow=activeAutomaticRow;
         try {
             if(buffer.Count!=0||!capture.Checked)throw new InvalidOperationException("Status fixture requires an enabled idle helper.");
-            activeAutomaticRow=null;activeAutomaticStartedUtc=DateTime.MinValue;gameReady=true;lastGameSeenUtc=DateTime.UtcNow;
+            activeAutomaticRow=null;activeAutomaticStartedUtc=DateTime.MinValue;RecordRevision(PublishRows(root,rows,true),false);ObserveGameHeartbeat("CBRETURN|HEARTBEAT|"+publishedRevision+"|1",DateTime.UtcNow);
             RecordRevision(PublishRows(root,rows,true),false);string payload=File.ReadAllText(file);
             long stamp=Int64.Parse(Regex.Match(payload,@"publishedAtMs=(\d+)").Groups[1].Value,System.Globalization.CultureInfo.InvariantCulture);
             if(Math.Abs(Bridge.UnixMilliseconds(DateTime.UtcNow)-stamp)>3000||!payload.Contains("assistantConnected=true")||!payload.Contains("processingStartedAtMs=0"))throw new InvalidOperationException("Status publication lost its real timestamp, acknowledgement or idle timer reset.");
@@ -1386,7 +1637,7 @@ public sealed partial class App : Form {
                 if(app.buffer.Received!=3||app.activeCaptureSession!=persistentSession||app.CaptureBelongsToCurrentRun(new CaptureEvent{Id=firstSession+":4"}))throw new InvalidOperationException("Capture VM replacement accepted or rolled back to a retired generation.");
                 string prePauseRevision=app.publishedRevision;app.capture.Checked=false;app.capture.Checked=true;
                 app.ObserveGameHeartbeat("CBRETURN|HEARTBEAT|"+app.publishedRevision+"|1",DateTime.UtcNow);
-                File.AppendAllText(log,chat(persistentSession,2));app.Tick().GetAwaiter().GetResult();
+                File.AppendAllText(log,chat(persistentSession,999));app.Tick().GetAwaiter().GetResult();
                 if(app.buffer.Received!=3)throw new InvalidOperationException("Pause/resume accepted Capture before a fresh session binding.");
                 app.ObserveCaptureSession("CBRETURN|SESSION|"+prePauseRevision+"|"+persistentSession,DateTime.UtcNow);
                 if(app.activeCaptureEpoch==app.captureEpoch)throw new InvalidOperationException("A prior-epoch SESSION receipt revalidated paused capture.");
@@ -1444,7 +1695,7 @@ public sealed partial class App : Form {
             File.AppendAllText(log,"CBRETURN|CHAT2|oldRevision-1|1|2||68656C6C6F\n");Tick().GetAwaiter().GetResult();if(buffer.Received!=0)throw new InvalidOperationException("Legacy in-memory addon entered current translation queue.");
             lastGameSeenUtc=DateTime.UtcNow.AddSeconds(-40);Tick().GetAwaiter().GetResult();if(gameReady)throw new InvalidOperationException("Stale connection did not expire.");
             string loadedRevision=publishedRevision;File.AppendAllText(log,"CBRETURN|HEARTBEAT|"+loadedRevision+"|1\n");Tick().GetAwaiter().GetResult();if(!gameReady||confirmedRevision!=loadedRevision)throw new InvalidOperationException("Fixture must acknowledge the loaded revision before aging the publication window.");for(int i=0;i<130;i++)RecordRevision("fixture"+i,false);File.AppendAllText(log,"CBRETURN|HEARTBEAT|"+loadedRevision+"|1\n");Tick().GetAwaiter().GetResult();if(!gameReady)throw new InvalidOperationException("Confirmed game revision expired during extended reading.");
-            StatusPublicationFixture(temporary);ClockPublicationFixture(log,temporary);
+            StatusPublicationFixture(temporary);DeliveryFailureFixture(temporary);ClockPublicationFixture(log,temporary);
             next=DateTime.UtcNow.AddSeconds(46);DateTime cooldown=next;long translatedBefore=buffer.Translated;
             buffer.Observe(new CaptureEvent {Id="cooldown-remote",Channel=2,Row=new Row {original="An untranslated quest sentence"}},true);buffer.Observe(new CaptureEvent {Id="cooldown-local",Channel=2,Row=new Row {original="DPS"}},true);
             Tick().GetAwaiter().GetResult();if(buffer.Translated!=translatedBefore+1||buffer.Count!=1||next!=cooldown)throw new InvalidOperationException("Local glossary blocked by cooldown or reset remote rate limit.");buffer.ClearQueue();
@@ -1514,7 +1765,7 @@ public sealed partial class App : Form {
             SetCandidates(new[]{alternate});if(InstalledRoot!=null||uninstall.Enabled)throw new InvalidOperationException("Uninstall points at previously selected game.");
             Bridge.Install(alternate);SetBusy(false);if(InstalledRoot!=alternate||!uninstall.Enabled)throw new InvalidOperationException("Uninstall did not follow selected installed game.");
             SetCandidates(new[]{temporary});if(InstalledRoot!=temporary||!uninstall.Enabled)throw new InvalidOperationException("Uninstall did not return to first game.");
-            translationCache.Store(Provider,"Exit cache sentinel","退出缓存哨兵");translationCache.StoreMyMemorySegment("ru","zh-CN","Выход","退出分段哨兵");capture.Checked=true;QueueDraft("Final exit fixture","en");using(var exiting=new System.Threading.CancellationTokenSource()) {activeRequest=exiting;lifetime.ClosePrompt=delegate {return CloseDecision.Exit;};Close();if(!exiting.IsCancellationRequested||!closing||!lifetime.ShutdownCompleted||translationCache.Count!=0||pendingDraft!=null||!File.ReadAllText(draftFile).Contains("capture=false")||File.ReadAllText(draftFile).Contains("draftGbk"))throw new InvalidOperationException("Confirmed exit did not cancel and disable translation.");activeRequest=null;}
+            translationCache.Store(Provider,"Exit cache sentinel","退出缓存哨兵");translationCache.StoreMyMemorySegment("ru","zh-CN","Выход","退出分段哨兵");capture.Checked=true;QueueDraft("Final exit fixture","en");using(var exiting=new System.Threading.CancellationTokenSource()) {activeRequest=exiting;lifetime.ClosePrompt=delegate {return CloseDecision.Exit;};using(var locked=new FileStream(draftFile,FileMode.Open,FileAccess.Read,FileShare.Read)) {Close();if(!exitPublicationPending||IsDisposed||exitRetryTimer==null||!File.ReadAllText(draftFile).Contains("draftGbk"))throw new InvalidOperationException("A locked exit falsely claimed successful draft removal");RetryExitPublication();if(!exitPublicationPending||exitRetriesFinished)throw new InvalidOperationException("Exit stopped retrying a still-locked file");}RetryExitPublication();if(exitPublicationPending||exitRetryCount!=2||!exiting.IsCancellationRequested||!closing||!lifetime.ShutdownCompleted||translationCache.Count!=0||pendingDraft!=null||!File.ReadAllText(draftFile).Contains("capture=false")||File.ReadAllText(draftFile).Contains("draftGbk"))throw new InvalidOperationException("Confirmed exit did not cancel and disable translation.");activeRequest=null;}
             Console.WriteLine("PASS: read-only conversation status, background/cancel preserve timer/request/draft and local translation, tray restoration, confirmed exit cleanup, compact home, about/project links/version and collapsed history, CP936 draft receipts and game compose; free/DeepSeek UI, game font, ordered history, atomic retry, epochs/heartbeat/reconnect and uninstall selection; no live services or real game");
         }finally {if(!IsDisposed)Close();if(Path.GetFullPath(temporary).StartsWith(Path.GetFullPath(Path.GetTempPath()),StringComparison.OrdinalIgnoreCase)&&Path.GetFileName(temporary).StartsWith("lb-modern-ui-",StringComparison.Ordinal)&&Directory.Exists(temporary))Directory.Delete(temporary,true);}
     }

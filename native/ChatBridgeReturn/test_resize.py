@@ -40,7 +40,7 @@ userMods.SetAvatarConfigSection=function(name,value)
   if name=='LB_Allods_ChatBridgeDisplay' then
     local allowed={fontSize=true,showOriginal=true,showNickname=true,showTimestamp=true,showChannel=true,theme=true,displayVersion=true,
       partX=true,partY=true,remoteRevision=true,inlineVersion=true,clearedIds=true,
-      windowWidth=true,windowHeight=true,view=true,viewVersion=true,showRoutine=true,compact=true,provider=true,providerCycleCursor=true,providerRequested=true,providerRequestRevision=true,providerRequestStartedAtMs=true,providerNotice=true,providerNoticeContext=true}
+      windowWidth=true,windowHeight=true,view=true,viewVersion=true,showRoutine=true,compact=true,provider=true,providerCycleCursor=true,providerRequested=true,providerRequestRevision=true,providerRequestId=true,providerRequestStartedAtMs=true,providerNotice=true,providerNoticeContext=true}
     for key in pairs(value) do assert(allowed[key],'private or unknown resize setting: '..key) end
     saved=deep(value)
   else
@@ -70,9 +70,29 @@ local function reload()
   newForm();assert(loadfile(__BRIDGE__))()
   for _,entry in ipairs(logs) do assert(entry~='CBRETURN|RENDER_FAILED','render failed in resize fixture') end
 end
+local assertVisibleButtons
 local function click(name)
-  assert(mainForm.children[name],'missing action '..name)
-  reactions.button_click{widget=mainForm.children[name]}
+  local w=mainForm.children
+  assert(w[name],'missing action '..name)
+  local menuActions={Settings=true,Clear=true,Compact=true,ReaderSearch=true,ViewAll=true,ViewPlayers=true,ViewSystem=true,ViewNpc=true,ViewCombat=true}
+  if not w[name]:IsVisibleEx() and w.ReaderStatus:IsVisibleEx() and menuActions[name] then
+    local closingSettings=name=='Settings' and w.FontDown:IsVisibleEx()
+    assert(w.ReaderTools:IsVisibleEx(),'compact action has no visible More entry: '..name)
+    if assertVisibleButtons then assertVisibleButtons('before More for '..name) end
+    reactions.button_click{widget=w.ReaderTools}
+    assert(w.ReaderClose:IsVisibleEx(),'More has no reachable close action')
+    assert(w[name]:IsVisibleEx(),'More did not expose compact action: '..name)
+    if assertVisibleButtons then assertVisibleButtons('More for '..name) end
+    if closingSettings then
+      reactions.button_click{widget=w.ReaderClose}
+      assert(not w.FontDown:IsVisibleEx(),'closing settings through More retained its controls')
+      return
+    end
+  end
+  assert(w[name]:IsVisibleEx(),'action is not reachable through visible controls: '..name)
+  if assertVisibleButtons then assertVisibleButtons('before '..name) end
+  reactions.button_click{widget=w[name]}
+  if assertVisibleButtons then assertVisibleButtons('after '..name) end
 end
 local function visibleReadingRows()
   local count=0
@@ -105,7 +125,24 @@ local function separate(first,second)
   local p,q=a.placement,b.placement
   assert(p.posX+p.sizeX<=q.posX+1 or q.posX+q.sizeX<=p.posX+1 or p.posY+p.sizeY<=q.posY+1 or q.posY+q.sizeY<=p.posY+1,first..' overlaps '..second)
 end
+assertVisibleButtons=function(context)
+  local names={}
+  for name,item in pairs(mainForm.children) do
+    if item.resourceType=='WidgetButton' and item:IsVisibleEx() then names[#names+1]=name end
+  end
+  table.sort(names)
+  for index,name in ipairs(names) do
+    within(name)
+    local p=mainForm.children[name].placement
+    for previous=1,index-1 do
+      local other=names[previous];local q=mainForm.children[other].placement
+      assert(p.posX+p.sizeX<=q.posX+1 or q.posX+q.sizeX<=p.posX+1 or p.posY+p.sizeY<=q.posY+1 or q.posY+q.sizeY<=p.posY+1,
+        context..': '..name..' overlaps '..other..' in '..mainForm.placement.sizeX..'x'..mainForm.placement.sizeY..' ('..p.posX..','..p.posY..' '..p.sizeX..'x'..p.sizeY..' / '..q.posX..','..q.posY..' '..q.sizeX..'x'..q.sizeY..')')
+    end
+  end
+end
 local function assertHeaderBounds(context)
+  assertVisibleButtons(context)
   local w=mainForm.children
   local visible={}
   local bottom=0
@@ -129,9 +166,10 @@ local function assertHeaderBounds(context)
     end
   end
   assert((w.Title.values.value or ''):find('v'..__ADDON_VERSION__,1,true),context..': title lost its version')
-  for _,name in ipairs({'ReaderUnread','Clear','Compose','Settings','Compact'}) do
+  for _,name in ipairs({'ReaderStatus','ReaderUnread','Clear','Compose','Settings','Compact','ReaderTools'}) do
     local item=w[name]
-    if item.visible then
+    local headerAction=w.ReaderStatus.visible and name~='Clear' and name~='Settings' and name~='Compact' or not w.ReaderStatus.visible and name~='ReaderTools'
+    if item.visible and headerAction then
       within(name);visible[#visible+1]=name
       local p=item.placement;local font=tonumber((item.textAttributes or {}).fontsize)
       assert(font and font>=15,context..': unreadable header action '..name)
@@ -185,6 +223,17 @@ local function assertResizeAffordance(available)
     assert(handle.placement.sizeX>=23 and handle.placement.sizeY>=23,'scaled corner hit target is too small')
   end
 end
+local function assertReadingCovered(context)
+  local w=mainForm.children
+  for index=1,12 do
+    for _,prefix in ipairs({'Line','ReaderRow','MessageRule'}) do
+      assert(not w[prefix..index]:IsVisibleEx(),context..': covered reading retained '..prefix..index)
+    end
+  end
+  for _,name in ipairs({'Page','ScrollTop','ScrollBottom','ScrollBar'}) do
+    assert(not w[name]:IsVisibleEx(),context..': covered reading retained '..name)
+  end
+end
 local function assertReadingBounds()
   assertResizeAffordance();assertHeaderBounds('reader')
   local p=mainForm.placement
@@ -196,11 +245,15 @@ local function assertReadingBounds()
   for _,name in ipairs({'ResizeHandle','ResizeGrip','Title','Compose','Clear','Settings','Status','ScrollTop','ScrollBottom','ScrollBar','Page','ViewAll','ViewPlayers','ViewSystem','ViewNpc','ViewCombat'}) do within(name) end
   assert(not mainForm.children.Previous and not mainForm.children.Next,'removed older/newer native buttons remain after resize')
   assert(not mainForm.children.UnreadNotice,'removed footer unread resource remains after resize')
-  assert(mainForm.children.Compose.visible and mainForm.children.Settings.visible and mainForm.children.Clear.visible,'clear, compose and settings should remain in the header')
+  local tight=mainForm.children.ReaderStatus.visible
+  assert(mainForm.children.Compose.visible and (tight and mainForm.children.ReaderTools.visible or mainForm.children.Settings.visible and mainForm.children.Clear.visible),'reader lost compose or reachable settings/Clear menu')
   if mainForm.children.ReaderUnread.visible then
     separate('ReaderUnread','Clear');separate('ReaderUnread','Title');separate('ReaderUnread','DragHandle')
     local unread,clear=mainForm.children.ReaderUnread.placement,mainForm.children.Clear.placement
-    assert(unread.posY==clear.posY and unread.posX+unread.sizeX<=clear.posX,'unread action does not precede Clear in the header')
+    if tight then
+      separate('ReaderUnread','Compose');separate('ReaderUnread','ReaderStatus');separate('ReaderUnread','ReaderTools')
+      assert(mainForm.children.ReaderStatus.placement.sizeX>=24 and mainForm.children.ReaderTools.placement.sizeY>=24,'compact menu/status target is too small')
+    else assert(unread.posY==clear.posY and unread.posX+unread.sizeX<=clear.posX,'unread action does not precede Clear in the header') end
   end
   separate('Clear','Compose');separate('Compose','Settings');separate('Settings','Compact')
   separate('Title','Clear');separate('DragHandle','Clear');separate('DragHandle','Compose')
@@ -218,11 +271,12 @@ local function assertReadingBounds()
     local category=mainForm.children.ViewAll.placement
     local channelBottom=category.posY+category.sizeY
     local toolY,toolBottom=nil,0
-    for index,name in ipairs(tools) do
+    local ordered=tight and {'ViewAll','ReaderParty','ReaderGuild','ReaderWhisper'} or tools
+    for index,name in ipairs(ordered) do
       local item=mainForm.children[name];local q=item.placement
-      assert(item.visible and q.posY>=channelBottom-1,'resized reader tool overlaps category tabs: '..name);within(name)
+      assert(item.visible and (tight and q.posY==category.posY or not tight and q.posY>=channelBottom-1),'resized reader tool overlaps category tabs: '..name);within(name)
       assert(not toolY or math.abs(q.posY-toolY)<=1,'resized reader tools do not share a row');toolY=q.posY
-      if index>1 then local previous=mainForm.children[tools[index-1]].placement;assert(previous.posX+previous.sizeX<=q.posX+1,'resized reader tool order overlaps') end
+      if index>1 then local previous=mainForm.children[ordered[index-1]].placement;assert(previous.posX+previous.sizeX<=q.posX+1,'resized reader tool order overlaps') end
       local font=item.textAttributes and tonumber(item.textAttributes.fontsize)
       assert(q.sizeX>=24 and q.sizeY>=24 and font and font>=15,'resized reader tool is too small: '..name)
       local caption,units,at=item.values.button_label or '',0,1
@@ -238,10 +292,15 @@ local function assertReadingBounds()
     assert(not mainForm.children.ReaderOpacity.visible,'background setting leaked onto resized reader')
     for line=1,12 do local item=mainForm.children['Line'..line];if item.visible then assert(item.placement.posY>=toolBottom-1,'resized chat starts inside its toolbar') end end
   else
-    for _,name in ipairs(tools) do assert(not mainForm.children[name].visible,'reader tool leaked into an overlay: '..name) end
+    for _,name in ipairs(tools) do assert(not mainForm.children[name].visible or tight and name=='ReaderTools','reader tool leaked into an overlay: '..name) end
   end
   assert(tonumber((mainForm.children.Title.format or ''):match("fontsize='([%d.]+)'"))>=16,'resized title fell below readable font size')
-  assert(tonumber((mainForm.children.Status.format or ''):match("fontsize='([%d.]+)'"))>=14,'resized status fell below readable font size')
+  if mainForm.children.Status:IsVisibleEx() then
+    assert(tonumber((mainForm.children.Status.format or ''):match("fontsize='([%d.]+)'"))>=14,'resized status fell below readable font size')
+  else
+    local status=mainForm.children.ReaderStatus
+    assert(status:IsVisibleEx() and tonumber((status.textAttributes or {}).fontsize)>=15,'resized compact status lost its readable entry')
+  end
   local footer=p.sizeY
   for index=1,12 do
     local line=mainForm.children['Line'..index]
@@ -298,6 +357,7 @@ end
 local function assertSettingsReadability(message)
   local w=mainForm.children
   assert(w.SettingsPanel.visible,message..': settings card is hidden')
+  if w.ReaderStatus:IsVisibleEx() then assertReadingCovered(message) end
   local labels={'SettingsTitle','SettingsHint','FontLabel','FontValue','DisplayLabel','ThemeLabel','SettingsFooter'}
   local actions={'FontDown','FontUp','ProviderNext','Original','Nickname','Timestamp','Channel','ThemeSelect','ReaderOpacity','Routine','Restore','Refresh'}
   local visible={}
@@ -355,7 +415,7 @@ local function assertSettingsReadability(message)
 end
 local function expectedFont(base,width)
   local scale=math.max(0.65,math.min(1.25,width/700))
-  return math.floor(base*scale+0.5)
+  return math.max(base,math.floor(base*scale+0.5))
 end
 local function pickResize(x,y)
   local handle=mainForm.children.ResizeHandle
@@ -411,11 +471,57 @@ local function fresh(width,height,realScale)
   reload()
 end
 
+-- The reported 420x337/font22 reader keeps one row of direct navigation.
+-- Every displaced action remains reachable through More, with no hidden click.
+for _,action in ipairs({'ViewPlayers','ViewSystem','ViewNpc','ViewCombat','ReaderSearch','Settings','Clear','Compact'}) do
+  fresh();saved.windowWidth=420;saved.windowHeight=337;saved.fontSize=22;reload()
+  local w=mainForm.children
+  approx(mainForm.placement.sizeX,420,'compact navigation width',0)
+  approx(mainForm.placement.sizeY,337,'compact navigation height',0)
+  assert(fontSize('Line1')==22,'420x337 reduced the configured reading font')
+  local nav={'ViewAll','ReaderParty','ReaderGuild','ReaderWhisper'}
+  for index,name in ipairs(nav) do
+    assert(w[name]:IsVisibleEx(),'420x337 lost direct navigation: '..name)
+    approx(w[name].placement.posY,w.ViewAll.placement.posY,'compact navigation left its single row',0)
+    if index>1 then separate(name,nav[index-1]) end
+  end
+  for _,name in ipairs({'ViewPlayers','ViewSystem','ViewNpc','ViewCombat','ReaderAllChannels','ReaderSearch','Settings','Clear','Compact'}) do
+    assert(not w[name]:IsVisibleEx(),'420x337 retained a displaced surface action: '..name)
+  end
+  assertVisibleButtons('420x337 reading')
+  click('ReaderTools')
+  for _,name in ipairs({'ViewAll','ViewPlayers','ViewSystem','ViewNpc','ViewCombat','ReaderSearch','Settings','Clear','Compact','ReaderChannels','ReaderLock','ReaderSession','ReaderHelp','ReaderClose'}) do
+    assert(w[name]:IsVisibleEx(),'More lost a reachable compact action: '..name)
+  end
+  assertReadingCovered('420x337 More');assertVisibleButtons('420x337 More')
+  local rowCount=#CBReturnData.rows
+  click(action)
+  if action=='ReaderSearch' then
+    local input=w.ReaderInput;assert(input:IsVisibleEx(),'More search did not open its editor')
+    input:SetText('unsubmitted compact query');input:SetFocus(true)
+    deliverFeedSnapshot{rows=deep(CBReturnData.rows)}
+    assert(mainForm.children.ReaderInput==input and input:IsVisibleEx() and input:GetText()=='unsubmitted compact query' and input.focus==true,'committed Feed changed the focused compact search')
+    assertVisibleButtons('420x337 focused search');click('ReaderClose');assert(input.focus==false,'search close retained editor focus')
+  elseif action=='Settings' then assertSettingsReadability('420x337 settings');click('Settings')
+  elseif action=='Compact' then
+    assert(w.Compact:IsVisibleEx() and not w.ReaderTools:IsVisibleEx(),'More collapse lost its visible restore action')
+    click('Compact')
+  elseif action=='Clear' then
+    assert(#saved.clearedIds==rowCount,'More Clear did not clear the current view')
+  else
+    local expected={ViewPlayers='players',ViewSystem='system',ViewNpc='npc',ViewCombat='combat'}
+    assert(saved.view==expected[action],'More category did not select its requested view: '..action)
+  end
+  assert(#CBReturnData.rows==rowCount,'compact menu action rewrote authoritative Feed rows')
+  assertReadingBounds()
+end
+print('PASS: 420x337/font22 single-row direct navigation, all displaced More actions reachable without hidden clicks, full-cover cleanup, all visible button bounds/nonoverlap, committed-Feed search identity/text/focus and collapse restore')
+
 -- Short cards retain physical text and pointer sizes instead of applying a
 -- second scale to an already narrowed window. The theme picker must cover
 -- the settings controls it replaces and retain a visible close action.
 for _,height in ipairs({240,300}) do
-  for _,realScale in ipairs({1,2}) do
+  for _,realScale in ipairs({1,1.5,2}) do
     for _,custom in ipairs({false,true}) do
       fresh(480,height,realScale)
       if custom then resize(420,height) end
@@ -448,7 +554,7 @@ events.EVENT_DND_DRAG_TO{srcId=999,posX=100,posY=100}
 assert(mainForm.placement.sizeX==initial.sizeX and mainForm.placement.posX==initial.posX,'unrelated DND resized/moved addon')
 
 -- Real pixel deltas normalize across the 1x and 2x game UI converter.
-for _,realScale in ipairs({1,2}) do
+for _,realScale in ipairs({1,1.5,2}) do
   fresh(1920,1080,realScale)
   local oldX,oldY=mainForm.placement.posX,mainForm.placement.posY
   resize(490,320,false)
@@ -471,8 +577,8 @@ for _,realScale in ipairs({1,2}) do
 end
 
 -- Compact mode is an independent short strip. It preserves expanded sizing,
--- stays readable at every saved width and keeps Alt-drag working at 1x/2x.
-for _,realScale in ipairs({1,2}) do
+-- stays readable at every saved width and keeps Alt-drag working at 1x/1.5x/2x.
+for _,realScale in ipairs({1,1.5,2}) do
   for _,size in ipairs({{420,300},{700,400},{875,500}}) do
     fresh(1920,1080,realScale);resize(size[1],size[2])
     local expanded=deep(mainForm.placement)
@@ -533,7 +639,7 @@ events.EVENT_POS_CONVERTER_CHANGED()
 assertOnscreen('converter update')
 
 -- Changing width reflows every CP936 character and original without loss.
-CBReturnData.rows={{id='long',who='506C61796572',orig=__ORIGINAL_HEX__,zh=__CHINESE_HEX__}}
+CBReturnData.rows={{id='long',who='506C61796572',orig=__ORIGINAL_HEX__,zh=__CHINESE_HEX__}};deliverFeedSnapshot{rows=CBReturnData.rows}
 for _,size in ipairs({{420,170},{490,240},{700,210},{875,360}}) do
   resize(size[1],size[2]);assertOnscreen('long-text bounds')
   assert(collect()=='Player: '..__CHINESE__..' ('..__ORIGINAL__..')','resize lost, duplicated or split CP936 text')
@@ -551,7 +657,8 @@ assert(mainForm.children.Page.values.value==historyPage and displayed(mainForm.c
 -- separately by the minimum-bounds and long-text fixtures.
 resize(490,320)
 local custom=deep(mainForm.placement)
-CBReturnData.rows={{id='short',who='',orig='',zh='73686F7274'}};reload();click('ScrollBottom')
+CBReturnData.rows={{id='short',who='',orig='',zh='73686F7274'}};reload();click('ReaderUnread')
+assert(not mainForm.children.ScrollBottom:IsVisibleEx() and displayed(mainForm.children.Line1)=='short','single-row update retained overflow controls or lost its latest message')
 approx(mainForm.placement.sizeY,custom.sizeY,'message update grew custom frame')
 click('Settings');for _=1,4 do click('FontUp') end;click('Settings')
 assert(saved.fontSize==30 and fontSize('Line1')==expectedFont(30,490),'base font preset ignored custom scale')
@@ -583,6 +690,7 @@ end
 local function composerBounds(expected)
   assertResizeAffordance();assertHeaderBounds('composer')
   local w=mainForm.children
+  if w.ReaderStatus:IsVisibleEx() then assertReadingCovered('composer') end
   local card=w.ComposePanel.placement
   for _,item in ipairs({'ComposeTitle','ComposeInput','ComposeRu','ComposeEn','ComposeTranslate','ComposeCancel','ComposeState','ComposeFooter'}) do within(item,card) end
   assert(card.posY>=w.Status.placement.posY+w.Status.placement.sizeY,'bottom composer covers header')
@@ -599,7 +707,7 @@ local function composerBounds(expected)
   end
   if expected then
     local rendered=w.ComposeState.values.value
-    assert(rendered:gsub('\n','')==expected,'service reason lost or changed across wrap')
+    assert(rendered:gsub('\n','')==expected,'service reason lost or changed across wrap: '..(rendered:gsub('.',function(c) return string.format('%02X',c:byte()) end)))
     local lines=0
     for line in (rendered..'\n'):gmatch('(.-)\n') do
       lines=lines+1;local at=1
@@ -614,10 +722,18 @@ for _,size in ipairs({{420,170},{490,240},{700,210},{875,600}}) do
   reload();local originalHeight=mainForm.placement.sizeY
   click('Compose');composerBounds()
   assert(mainForm.children.Line1.placement.posY<mainForm.children.ComposePanel.placement.posY,'reading remains below composer')
-  click('ScrollTop');composerBounds();advanceViewport();composerBounds()
+  if mainForm.children.ScrollTop:IsVisibleEx() then click('ScrollTop');composerBounds();advanceViewport();composerBounds()
+  else
+    assertReadingCovered('short composer before wheel')
+    local geometry,owner=deep(mainForm.placement),mainForm
+    reactions.reader_wheel_up();advanceViewport();composerBounds();assertReadingCovered('short composer after wheel')
+    assert(mainForm==owner,'covered composer wheel replaced its native owner')
+    for _,key in ipairs({'posX','posY','sizeX','sizeY'}) do approx(mainForm.placement[key],geometry[key],'covered composer wheel changed '..key,0) end
+  end
   click('Compose');approx(mainForm.placement.sizeY,originalHeight,'bottom composer changed stored reader height');assert(saved.windowHeight==storedHeight,'temporary composer overwrote player frame preference')
   local id='00000000000000000000000000000001'
-  store.LB_Allods_ChatBridgeCompose={open=true,language='ru',counter={0,0,0,1},lastId=id}
+  store.LB_Allods_ChatBridgeCompose={open=true,language='ru',counter={0,0,0,1},lastId=id,pendingId=id,pendingGameEpoch=500000,pendingGamePlay=500000}
+  mission={GetWorldTimeMs=function() return 1000000 end,GetPlayTimeMs=function() return 500000 end}
   CBReturnData.composeRequestId=id;CBReturnData.composeState='failed';CBReturnData.composeMessageGbk=__COMPOSE_ERROR_HEX__
   reload();assertOnscreen('long service reason');composerBounds(__COMPOSE_ERROR__)
   click('Compose');approx(mainForm.placement.sizeY,originalHeight,'long error changed saved reader height')
@@ -660,6 +776,12 @@ click('Settings')
 -- reading, settings and bottom-composer modes, including a small game UI.
 local function serviceBounds(expected)
   local w=mainForm.children
+  if not w.ServiceAlert.visible and w.ReaderStatus.visible then
+    assert(w.ReaderStatus.values.button_label==__SERVICE_HINT__,'compact failure lost its textual summary')
+    within('ReaderStatus');click('ReaderStatus')
+    assert(w.ReaderInput.visible and w.ReaderInput:GetText():find(expected,1,true),'one-click service detail lost its full CP936 reason')
+    click('ReaderClose');return
+  end
   assert(w.ServiceAlert.visible,'service alert disappeared')
   within('ServiceAlert')
   assert(w.ServiceAlert.values.value:gsub('\n','')==expected,'service reason changed across banner wrap')
@@ -694,26 +816,45 @@ end
 fresh();CBReturnData.serviceState='error';reload();assert(not mainForm.children.ServiceAlert.visible,'missing service reason reached banner')
 
 -- Temporary card height must never become the player's saved reading height.
+-- A compact composer may fit this height; settings still exercise real growth.
 -- Pointer dy always applies to the reader, even when the open card is taller.
+local sawTemporaryCardGrowth=false
 for _,name in ipairs({'Settings','Compose'}) do
   fresh();resize(560,320)
-  click(name);assert(mainForm.placement.sizeY>320,name..' did not temporarily expand for overlay resize fixture')
-  resizeDelta(70,0)
+  local function assertOpenCard()
+    assertOnscreen(name..' overlay resize')
+    if name=='Settings' then assertSettingsReadability(name..' overlay resize') else composerBounds() end
+    assert(mainForm.placement.sizeY>=320,name..' cropped the saved reader while opening its card')
+    sawTemporaryCardGrowth=sawTemporaryCardGrowth or mainForm.placement.sizeY>320
+    assert(saved.windowHeight==320,name..' persisted an open card height')
+  end
+  local input
+  local function focusDraft()
+    if name=='Compose' then
+      input=mainForm.children.ComposeInput;input:SetText('unsubmitted resize draft');input:SetFocus(true);reactions.compose_changed()
+    end
+  end
+  local function assertDraftFocus()
+    if input then assert(mainForm.children.ComposeInput==input and input:IsVisibleEx() and input.focus==true and input:GetText()=='unsubmitted resize draft','overlay resize changed the focused native draft') end
+  end
+  click(name);assertOpenCard();focusDraft()
+  resizeDelta(70,0);assertDraftFocus()
   approx(saved.windowWidth,630,name..' horizontal resize width')
   approx(saved.windowHeight,320,name..' horizontal resize saved temporary card height')
   click(name);approx(mainForm.placement.sizeX,630,name..' horizontal resize close width')
   approx(mainForm.placement.sizeY,320,name..' horizontal resize replaced reading height')
-  click(name);assert(mainForm.placement.sizeY>320,name..' did not expand before vertical resize')
-  resizeDelta(0,40)
+  click(name);assertOpenCard();focusDraft()
+  resizeDelta(0,40);assertDraftFocus()
   approx(saved.windowWidth,630,name..' vertical resize changed width')
   approx(saved.windowHeight,360,name..' vertical delta was based on temporary card height')
   click(name);approx(mainForm.placement.sizeY,360,name..' vertical resize close height')
   reload();approx(mainForm.placement.sizeY,360,name..' overlay resize reading height did not persist')
 end
+assert(sawTemporaryCardGrowth,'overlay resize never exercised a card taller than the saved reader')
 
 -- Appends during historical resize preserve the live message/part anchor.
 -- Cancelling must restore the pre-drag reader as well as its old dimensions.
-for _,realScale in ipairs({1,2}) do
+for _,realScale in ipairs({1,1.5,2}) do
   for _,finish in ipairs({'drop','cancel'}) do
     fresh(1920,1080,realScale)
     CBReturnData.rows={}
@@ -754,7 +895,7 @@ for _,realScale in ipairs({1,2}) do
 end
 -- A cancelled resize from Latest keeps following new arrivals instead of
 -- converting the pick-time last message into a historical ID anchor.
-for _,realScale in ipairs({1,2}) do
+for _,realScale in ipairs({1,1.5,2}) do
   fresh(1920,1080,realScale)
   local function hex(value) return (value:gsub('.',function(c) return string.format('%02X',c:byte()) end)) end
   CBReturnData.rows={}
@@ -848,7 +989,7 @@ end
 -- fitting chooses a second scale. These cases previously cropped the title
 -- below its minimum 16px font, despite the body and buttons fitting the card.
 for _,viewport in ipairs({{420,240},{480,240},{600,300},{1920,240}}) do
-  for _,realScale in ipairs({1,2}) do
+  for _,realScale in ipairs({1,1.5,2}) do
     fresh(viewport[1],viewport[2],realScale)
     saved.windowWidth=420;saved.windowHeight=viewport[2]
     CBReturnData.rows={{id='header-card',channel=CHAT_TYPE_PARTY,who='416C696365',orig='68656C6C6F',zh='68656C6C6F',kind='player'}}
@@ -865,7 +1006,7 @@ for _,viewport in ipairs({{420,240},{480,240},{600,300},{1920,240}}) do
     click('Compose');assertHeaderBounds('short composer close')
   end
 end
-print('PASS: final-scale short-card header/title/version/brand/status bounds, readable fonts and action caption fit in 420x240/480x240/600x300/1920x240 dialog and composer views at 1x/2x')
+print('PASS: final-scale short-card header/title/version/brand/status bounds, readable fonts and action caption fit in 420x240/480x240/600x300/1920x240 dialog and composer views at 1x/1.5x/2x')
 
 -- Every palette retains the same corner geometry even on small screens while
 -- settings/composer cards temporarily change the frame's physical scale.
@@ -939,7 +1080,7 @@ end
 
 -- Paired endpoint arrows and the top new-message action stay independently
 -- reachable at the largest font in narrow and normal windows.
-for _,realScale in ipairs({1,2}) do
+for _,realScale in ipairs({1,1.5,2}) do
   for _,size in ipairs({{420,170},{700,390}}) do
     fresh(1920,1080,realScale);resize(size[1],size[2])
     saved.fontSize=30;saved.showOriginal=false;saved.showNickname=false;saved.showChannel=false
@@ -963,12 +1104,13 @@ end
 
 -- Count width is reserved for all three digits, so a larger published
 -- backlog cannot relayout the header or push adjacent actions out of bounds.
-for _,realScale in ipairs({1,2}) do
+for _,realScale in ipairs({1,1.5,2}) do
   for _,width in ipairs({420,700,875}) do
     fresh(1920,1080,realScale);resize(width,500)
     saved.showOriginal=false;saved.showNickname=false;saved.showChannel=false
     CBReturnData.rows={{id='badge-start',sourceId='62616467652D7374617274',channel=77,who='',orig='',zh='7374617274'}}
-    avatarSections={};reload();click('ScrollTop')
+    avatarSections={};reload();click('ReaderUnread')
+    assert(not mainForm.children.ScrollTop:IsVisibleEx(),'single-row badge fixture unexpectedly overflowed')
     local reserved=deep(mainForm.children.ReaderUnread.placement)
     -- Collapse so appended rows do not become read merely by refreshing.
     click('Compact')
@@ -1107,7 +1249,7 @@ do
     assert(w.Title:IsVisibleEx() and w.Compact:IsVisibleEx(),context..': collapse hid its restore control')
   end
   local sawWidthReflow=false
-  for _,realScale in ipairs({0.75,1,2}) do
+  for _,realScale in ipairs({0.75,1,1.5,2}) do
     for _,baseFont in ipairs({14,22,30}) do
       local counts={}
       for _,width in ipairs({420,700,1100}) do
@@ -1125,8 +1267,14 @@ do
         end
         reload()
         assert(fontSize('Line1')==expectedFont(baseFont,width),context..': wrong chat font')
-        assert(mainForm.children.Clear.visible,context..': clear action is missing from the header')
-        assert(mainForm.children.Title.values.value:find('v'..__ADDON_VERSION__,1,true),context..': title lost its version')
+        local w=mainForm.children
+        if w.ReaderStatus:IsVisibleEx() then
+          click('ReaderTools');assert(w.Clear:IsVisibleEx(),context..': More lost its Clear action');click('ReaderClose')
+          click('ReaderStatus');assert(w.ReaderInput:IsVisibleEx() and w.ReaderInput:GetText():find('v'..__ADDON_VERSION__,1,true),context..': status detail lost its version');click('ReaderClose')
+        else
+          assert(w.Clear:IsVisibleEx(),context..': clear action is missing from the header')
+          assert(w.Title:IsVisibleEx() and w.Title.values.value:find('v'..__ADDON_VERSION__,1,true),context..': title lost its visible version')
+        end
         local restored,total,pages,sawRule=collectScreenshot(context)
         assert(restored==table.concat(expected),context..': screenshot text or Russian nickname lost, duplicated or reordered')
         assert(pages>1 and sawRule,context..': fixture did not exercise multiple pages and message decorations')
@@ -1147,9 +1295,9 @@ do
   end
   assert(sawWidthReflow,'screenshot matrix never exercised a width-dependent line break')
 end
-print('PASS: screenshot guild advert and Russian nickname at font14/22/30, width420/700/1100 and pixel/virtual0.75/1/2; one physical line per native TextView, exact CP936 pagination, row heights/nonoverlap, top clear/version and compact decoration cleanup across timer/reload/restore')
+print('PASS: screenshot guild advert and Russian nickname at font14/22/30, width420/700/1100 and pixel/virtual0.75/1/1.5/2; one physical line per native TextView, exact CP936 pagination, row heights/nonoverlap, reachable clear/version and compact decoration cleanup across timer/reload/restore')
 
-print('PASS: free corner resize, independent DND IDs, 1x/2x coordinates, live scaled fonts/frame, drop persistence/fresh VM, largest-font narrow/normal paired arrows and top unread action and separate page footer bounds with a clear corner gap, cancel rollback, min/max and small-screen bounds, lossless CP936 pagination, stable custom height, scaled font presets and composer, seven synchronized theme backdrops/corner targets, theme switches during drag and small-screen cards, unsupported/colliding DND hiding, persistent bottom compose errors, safe service banners in all modes, temporary cards with horizontal/vertical reading-height preservation, independent Feed commits with native drag/geometry preservation, converter cancellation, removed width shortcut/default recovery and UI-only saved fields')
+print('PASS: free corner resize, independent DND IDs, 1x/1.5x/2x coordinates, live scaled fonts/frame, drop persistence/fresh VM, largest-font narrow/normal paired arrows and top unread action and separate page footer bounds with a clear corner gap, cancel rollback, min/max and small-screen bounds, lossless CP936 pagination, stable custom height, scaled font presets and composer, seven synchronized theme backdrops/corner targets, theme switches during drag and small-screen cards, unsupported/colliding DND hiding, persistent bottom compose errors, safe service banners in all modes, temporary cards with horizontal/vertical reading-height preservation, independent Feed commits with native drag/geometry preservation, converter cancellation, removed width shortcut/default recovery and UI-only saved fields')
 '''
 
 
@@ -1202,6 +1350,7 @@ def main():
             '__SCREENSHOT_NICK_HEX__': fixture.literal(screenshot_nickname.encode('gbk').hex().upper()),
             '__NEW_MESSAGES__': fixture.lua_bytes('新消息：'.encode('gbk')),
             '__ADDON_VERSION__': fixture.literal(build_package.VERSION),
+            '__SERVICE_HINT__': fixture.lua_bytes('服务提醒'.encode('gbk')),
             '__SERVICE_ERROR__': fixture.lua_bytes('API Key 无效，请在助手中检查并更新 Key 后重试。'.encode('gbk')),
             '__SERVICE_ERROR_HEX__': fixture.literal('API Key 无效，请在助手中检查并更新 Key 后重试。'.encode('gbk').hex().upper()),
             '__COMPOSE_ERROR__': fixture.lua_bytes(('免费额度受限，请等待服务额度恢复后重试，或在助手中切换其他翻译服务。' * 5).encode('gbk')),

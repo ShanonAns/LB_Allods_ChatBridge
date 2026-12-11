@@ -30,7 +30,7 @@ python -X utf8 -u native/ChatBridgeReturn/run_tests.py --suite feed provider ico
 
 不要用 Python `-O` 或 `PYTHONOPTIMIZE`，这些夹具依靠断言。测试运行器拒绝顶层优化、清理子进程优化环境，并为超时终止子进程树。离线测试注入服务响应／剪贴板写入器，不用真实 Key、玩家日志或真实游戏目录做 fixture。
 
-当前共有 17 套：`lua51 runner cache diagnostics core draft compose display icons feed resize provider capture reader return package ui`。这是套件数量，非断言总数或耗时；以 `--list` 实际输出为准。
+当前共有 17 套：`lua51 runner cache diagnostics core draft compose display icons feed resize provider capture reader return package ui`。这是套件数量，非断言总数或耗时；以 `--list` 实际输出为准。`reader` 会同时执行 [交接阅读回归](../../native/ChatBridgeReturn/test_reader_handoff.py) 与 [本地原文预览回归](../../native/ChatBridgeReturn/test_preview.py)，覆盖 Q07–Q15、Q18 的新增场景；无需另记成两套来抬高通过数量。
 
 ## 改什么，至少检查什么
 
@@ -65,7 +65,7 @@ python -X utf8 -u native/ChatBridgeReturn/run_tests.py --suite feed provider ico
 
 版本同步核对：构建常量、EXE 关于页／文件版本、两个模块名称与介绍、内置资源、README、包名和更新记录。若两个候选源码仍用同一版本号，必须保留不同目录、提交与 SHA256，不以文件名证明身份。
 
-候选包与已验收正式包分开；上传源码备份、打 Git 标签、创建 GitHub Release、替换正式附件是不同动作。**当前 1.5.3 未实机验收，不因文档新增自动升版或发布。**
+候选包与已验收正式包分开；上传源码备份、打 Git 标签、创建 GitHub Release、替换正式附件是不同动作。**当前 1.5.4 已按用户要求独立升版并补齐更新说明，仍未实机验收；升版与构建不等于正式发布。** 版号、候选产物及本轮验证见[1.5.4 记录](VERSION_1.5.4_2026-12-11.md)。
 
 玩家更新记录用简短完整句写“更新了什么”；同类 bug 可合并，但保留有用的旧版本阶段。原因、实验、测试与未解决边界放知识库，不把开发对话塞进“关于”。
 

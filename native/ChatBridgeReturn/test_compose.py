@@ -11,13 +11,16 @@ HERE = Path(__file__).resolve().parent
 
 HARNESS = r'''
 local store={}
+local fixtureNow=1800000000000
+local fixturePlay,fixtureEpoch=10000,1799999990000
+common.GetLocalDateTimeMs=function() return fixtureNow end
 local configFail,ignoreWrite,deniedRead,returnFalse=false,false,false,false
 local fills,sends=0,0
 local nativeFeedReload=common.StateReloadManagedAddon
 common.StateReloadManagedAddon=function(name)
   nativeFeedReload(name)
   -- The no-form companion commits into this VM while the editor stays alive.
-  deliverFeedSnapshot()
+  deliverFeedSnapshot{publishedAtMs=fixtureNow,gamePublishedAtMs=fixtureNow,gameClockConfirmed=true}
 end
 local function deep(value)
   if type(value)~='table' then return value end
@@ -33,7 +36,7 @@ userMods.GetGlobalConfigSection=function(name)
 end
 userMods.SetGlobalConfigSection=function(name,value)
   if name=='LB_Allods_ChatBridgeCompose' then
-    local allowed={open=true,language=true,counter=true,elapsed=true,pendingId=true,lastId=true,cancelledId=true}
+    local allowed={open=true,language=true,counter=true,elapsed=true,pendingId=true,lastId=true,cancelledId=true,pendingSession=true,acknowledged=true,pendingGameEpoch=true,pendingGamePlay=true}
     for key in pairs(value) do assert(allowed[key],'source text persisted to config') end
     if configFail then error('denied') end
     if returnFalse then return false end
@@ -47,7 +50,7 @@ local nativeField={GetChildUnchecked=function(_,name) assert(name=='Input');retu
 local nativePanel={GetChildUnchecked=function(_,name) assert(name=='Field');return nativeField end}
 local nativeForm={GetChildUnchecked=function(_,name) assert(name=='ChatInput');return nativePanel end}
 common.GetAddonMainForm=function(name) assert(name=='ChatInput');return nativeForm end
-mission={SetChatInputText=function(value) fills=fills+1;nativeModel=value end,GetChatInput=function() return {text=nativeModel} end,SendChatMessage=function() sends=sends+1 end}
+mission={GetWorldTimeMs=function() return fixtureEpoch+fixturePlay end,GetPlayTimeMs=function() return fixturePlay end,SetChatInputText=function(value) fills=fills+1;nativeModel=value end,GetChatInput=function() return {text=nativeModel} end,SendChatMessage=function() sends=sends+1 end}
 local nativeLog=common.LogInfo
 common.LogInfo=function(category,value)
   local id=value:match('^CBRETURN|COMPOSE|(%x+)|')
@@ -78,14 +81,14 @@ local function text(value)
   mainForm.children.ComposeInput.editText=value
   reactions.compose_changed{widget=mainForm.children.ComposeInput}
 end
-local function ticks(count) for i=1,count do events.EVENT_SECOND_TIMER() end end
+local function ticks(count) for i=1,count do fixtureNow=fixtureNow+1000;fixturePlay=fixturePlay+1000;events.EVENT_SECOND_TIMER() end end
 local function requestCount()
   local count=0;for _,value in ipairs(logs) do if value:find('CBRETURN|COMPOSE|',1,true)==1 then count=count+1 end end;return count
 end
 local function lastRequest()
   for i=#logs,1,-1 do if logs[i]:find('CBRETURN|COMPOSE|',1,true)==1 then return logs[i] end end
 end
-CBReturnData={revision='active_revision',capture=true,auto=true,refreshSeconds=3,rows={}}
+CBReturnData={revision='active_revision',capture=true,assistantConnected=true,publishedAtMs=fixtureNow,gamePublishedAtMs=fixtureNow,gameClockConfirmed=true,auto=true,refreshSeconds=3,rows={}}
 reload(true)
 local baseHeight=mainForm.placement.sizeY
 assert(mainForm.children.Compose.visible and not mainForm.children.ComposePanel.visible and not mainForm.children.ComposeInput.visible,'composer not collapsed by default')
@@ -136,7 +139,11 @@ CBReturnData.composeState='complete';CBReturnData.composeMessageGbk=__COMPLETE_H
 reload(true);w=mainForm.children
 assert(w.ComposeInput.editText==__CHINESE__ and w.ComposeInput.enabled and not w.ComposeCancel.visible and w.ComposeState.values.value==__COMPLETE__,'completed reply did not restore editable draft/status')
 assert(w.ComposeTranslate.values.button_label==__TRANSLATE__,'terminal result did not restore translate label')
-text(__SECOND__);click('ComposeRu');assertLanguage('ru');local secondRevision=CBReturnData.revision;click('ComposeTranslate')
+text(__SECOND__);w.ComposeInput:SetFocus(true)
+ticks(2);deliverFeedSnapshot({})
+assert(w.ComposeState.values.value~=__COMPLETE__,'Q05 edit without another click retained previous complete status')
+assert(w.ComposeInput.focus and w.ComposeInput:GetText()==__SECOND__ and requestCount()==1 and fills==0 and sends==0,'Q05 status refresh changed the unsubmitted draft, focus or request count')
+click('ComposeRu');assertLanguage('ru');local secondRevision=CBReturnData.revision;click('ComposeTranslate')
 local secondId=store.LB_Allods_ChatBridgeCompose.pendingId
 assert(secondId~=id and lastRequest():find('|ru|'..secondRevision..'|',1,true),'request counter repeated after fresh VM or Russian target missing')
 -- A stale terminal result for an older ID cannot unlock a newer request.
@@ -148,6 +155,9 @@ local sawCancel=false
 for _,value in ipairs(logs) do if value=='CBRETURN|COMPOSE_CANCEL|'..secondId..'|'..cancelRevision then sawCancel=true end end
 assert(sawCancel and mainForm.children.ComposeInput.enabled,'cancel protocol missing or UI still locked')
 -- A result already published before Cancel must never fill on a later reload.
+local fixtureDraftUtc=1800000000000;os.time=function() return fixtureDraftUtc/1000 end
+CBReturnData.publishedAtMs=fixtureDraftUtc;CBReturnData.draftExpiresAtMs=fixtureDraftUtc+90000
+CBReturnData.draftGameExpiresAtMs=0 -- this fixture has a trustworthy UTC clock
 CBReturnData.composeRequestId=secondId;CBReturnData.composeState='ready';CBReturnData.gameEncoding=936
 CBReturnData.draftRevision=string.rep('a',32);CBReturnData.composeDraftRevision=CBReturnData.draftRevision;CBReturnData.draftGbk=__RUSSIAN_HEX__
 reload(true);ticks(5);reload(true)
@@ -160,8 +170,13 @@ CBReturnData.draftRevision=string.rep('b',32)
 reload(true);ticks(5);reload(true)
 assert(fills==1 and sends==0,'old cancelled compose blocked an unrelated EXE draft or repeated it')
 CBReturnData.composeDraftRevision=string.rep('a',32);CBReturnData.draftRevision=string.rep('c',32)
-reload(true);ticks(5);reload(true)
-assert(fills==2 and sends==0,'mismatched compose association blocked an unrelated EXE draft or repeated it')
+nativeModel,nativeText='unsent player text','unsent player text';reload(true);ticks(2)
+assert(fills==1 and sends==0 and nativeModel=='unsent player text' and nativeText==nativeModel,'an independent draft replaced player text')
+nativeModel,nativeText='','';ticks(1);reload(true)
+assert(fills==1 and sends==0,'mismatched compose marker degraded into an unrelated draft')
+CBReturnData.composeDraftRevision=nil;CBReturnData.draftRevision=string.rep('d',32)
+reload(true)
+assert(fills==2 and sends==0,'an explicitly independent manual draft was suppressed')
 CBReturnData.draftRevision=nil;CBReturnData.composeDraftRevision=nil;CBReturnData.draftGbk=nil;CBReturnData.composeState='cancelled'
 reload(true)
 local before=requestCount()
@@ -197,16 +212,98 @@ store.LB_Allods_ChatBridgeCompose={open=true,language='ru',counter={0,0,0,100}}
 CBReturnData.capture=false;reload(true);text(__CHINESE__);click('ComposeTranslate')
 assert(requestCount()==before,'paused addon emitted a translation request')
 CBReturnData.capture=true;reload(false);text(__CHINESE__);click('ComposeTranslate');ticks(360)
-assert(mainForm.children.ComposeCancel.visible and requestCount()==before+1,'timeout silently retried or removed cancel action')
-click('ComposeCancel');click('Compose')
+assert(not mainForm.children.ComposeCancel.visible and mainForm.children.ComposeInput.enabled and store.LB_Allods_ChatBridgeCompose.pendingId==nil and requestCount()==before+1,'timeout failed to release the editor or automatically retried')
+click('Compose')
 assert(not mainForm.children.ComposePanel.visible and mainForm.placement.sizeY==baseHeight,'collapsed composer consumed default reading space')
 assert(mainForm.children.Compose.values.button_label==__COMPOSE_CLOSED__,'closing composer did not restore its label')
 assert(fills==2 and sends==0,'compose controls unexpectedly filled or sent game chat beyond the two explicit EXE drafts')
+-- Q03/Q04: ordered, newer packets do not prove ownership after cancelling A/B.
+CBReturnData.publicationSession=string.rep('1',32);CBReturnData.publicationSequence=10
+CBReturnData.revision='ordered_10';CBReturnData.auto=false
+CBReturnData.publishedAtMs=fixtureNow;CBReturnData.gamePublishedAtMs=fixtureNow
+CBReturnData.draftRevision=nil;CBReturnData.composeDraftRevision=nil;CBReturnData.composeRequestId=nil
+store.LB_Allods_ChatBridgeCompose={open=true,language='ru',counter={0,0,0,500}}
+reload(false);text(__CHINESE__);click('ComposeTranslate')
+local cancelledA=store.LB_Allods_ChatBridgeCompose.pendingId;click('ComposeCancel')
+click('ComposeTranslate');local cancelledB=store.LB_Allods_ChatBridgeCompose.pendingId;click('ComposeCancel')
+assert(cancelledA~=cancelledB and not store.LB_Allods_ChatBridgeCompose.pendingId)
+nativeModel,nativeText='',''
+os.time=function() return math.floor(fixtureNow/1000) end
+local late={publicationSequence=11,composeRequestId=cancelledA,composeState='ready',composeLanguage='ru',
+  composeDraftRevision=string.rep('e',32),draftRevision=string.rep('e',32),draftGbk=__RUSSIAN_HEX__,
+  draftExpiresAtMs=fixtureNow+90000,draftGameExpiresAtMs=fixtureNow+90000,gameEncoding=936}
+deliverFeedSnapshot(late);ticks(1)
+assert(fills==2 and sends==0 and nativeModel=='' and nativeText=='' and not store.LB_Allods_ChatBridgeCompose.pendingId,'A/B cancelled ordered late draft filled player input')
+-- Exact live request is still permitted once and never sends.
+click('ComposeTranslate');local current=store.LB_Allods_ChatBridgeCompose.pendingId
+late.publicationSequence=12;late.composeRequestId=current;late.composeDraftRevision=string.rep('f',32);late.draftRevision=late.composeDraftRevision
+nativeModel,nativeText='existing native draft','existing native draft'
+deliverFeedSnapshot(late)
+local expectedPreview=(__RUSSIAN_HEX__):gsub('%x%x',function(value) return string.char(tonumber(value,16)) end)
+assert(fills==2 and mainForm.children.ReaderDraft.visible and mainForm.children.ComposeState.values.value:find(expectedPreview,1,true),'occupied native input lost current translated preview')
+local explicitCount=requestCount();click('ReaderDraft')
+assert(mainForm.children.ReaderInput.visible and mainForm.children.ReaderInput:GetText()==expectedPreview and nativeText=='existing native draft' and requestCount()==explicitCount and sends==0,'one-step draft preview altered native input or resubmitted')
+click('ReaderClose')
+assert(mainForm.children.ComposeInput.visible and mainForm.children.ComposeInput:GetText()==__CHINESE__,'closing translated preview lost compose source or return view')
+nativeModel,nativeText='','';ticks(1)
+assert(fills==3 and sends==0 and nativeModel==nativeText and nativeText~='','owned ready draft did not fill once')
+late.publicationSequence=13;deliverFeedSnapshot(late);assert(fills==3,'repeated ready packet filled twice')
+-- Q05/Q06: stale capture=true is not a connection, and recovery never resends.
+CBReturnData.draftRevision=nil;CBReturnData.composeDraftRevision=nil;CBReturnData.composeRequestId=nil
+local count=requestCount();ticks(16);text(__SECOND__);click('ComposeTranslate')
+assert(requestCount()==count and mainForm.children.ComposeInput.enabled and not store.LB_Allods_ChatBridgeCompose.pendingId,'stale capture=true emitted or locked a request')
+CBReturnData.publishedAtMs=fixtureNow;CBReturnData.gamePublishedAtMs=fixtureNow;reload(false)
+assert(requestCount()==count,'reconnection automatically resubmitted text')
+click('ComposeTranslate');local beforeRestart=store.LB_Allods_ChatBridgeCompose.pendingId
+assert(beforeRestart and requestCount()==count+1,'explicit recovery retry failed')
+deliverFeedSnapshot{publicationSession=string.rep('2',32),publicationSequence=1,publishedAtMs=fixtureNow,gamePublishedAtMs=fixtureNow}
+assert(not store.LB_Allods_ChatBridgeCompose.pendingId and mainForm.children.ComposeInput.enabled and mainForm.children.ComposeInput:GetText()==__SECOND__,'new helper retained old pending or discarded editable text')
+click('ComposeTranslate');local afterRestart=store.LB_Allods_ChatBridgeCompose.pendingId
+assert(afterRestart and afterRestart~=beforeRestart,'new helper did not allow an explicit new request')
+click('ComposeCancel')
+local actualLog=common.LogInfo
+common.LogInfo=function(category,value) if value:find('CBRETURN|COMPOSE|',1,true)==1 then return false end;return actualLog(category,value) end
+click('ComposeTranslate');common.LogInfo=actualLog
+assert(not store.LB_Allods_ChatBridgeCompose.pendingId and mainForm.children.ComposeInput.enabled,'false-returning log API left a fake queued request')
+-- The status lease can expire before the helper's 35-second game lease.
+-- End A once so an explicit B is not trapped behind an alive old operation.
+CBReturnData.revision='leaseRecovery';CBReturnData.auto=false;CBReturnData.publishedAtMs=fixtureNow;CBReturnData.gamePublishedAtMs=fixtureNow
+reload(false);local retryCount=requestCount();click('ComposeTranslate')
+local leaseA=store.LB_Allods_ChatBridgeCompose.pendingId
+assert(leaseA,'lease recovery fixture failed to submit A')
+ticks(16)
+local cancelA=0;for _,value in ipairs(logs) do if value=='CBRETURN|COMPOSE_CANCEL|'..leaseA..'|leaseRecovery' then cancelA=cancelA+1 end end
+assert(cancelA==1 and requestCount()==retryCount+1 and not store.LB_Allods_ChatBridgeCompose.pendingId,'expired status did not release/cancel A exactly once')
+ticks(3);CBReturnData.publishedAtMs=fixtureNow;CBReturnData.gamePublishedAtMs=fixtureNow;reload(false)
+assert(requestCount()==retryCount+1,'lease recovery automatically retried')
+click('ComposeTranslate');local leaseB=store.LB_Allods_ChatBridgeCompose.pendingId
+assert(leaseB and leaseB~=leaseA and requestCount()==retryCount+2,'explicit retry did not get its independent identity')
+click('ComposeCancel')
+-- A helper generation is independent of the actual game login. Old ready
+-- data must not fill a new login before CAPTURE_READY reaches the helper.
+CBReturnData.publishedAtMs=fixtureNow;CBReturnData.gamePublishedAtMs=fixtureNow;CBReturnData.draftRevision=nil;CBReturnData.composeDraftRevision=nil
+reload(false);text(__CHINESE__);click('ComposeTranslate');local oldLogin=store.LB_Allods_ChatBridgeCompose.pendingId
+CBReturnData.composeRequestId=oldLogin;CBReturnData.composeState='ready';CBReturnData.composeLanguage='ru';CBReturnData.composeInputGbk=__CHINESE_HEX__
+CBReturnData.draftRevision=string.rep('6',32);CBReturnData.composeDraftRevision=CBReturnData.draftRevision;CBReturnData.draftGbk=__RUSSIAN_HEX__
+CBReturnData.draftExpiresAtMs=fixtureNow+90000;CBReturnData.draftGameExpiresAtMs=fixtureNow+90000
+nativeModel,nativeText='','';fixtureEpoch=fixtureEpoch+1000000;fixturePlay=0;reload(true)
+assert(fills==3 and sends==0 and nativeModel=='' and nativeText=='' and not store.LB_Allods_ChatBridgeCompose.pendingId and mainForm.children.ComposeInput.enabled,'same-helper old ready filled another game login')
+CBReturnData.draftRevision=nil;CBReturnData.composeDraftRevision=nil;fixturePlay=100
+text(__SECOND__);click('ComposeTranslate');assert(store.LB_Allods_ChatBridgeCompose.pendingId)
+fixturePlay=99;ticks(0);reload(false)
+assert(not store.LB_Allods_ChatBridgeCompose.pendingId,'same-epoch play rollback retained old pending')
+mission.GetWorldTimeMs=nil;mission.GetPlayTimeMs=nil
+text(__SECOND__);click('ComposeTranslate');assert(store.LB_Allods_ChatBridgeCompose.pendingId,'current VM could not explicitly submit without optional game clocks')
+reload(true);assert(not store.LB_Allods_ChatBridgeCompose.pendingId and mainForm.children.ComposeInput.enabled,'unknown-login fresh VM retained a fill-capable pending')
+assert(fills==3 and sends==0,'stale/restart/log failure path filled or sent chat')
+print('PASS: Q03-Q06 ordered cancel A/B late fill=0, live fill=1, sends=0; stale connection remains editable; helper replacement releases pending, explicit retry only; log false is failure')
 print('PASS: independent live feed polls preserve editor identity/focus and unsubmitted source without translation, fill or send; collapsed native editor, safe CP936 1500/3000 limits, explicit RU/EN request, active revision, durable 128-bit counter/readback, no Enter send, duplicate suppression, fresh-VM source restore, stale reply isolation, cancel/late-draft suppression with precise association and independent EXE drafts, denied config, counter carry/exhaustion, pause and timeout without automatic resend')
 '''
 
 
 def main():
+    subprocess.run([str(HERE / 'ChatBridgeReturn.TestHost.exe'), '--compose-tests'],
+                   check=True, timeout=30)
     with tempfile.TemporaryDirectory(prefix='cb-compose-') as temporary:
         directory = Path(temporary)
         addon = build_package.generate_addon(directory / 'Addon')

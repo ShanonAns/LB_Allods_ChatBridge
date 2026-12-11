@@ -56,18 +56,19 @@ local function pending(expected,confirmed)
   local saved=displayState()
   assert(saved.provider==confirmed and saved.providerRequested==expected,'pending selection replaced the confirmed provider')
   assert(type(saved.providerRequestRevision)=='string' and #saved.providerRequestRevision>0,'pending selection lost its durable request revision')
+  assert(type(saved.providerRequestId)=='string' and #saved.providerRequestId==32 and saved.providerRequestId:match('^[0-9a-f]+$'),'pending selection lost its independent durable request ID')
   return saved.providerRequestRevision
 end
 local function cleared(confirmed)
   local saved=displayState()
   assert(saved.provider==confirmed,'service acknowledgement stored the wrong confirmed provider')
-  assert(saved.providerRequested==nil and saved.providerRequestRevision==nil,'service acknowledgement left the selection locked pending')
+  assert(saved.providerRequested==nil and saved.providerRequestRevision==nil and saved.providerRequestId==nil,'service acknowledgement left the selection locked pending')
 end
 local function requests()
   local result={}
   for _,value in ipairs(logs) do
-    local revision,provider=value:match('^CBRETURN|PROVIDER|([%w_-]+)|([a-z]+)$')
-    if revision then result[#result+1]={revision=revision,provider=provider} end
+    local revision,provider,requestId=value:match('^CBRETURN|PROVIDER|([%w_-]+)|([a-z]+)|([0-9a-f]+)$')
+    if revision then result[#result+1]={revision=revision,provider=provider,requestId=requestId} end
   end
   return result
 end
@@ -76,15 +77,20 @@ local function requestNext(expected,confirmed)
   settings();currentCaption(names[confirmed])
   click('ProviderNext')
   local revision=pending(expected,confirmed);local sent=requests()
-  assert(#sent>0 and sent[#sent].revision==revision and sent[#sent].provider==expected,'service request did not match its durable pending selection')
+  assert(#sent>0 and sent[#sent].revision==revision and sent[#sent].provider==expected and sent[#sent].requestId==displayState().providerRequestId,'service request did not match its durable pending selection/ID')
   assert(type(displayState().providerRequestElapsed)=='number','service request did not persist its fallback elapsed time')
   assert(not w.SettingsTitle.visible and not w.ReaderInput.visible and not w.ReaderClose.visible and not w.ComposeInput.visible,'service request left a hidden editor open')
   return revision
 end
-local function acknowledge(revision,provider)
+local function acknowledge(revision,provider,requestId)
   sequence=sequence+1
+  if requestId==nil then
+    local saved=displayState();local context=saved.providerNoticeContext
+    if saved.providerRequestRevision==revision then requestId=saved.providerRequestId
+    elseif type(context)=='table' and context.requestRevision==revision then requestId=context.requestId end
+  end
   deliverFeedSnapshot{revision='provider-ack-'..sequence,publishedAtMs=clockMs,
-    providerAckRevision=revision,provider=provider}
+    providerAckRevision=revision,providerAckRequestId=requestId,provider=provider}
 end
 
 -- Legacy saved switch warnings cannot outlive a fresh, connected helper on
@@ -220,6 +226,38 @@ load();assert(pending('google','google')==revision,'unrelated acknowledgement cl
 settings();currentCaption('Google');click('Settings')
 acknowledge(revision,'google');cleared('google')
 settings();currentCaption('Google');assert(w.ProviderNext.enabled==true,'successful acknowledgement did not unlock provider selection')
+
+-- Two explicit choices can use one unchanged helper snapshot: A times out,
+-- then B is clicked before another receipt. A late ACK must not consume B.
+for _,lateNotice in ipairs({false,true}) do
+  providerFresh({capture=false,auto=false})
+  local originalRevision=requestNext('google','mymemory')
+  local firstId=displayState().providerRequestId
+  clockMs=clockMs+90000;events.EVENT_SECOND_TIMER();cleared('mymemory')
+  assert(displayState().providerNoticeContext.requestId==firstId,'A timeout lost its independent receipt identity')
+  local nextRevision=requestNext('free','mymemory')
+  local secondId=displayState().providerRequestId
+  assert(nextRevision==originalRevision and secondId~=firstId,'two choices on one snapshot reused their request ID or changed the test snapshot')
+  local requestCount=#requests()
+  acknowledge(originalRevision,'google',firstId)
+  assert(pending('free','google')==nextRevision and displayState().providerRequestId==secondId,'A late ACK from the same snapshot consumed B')
+  load();assert(pending('free','google')==nextRevision and displayState().providerRequestId==secondId,'VM reload confused A receipt with B pending')
+  CBReturnData.providerAckRevision=nextRevision;CBReturnData.providerAckRequestId=nil;load()
+  assert(pending('free','google')==nextRevision,'legacy ACK without an ID consumed a modern B request')
+  CBReturnData.providerAckRevision='wrong-snapshot';CBReturnData.providerAckRequestId=secondId;load()
+  assert(pending('free','google')==nextRevision,'correct B ID with the wrong snapshot consumed B')
+  if lateNotice then
+    clockMs=clockMs+90000;events.EVENT_SECOND_TIMER();cleared('google')
+    local context=displayState().providerNoticeContext
+    assert(context.requestRevision==nextRevision and context.requestId==secondId,'B timeout did not retain both receipt keys')
+    acknowledge(originalRevision,'google',firstId)
+    assert(displayState().providerNotice=='timeout' and displayState().providerNoticeContext.requestId==secondId,'A late ACK cleared B timeout notice from the same snapshot')
+  end
+  acknowledge(nextRevision,'free',secondId);cleared('free')
+  assert(displayState().providerNotice==nil and displayState().providerNoticeContext==nil,'exact B ACK did not clear its own active request/notice')
+  assert(#requests()>=requestCount,'late ACK processing discarded recorded request evidence')
+  for _,sent in ipairs(requests()) do assert(sent.requestId==firstId or sent.requestId==secondId,'late ACK processing created a third request identity') end
+end
 
 -- Feed commits keep an already-open settings/search UI in the same VM. A
 -- pending target cannot become the actual provider until a helper snapshot.
@@ -391,7 +429,7 @@ for _,scenario in ipairs({
 }) do
   providerFresh({capture=false,noClock=scenario.noClock})
   revision=requestNext('google','mymemory')
-  CBReturnData.provider='google';CBReturnData.providerAckRevision=revision
+  CBReturnData.provider='google';CBReturnData.providerAckRevision=revision;CBReturnData.providerAckRequestId=displayState().providerRequestId
   if scenario.timestamp~=nil then CBReturnData.publishedAtMs=scenario.timestamp end
   load();cleared('google')
   assert(displayState().providerNotice==nil and displayState().providerNoticeContext==nil,
@@ -416,19 +454,20 @@ assert(displayState().providerNotice=='timeout' and w.ServiceAlert.visible and t
 
 print('PASS: legacy timeout/failed startup recovery on fresh same-provider helper receipts, safe lease/connection gates, context validation, and in-place expanded/compact notice-only repaint.')
 print('PASS: persisted timeout/submission-failure contexts, same-snapshot protection, paused manual reload, newer healthy recovery and exact fresh late receipts retaining real service errors/warnings.')
-print('PASS: helper-confirmed provider labels, durable separate pending target, exact-revision acknowledgements, rejection warnings and unlocked recovery.')
+print('PASS: helper-confirmed provider labels, durable separate pending target, exact request-ID/revision acknowledgements, rejection warnings and unlocked recovery.')
+print('PASS: same-snapshot A timeout/B retry keep distinct persisted IDs across reload; late A, missing-ID and wrong-revision ACKs preserve active B and its timeout notice; exact B ACK unlocks without a third request identity.')
 print('PASS: repeated full provider cycles, rejected DeepSeek advances after reload, and DeepSeek error/pause receipts unlock the next choice.')
 print('PASS: fixed-period live provider receipt feed with paused capture/disabled auto-refresh, reopened settings and focused search preserved in the same VM, no premature service change or duplicate request, released editors/search and preserved unsubmitted Chinese draft.')
 print('PASS: bounded 90-second provider switch timeout across repeated managed reloads and unavailable wall clock, visible unconfirmed-switch guidance naming the actual provider and assistant without a false connection-failure warning, and reselectable provider.')
 '''
 
 
-def main():
+def run_lua_fixture():
     with tempfile.TemporaryDirectory(prefix='cb-provider-') as temporary:
         directory = Path(temporary)
         addon = build_package.generate_addon(directory / 'Addon')
         prefix = test_display.HARNESS.split("CBReturnData={revision='fixture'", 1)[0]
-        reader_setup = test_reader.HARNESS.split('-- Stable source IDs', 1)[0]
+        reader_setup = test_reader.HARNESS.split('-- Observe the actual production layout closure', 1)[0]
         values = {
             '__FORM__': test_display.widget_expression(addon / 'MainForm.(WidgetForm).xdb'),
             '__BRIDGE__': fixture.literal((addon / 'Bridge.lua').as_posix()),
@@ -449,6 +488,12 @@ def main():
         path = directory / 'provider.lua'
         path.write_text(script, encoding='ascii')
         subprocess.run([str(fixture.COMPILER), str(path)], check=True)
+
+
+def main():
+    subprocess.run([str(Path(__file__).resolve().parent / 'ChatBridgeReturn.TestHost.exe'),
+                    '--provider-switch-tests'], check=True, timeout=30)
+    run_lua_fixture()
 
 
 if __name__ == '__main__':

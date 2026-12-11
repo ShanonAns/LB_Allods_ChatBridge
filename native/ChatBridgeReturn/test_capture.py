@@ -140,14 +140,39 @@ do
   assert(count('SESSION')==0,'session binding exceeded the five-second rate')
   CBReturnCaptureTick()
   assert(#logs==1 and logs[1]=='CBRETURN|SESSION|fixture|fixture-1','session binding did not use the exact anonymous startup identity')
+  -- No replay is needed after resume/restart: an accepted rich payload may
+  -- leave the pair window before the next tick. Its binding must come first.
+  CBReturnData.capture=false;clear();for i=1,5 do CBReturnCaptureTick() end
+  CBReturnData.revision='newHelper';CBReturnData.capture=true;clear()
+  rich('first payload after resume',77);rich('second payload same publication',77);flush()
+  assert(count('SESSION')==1 and count('CHAT6')==2 and logs[1]=='CBRETURN|SESSION|newHelper|fixture-1'
+    and logs[2]:match('^CBRETURN|CHAT6|fixture%-1|'), 'first payload overtook the new binding or repeated it')
+  CBReturnData.revision='nextPublication';clear();rich('new helper still running',77);flush()
+  assert(count('SESSION')==1 and count('CHAT6')==1 and logs[1]=='CBRETURN|SESSION|nextPublication|fixture-1',
+    'helper restart without an observed capture=false transition lost the first payload binding')
+  CBReturnData.publicationSession=string.rep('b',32);clear();rich('same revision on a different publisher',77);flush()
+  assert(count('SESSION')==1 and logs[1]=='CBRETURN|SESSION|nextPublication|fixture-1','publisher rollover reused a prior binding')
+  flush();CBReturnData.revision='recoverLog';clear()
+  local realLog=common.LogInfo;local failOnce=true
+  common.LogInfo=function(level,value)
+    if failOnce and value:match('^CBRETURN|SESSION|') then failOnce=false;return false end
+    return realLog(level,value)
+  end
+  rich('one message while session log was unavailable',77);flush()
+  assert(count('CHAT6')==0,'a transient SESSION write failure permitted an unbound payload')
+  CBReturnCaptureTick();assert(count('CHAT6')==1 and logs[1]=='CBRETURN|SESSION|recoverLog|fixture-1','recovered binding did not replay its one pending payload in order')
+  CBReturnCaptureTick();assert(count('CHAT6')==1,'binding retry duplicated the pending payload')
+  common.LogInfo=realLog;flush();CBReturnData.capture=false;CBReturnData.publicationSession=nil
   for revision=1,150 do
+    CBReturnData.capture=true
     CBReturnData.revision='helperRun'..revision;clear()
     for i=1,5 do CBReturnCaptureTick() end
     assert(#logs==1 and logs[1]=='CBRETURN|SESSION|helperRun'..revision..'|fixture-1','persistent capture session expired, changed or retained the prior helper revision')
   end
   for _,invalid in ipairs({'','unsafe_revision','unsafe-revision','unsafe|payload','unsafe\nline',string.rep('a',81),123,true,{}}) do
     CBReturnData.revision=invalid;clear();for i=1,5 do CBReturnCaptureTick() end
-    assert(count('SESSION')==0,'unsafe/non-string helper revision entered the session envelope')
+    rich('must remain unbound',77);flush()
+    assert(count('SESSION')==0 and count('CHAT6')==0,'unsafe/non-string helper revision emitted a binding or unbound body')
   end
   CBReturnData.revision=nil;clear();for i=1,5 do CBReturnCaptureTick() end
   assert(count('SESSION')==0,'missing revision entered the session envelope')
@@ -249,7 +274,158 @@ clear()
 plain('different plain',77);rich('different rich',77);flush()
 assert(#records()==2,'different text without objects deduplicated')
 clear()
-plain('prefix link tail',5)
+-- Object pairs need matching text, not merely an object somewhere in the rich
+-- event. Exercise both delivery orders, exact rendered/name-only forms and
+-- repeats while all identity fields and the 500ms pairing window are shared.
+do
+  local name='[Equipment]'
+  local prefix,suffix='selling ',' now'
+  local visible=prefix..name..suffix
+  local rendered=prefix..string.char(0xA1,0xBE,0xCE,0xEF,0xC6,0xB7,0xA3,0xBA)..name..string.char(0xA1,0xBF)..suffix
+  local function equipment()
+    events.EVENT_CHAT_MESSAGE_WITH_OBJECTS{sender='Fixture',chatType=5,recipient='PairPeer',messages={
+      [0]={text=prefix},[2]={item={GetText=function() return name end}},[4]={text=suffix},
+    }}
+  end
+  local function equipmentPlain(body) plain(body,5,'Fixture','PairPeer') end
+  for _,richFirst in ipairs({false,true}) do
+    for _,different in ipairs({'different follow-up',prefix..'[Other equipment]'..suffix}) do
+      clear()
+      if richFirst then equipment() else equipmentPlain(different) end
+      milliseconds=milliseconds+100
+      if richFirst then equipmentPlain(different) else equipment() end
+      flush();local rows=records()
+      assert(#rows==2,'100ms object event swallowed a different plain body')
+      local bodies={};for _,row in ipairs(rows) do bodies[row.body]=true end
+      assert(bodies[hex(rendered)] and bodies[hex(different)],'different object/plain bodies were changed')
+    end
+    for _,body in ipairs({visible,rendered}) do
+      clear();local firstTime=milliseconds
+      if richFirst then equipment() else equipmentPlain(body) end
+      milliseconds=milliseconds+100
+      if richFirst then equipmentPlain(body) else equipment() end
+      flush();local rows=records()
+      assert(#rows==1 and rows[1].body==hex(rendered) and rows[1].spans~=nil,'same object sentence did not pair with rich data')
+      assert(rows[1].capturedAtMs==expectedTime(firstTime),'object pair lost its first event timestamp')
+      equipmentPlain(body);flush();rows=records()
+      assert(#rows==2 and rows[2].body==hex(body),'one object pair consumed a second plain event')
+    end
+    clear()
+    if richFirst then equipment();equipment() else equipmentPlain(visible);equipmentPlain(visible) end
+    milliseconds=milliseconds+100
+    if richFirst then equipmentPlain(visible);equipmentPlain(visible) else equipment();equipment() end
+    flush();local rows=records()
+    assert(#rows==2 and rows[1].body==hex(rendered) and rows[2].body==hex(rendered)
+      and rows[1].seq~=rows[2].seq,'object pairing suppressed consecutive same-source same-text events')
+  end
+  -- Q01/Q02: compare actual CHAT6 and preview identities, not just row counts.
+  -- Run every scenario even when a baseline fails an earlier scenario.
+  do
+    local failures,observed={},{}
+    local previousObserver=CBReturnCaptureObserver
+    CBReturnCaptureObserver=function(value) observed[#observed+1]=value end
+    local function begin() clear();observed={};return milliseconds end
+    local function step(ms) milliseconds=milliseconds+(ms or 100) end
+    local function verify(label,wanted,force)
+      if force~=false then flush() end
+      local rows=records()
+      local good=#rows==#wanted and #observed==#wanted
+      local result={}
+      for index,row in ipairs(rows) do
+        local expected,observer=wanted[index],observed[index]
+        local kind=row.body==hex(rendered) and 'equipment' or row.body==hex(visible) and 'literal' or row.body
+        result[#result+1]=kind..'@'..row.capturedAtMs
+        good=good and expected~=nil and row.body==hex(expected[1]) and row.capturedAtMs==expectedTime(expected[2])
+          and (row.spans~=nil)==(expected[1]==rendered or expected[3]==true) and (index==1 or row.seq>rows[index-1].seq)
+          and observer~=nil and observer.id==row.session..':'..row.seq and observer.sourceId==hex(observer.id) and observer.orig==row.body
+          and expectedTime(observer.capturedAtMs)==row.capturedAtMs
+      end
+      local detail=label..': count='..#rows..', observed='..#observed..', '..table.concat(result,', ')
+      print((good and 'PASS ' or 'FAIL ')..detail)
+      if not good then failures[#failures+1]=detail end
+    end
+    for _,who in ipairs({'Fixture','OtherSender'}) do
+      local t=begin();equipment();step();plain('heal now',5,who,'PairPeer')
+      verify('Q01 urgent sentence, sender='..who,{{rendered,t},{'heal now',t+100}})
+    end
+    local t=begin();equipment();step();equipmentPlain(visible);step();rich(visible,5,'Fixture','PairPeer');step();equipmentPlain(rendered)
+    verify('Q02 future exact partners beat an earlier projection',{{rendered,t},{visible,t+100}})
+    t=begin();plain('A',77);step();rich('B',77);step();plain('B',77);step();rich('A',77)
+    verify('Q02 interleaved exact pairs follow first observation',{{'A',t},{'B',t+100}})
+    if mode~='timer' then
+      t=begin();equipment();step(400);equipmentPlain(visible)
+      step(100);CBReturnCaptureTick() -- Equipment's window is closed; plain literal's is still open.
+      step(100);rich(visible,5,'Fixture','PairPeer')
+      verify('Q02 weak evidence waits for both exact windows',{{rendered,t},{visible,t+400}})
+    end
+    -- A valid exact counterpart is eligible at 499 ms, not at 500 ms.
+    if mode~='timer' then
+      t=begin();plain('edge-499');step(499);rich('edge-499')
+      verify('Q02 exact at 499 ms',{{'edge-499',t}})
+      t=begin();rich('edge-500');step(500);plain('edge-500')
+      verify('Q02 opposite sources independent at 500 ms',{{'edge-500',t},{'edge-500',t+500}})
+    end
+    -- Different rich bodies can have one display projection. Without exact
+    -- evidence, preserve all the independently observed messages.
+    t=begin();equipment();step();equipmentPlain(visible);step()
+    events.EVENT_CHAT_MESSAGE_WITH_OBJECTS{sender='Fixture',chatType=5,recipient='PairPeer',messages={
+      [0]={text=prefix},[2]={medal={GetText=function() return name end}},[4]={text=suffix},
+    }}
+    local medal=prefix..string.char(0xA1,0xBE,0xB3,0xC9,0xBE,0xCD,0xA3,0xBA)..name..string.char(0xA1,0xBF)..suffix
+    verify('Q02 ambiguous object projection leaves independent events',{{rendered,t},{visible,t+100},{medal,t+200,true}})
+    t=begin();plain('before-notice');step();events.EVENT_GLOBAL_NOTICE{msg='middle-notice'};step();rich('before-notice')
+    verify('Q02 ready nonpaired notice respects prior chat slot',{{'before-notice',t},{'middle-notice',t+100}})
+    -- No explicit flush, Feed, or additional event is needed to approve a
+    -- lone rich message once a normal second event closes the pair window.
+    t=begin();rich('rich-on-normal-tick');step(1000);CBReturnCaptureTick()
+    verify('Q02 normal second event approves waiting rich',{{'rich-on-normal-tick',t}},false)
+    CBReturnCaptureObserver=previousObserver
+    assert(#failures==0,table.concat(failures,'\n'))
+  end
+  -- A name projection can also be a separate literal sentence. Prefer its
+  -- exact counterpart even when an older projected candidate is waiting.
+  local function textEcho() rich(visible,5,'Fixture','PairPeer') end
+  for _,objectFirst in ipairs({false,true}) do
+    clear()
+    if objectFirst then equipment() else textEcho() end
+    milliseconds=milliseconds+100
+    if objectFirst then textEcho() else equipment() end
+    milliseconds=milliseconds+100;equipmentPlain(visible)
+    milliseconds=milliseconds+100;equipmentPlain(rendered)
+    flush();local rows=records()
+    assert(#rows==2,'earlier rich projection stole a later exact-body counterpart')
+    assert(rows[objectFirst and 1 or 2].body==hex(rendered) and rows[objectFirst and 2 or 1].body==hex(visible),
+      'interleaved rich pairs changed observed message order or bodies')
+    clear()
+    local firstTime=milliseconds
+    equipmentPlain(objectFirst and rendered or visible)
+    milliseconds=milliseconds+100;local secondTime=milliseconds
+    equipmentPlain(objectFirst and visible or rendered)
+    milliseconds=milliseconds+100;equipment()
+    milliseconds=milliseconds+100;textEcho()
+    flush();rows=records()
+    assert(#rows==2,'earlier plain projection stole a later exact-body counterpart')
+    assert(rows[objectFirst and 1 or 2].body==hex(rendered) and rows[objectFirst and 2 or 1].body==hex(visible)
+      and rows[1].capturedAtMs==expectedTime(firstTime) and rows[2].capturedAtMs==expectedTime(secondTime),
+      'exact-body selection lost first-observation order or counterpart timestamps in interleaved pairs')
+  end
+  -- Equal evidence consumes only the earliest observation, leaving the next
+  -- identical source event available for its own exact/projected counterpart.
+  for _,body in ipairs({visible,rendered}) do
+    clear();local firstTime=milliseconds;equipmentPlain(body)
+    milliseconds=milliseconds+100;local secondTime=milliseconds;equipmentPlain(body)
+    milliseconds=milliseconds+100;equipment()
+    milliseconds=milliseconds+100;equipment()
+    flush();local rows=records()
+    assert(#rows==2 and rows[1].body==hex(rendered) and rows[2].body==hex(rendered)
+      and rows[1].capturedAtMs==expectedTime(firstTime) and rows[2].capturedAtMs==expectedTime(secondTime),
+      'equal-strength candidates lost FIFO pairing or independent repeated events')
+  end
+  print('PASS: exact-body precedence over projections, two interleaved pairs in both source/candidate orders and equal-strength FIFO pairing')
+  print('PASS: exact one-to-one object/plain pairing in both orders, 100ms different-body retention, same-source repeats and first-event timestamps')
+end
+clear()
+plain('prefix[Item][Medal]tail',5)
 events.EVENT_CHAT_MESSAGE_WITH_OBJECTS{sender='Fixture',chatType=5,messages={
   [4]={text='tail'},[2]={item={GetText=function() return '[Item]' end}},
   [0]={text='prefix'},[3]={medal={GetText=function() return '[Medal]' end}},
@@ -883,7 +1059,7 @@ assert(#observed==1 and observed[1].id==all[1].session..':'..all[1].seq and obse
 clear()
 local opaque=setmetatable({},{__tostring=function() error('opaque identity converted to an address') end})
 events.EVENT_CHAT_MESSAGE_WITH_OBJECTS{sender='Peer',chatType=CHAT_TYPE_WHISPER,shard='ShardB',senderUniqueId=opaque,recipientUniqueId='bad|id',messages={[0]={text='identity-in'}}}
-all=records();assert(#all==1 and all[1].direction=='in' and all[1].kind=='whisper' and all[1].senderUnique=='' and all[1].recipientUnique=='' and all[1].shard==hex('ShardB'),'opaque/invalid ID leaked or incoming sender shard/direction lost')
+flush();all=records();assert(#all==1 and all[1].direction=='in' and all[1].kind=='whisper' and all[1].senderUnique=='' and all[1].recipientUnique=='' and all[1].shard==hex('ShardB'),'opaque/invalid ID leaked or incoming sender shard/direction lost')
 clear()
 events.EVENT_CHAT_MESSAGE{sender='Mine',msg='metadata-bound',chatType=2,isEcho=true,recipient=string.rep('A',239)..string.char(0xD6,0xD0)..'TAIL',shard=string.rep('B',250),senderUniqueId=string.rep('C',129)}
 flush();all=records();assert(#all==1 and all[1].recipient==hex(string.rep('A',239)) and all[1].shard==hex(string.rep('B',240)) and all[1].senderUnique=='','identity boundary split CP936 or exceeded bounds')
@@ -1061,7 +1237,7 @@ medalsLib={GetMedalInfo=function(id) assert(id==7001);return {name='Real medal',
 clear();events.EVENT_AVATAR_MEDAL_FINISHED{id=7001}
 all=records();assert(#all==1 and all[1].spans:match(',7001,1800000000123,123456,2$'),'achievement event lost typed ID')
 clear();events.EVENT_CHAT_MESSAGE_WITH_OBJECTS{sender='MedalPeer',chatType=5,messages={[0]={medal=linkedObject(7001,VAL_OBJ_TYPE_MEDAL)}}}
-all=records();assert(#all==1 and all[1].spans:match(',7001,1800000000123,123456,2$'),'linked achievement lost typed ID')
+flush();all=records();assert(#all==1 and all[1].spans:match(',7001,1800000000123,123456,2$'),'linked achievement lost typed ID')
 clear();events.EVENT_MEMBER_MEDAL_FINISHED{id=7001,avatarName='Mate'}
 assert(#records()==1 and records()[1].who==hex('Mate'),'party achievement attribution lost')
 -- Social state notifications only query documented getters. Loaded-list false

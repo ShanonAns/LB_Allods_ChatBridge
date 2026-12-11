@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -17,19 +17,39 @@ public sealed class Row {
     public string direction,recipient,shard,senderUnique,recipientUnique,kind,translationState,sourceId,session,nativeStyle,nativeClass;
     public long order,capturedAtMs;public int channel=-1,attempts;public bool automatic;public DateTime queuedUtc;
     public Row Clone() {return (Row)MemberwiseClone();}
+    Row encodedFields;string encodedLine;
+    internal bool TryEncoded(out string line) {
+        Row p=encodedFields;line=encodedLine;
+        // Only persisted fields participate. A mutable row (or its cloned update)
+        // must pass the same byte/metadata validation again if any field changes.
+        return p!=null&&p.id==id&&p.who==who&&p.original==original&&p.chinese==chinese&&p.objects==objects&&p.translatedObjects==translatedObjects&&p.order==order&&p.capturedAtMs==capturedAtMs&&p.channel==channel&&p.direction==direction&&p.recipient==recipient&&p.shard==shard&&p.senderUnique==senderUnique&&p.recipientUnique==recipientUnique&&p.kind==kind&&p.translationState==translationState&&p.sourceId==sourceId&&p.session==session&&p.nativeStyle==nativeStyle&&p.nativeClass==nativeClass;
+    }
+    internal void CacheEncoded(string line) {Row fields=Clone();fields.encodedFields=null;fields.encodedLine=null;encodedFields=fields;encodedLine=line;}
 }
 public sealed class ReaderOptions {
     public int historyLimit=80;
     public bool social,progress,partyLoot;
 }
 public sealed class GameDraft {
-    public readonly string Id,Text,Gbk,Language;
-    public readonly DateTime CreatedUtc;
+    public readonly string Id,Text,Gbk,Language,ComposeRequestId;
+    public const int LifetimeSeconds=90;
+    public readonly DateTime CreatedUtc,ExpiresUtc;
+    readonly Stopwatch lifetime=Stopwatch.StartNew();long expiresGameMs;
     public GameDraft(string text):this(text,"ru") {}
-    public GameDraft(string text,string language) {
-        Language=TranslationServices.NormalizeGameLanguage(language);
+    public GameDraft(string text,string language):this(text,language,null) {}
+    public GameDraft(string text,string language,string composeRequestId) {
+        if(composeRequestId!=null&&!Regex.IsMatch(composeRequestId,@"\A[a-f0-9]{32}\z"))throw new IOException("中文发言标识无效。");
+        ComposeRequestId=composeRequestId;Language=TranslationServices.NormalizeGameLanguage(language);
         Text=TranslationServices.ValidateGameDraft(text,Language);Gbk=Bridge.HexDraft(Text);
-        Id=Guid.NewGuid().ToString("N");CreatedUtc=DateTime.UtcNow;
+        Id=Guid.NewGuid().ToString("N");CreatedUtc=DateTime.UtcNow;ExpiresUtc=CreatedUtc.AddSeconds(LifetimeSeconds);
+    }
+    internal bool CanPublish(ComposeStatus compose) {return ComposeRequestId==null||compose!=null&&compose.Id==ComposeRequestId&&compose.State=="ready"&&compose.DraftRevision==Id&&compose.Language==Language;}
+    internal long RemainingMs(DateTime utc) {return Math.Max(0,Math.Min(Bridge.UnixMilliseconds(ExpiresUtc)-Bridge.UnixMilliseconds(utc),LifetimeSeconds*1000L-lifetime.ElapsedMilliseconds));}
+    internal long GameDeadline(bool clockConfirmed,long gameNow,long remaining) {
+        // Bind once per draft, including when the first calibrated heartbeat arrives late.
+        // Re-reading or republishing the same ID never starts a new lease.
+        if(expiresGameMs==0&&clockConfirmed&&remaining>0&&gameNow>0&&gameNow<=ChatObjects.MaximumSafeInteger-remaining)expiresGameMs=gameNow+remaining;
+        return expiresGameMs;
     }
 }
 public static class Bridge {
@@ -39,6 +59,7 @@ public static class Bridge {
     public const int MaximumHistoryRows=80;
     public const int MaximumRoutineHistoryRows=16,MaximumCombatHistoryRows=8;
     const int MaximumInitialBytes=200000;
+    static readonly string PublicationSession=Guid.NewGuid().ToString("N");static long publicationSequence;
     const string Descriptor="AddonDesc.(UIAddon).xdb",ArchivedDescriptor="AddonDesc.(UIAddon).xdb.LB-disabled";
     public sealed class InstallRecord { public string backup,legacy; public bool feed; }
     public static readonly Encoding GameEncoding = Encoding.GetEncoding(936);
@@ -63,16 +84,23 @@ public static class Bridge {
     public static void Atomic(string path, string content) {
         Plain(Path.GetDirectoryName(path));
         if (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException("数据文件不能是链接。");
-        string temp=path+"."+Guid.NewGuid().ToString("N")+".new";
-        File.WriteAllText(temp,content,new UTF8Encoding(false));
-        if(File.Exists(path)) File.Replace(temp,path,path+".previous");
-        else File.Move(temp,path);
+        WriteAtomicFile(path,new UTF8Encoding(false).GetBytes(content??""));
     }
     public static void AtomicBytes(string path,byte[] content) {
         Plain(Path.GetDirectoryName(path));
         if(File.Exists(path)&&(File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)throw new IOException("插件文件不能是链接。");
-        string temp=path+"."+Guid.NewGuid().ToString("N")+".new";File.WriteAllBytes(temp,content);
-        if(File.Exists(path))File.Replace(temp,path,path+".previous");else File.Move(temp,path);
+        WriteAtomicFile(path,content);
+    }
+    static void WriteAtomicFile(string path,byte[] bytes) {
+        string temp=path+"."+Guid.NewGuid().ToString("N")+".new";bool owned=false;
+        try {
+            using(var stream=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)) {owned=true;stream.Write(bytes,0,bytes.Length);}
+            if(File.Exists(path))File.Replace(temp,path,path+".previous");else File.Move(temp,path);
+            owned=false;
+        }finally {
+            // Delete only the file actually created by this call; never mask the original error.
+            if(owned)try {File.Delete(temp);}catch(IOException) {}catch(UnauthorizedAccessException) {}
+        }
     }
     static bool OwnedMarker(string directory) {
         string marker=Path.Combine(directory,"cbreturn-owned.txt");Plain(directory);
@@ -264,7 +292,7 @@ public static class Bridge {
         lua.Append("}");
     }
     public static long UnixMilliseconds(DateTime value) {return (long)(value.ToUniversalTime()-new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc)).TotalMilliseconds;}
-    public static string Publish(string root, IList<Row> rows, bool capture, bool auto, int refreshSeconds=3, int gameFontSize=22, long settingsRevision=0, GameDraft draft=null,ComposeStatus compose=null,ServiceStatus service=null,IList<int> observedChannels=null,IList<int> hiddenChannels=null,long channelRevision=0,long highlightRevision=0,bool highlightEnabled=false,string highlightKeywords="",string highlightColor="gold",int queueCount=0,int queueCapacity=200,int oldestWaitSeconds=0,string queueState=null,bool showTimestamp=false,bool showChannel=true,bool showNickname=true,bool assistantConnected=false,long processingStartedAtMs=0,IList<Row> retainedRows=null,bool gameClockConfirmed=false,long gamePublishedAtMs=0,int historyLimit=MaximumHistoryRows,ReaderOptions notifications=null,string provider=TranslationServices.DefaultProvider,string providerAckRevision=null,ReaderClipboardStatus clipboard=null) {
+    public static string Publish(string root, IList<Row> rows, bool capture, bool auto, int refreshSeconds=3, int gameFontSize=22, long settingsRevision=0, GameDraft draft=null,ComposeStatus compose=null,ServiceStatus service=null,IList<int> observedChannels=null,IList<int> hiddenChannels=null,long channelRevision=0,long highlightRevision=0,bool highlightEnabled=false,string highlightKeywords="",string highlightColor="gold",int queueCount=0,int queueCapacity=200,int oldestWaitSeconds=0,string queueState=null,bool showTimestamp=false,bool showChannel=true,bool showNickname=true,bool assistantConnected=false,long processingStartedAtMs=0,IList<Row> retainedRows=null,bool gameClockConfirmed=false,long gamePublishedAtMs=0,int historyLimit=MaximumHistoryRows,ReaderOptions notifications=null,string provider=TranslationServices.DefaultProvider,string providerAckRevision=null,ReaderClipboardStatus clipboard=null,string providerAckRequestId=null) {
         string target=Addon(root);Plain(target);
         if(!OwnedMarker(target)) throw new IOException("请先安装 LB_Allods_ChatBridge。");
         DateTime publishedUtc=DateTime.UtcNow;long publishedAtMs=UnixMilliseconds(publishedUtc);
@@ -282,8 +310,12 @@ public static class Bridge {
         if(String.IsNullOrEmpty(provider))provider=TranslationServices.DefaultProvider;
         if(Array.IndexOf(TranslationServices.ProviderIds,provider)<0)throw new IOException("翻译服务无效。");
         if(providerAckRevision!=null&&!Regex.IsMatch(providerAckRevision,@"\A[a-zA-Z0-9_-]{1,80}\z"))throw new IOException("翻译服务确认标识无效。");
+        if(providerAckRequestId!=null&&(providerAckRevision==null||!Regex.IsMatch(providerAckRequestId,@"\A[a-f0-9]{32}\z")))throw new IOException("翻译服务请求确认标识无效。");
         var lua=new StringBuilder("-- Generated data only; never contains API credentials.\nGlobal(\"CBReturnData\",{revision=\""+revision+"\",capture="+(capture?"true":"false")+",auto="+(auto?"true":"false")+",provider=\""+provider+"\",refreshSeconds="+refreshSeconds+",settingsRevision="+settingsRevision.ToString(CultureInfo.InvariantCulture)+",highlightRevision="+highlightRevision.ToString(CultureInfo.InvariantCulture)+",queueState=\""+queueState+"\",queueCount="+queueCount+",queueCapacity="+queueCapacity+",oldestWaitSeconds="+oldestWaitSeconds+",channelRevision="+channelRevision.ToString(CultureInfo.InvariantCulture));
+        long sequence=System.Threading.Interlocked.Increment(ref publicationSequence);if(sequence<=0||sequence>ChatObjects.MaximumSafeInteger)throw new IOException("发布序号已用尽，请重新启动助手。");
+        lua.Append(",publicationSession=\"").Append(PublicationSession).Append("\",publicationSequence=").Append(sequence.ToString(CultureInfo.InvariantCulture));
         if(providerAckRevision!=null)lua.Append(",providerAckRevision=\"").Append(providerAckRevision).Append("\"");
+        if(providerAckRequestId!=null)lua.Append(",providerAckRequestId=\"").Append(providerAckRequestId).Append("\"");
         if(clipboard!=null) {
             if(!Regex.IsMatch(clipboard.Session??"",@"\A[a-f0-9]{32}\z"))throw new IOException("复制会话无效。");
             lua.Append(",clipboardSession=\"").Append(clipboard.Session).Append("\"");
@@ -307,16 +339,19 @@ public static class Bridge {
             if(!Regex.IsMatch(service.State??"",@"\A(error|warning)\z")||String.IsNullOrWhiteSpace(message)||GameDraftEncoding.GetByteCount(message)>500||Regex.IsMatch(message,@"[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]"))throw new IOException("翻译服务状态无效。");
             lua.Append(",serviceState=\"").Append(service.State).Append("\",serviceMessageGbk=\"").Append(Hex(message)).Append("\"");
         }
+        long remaining=draft==null?0:draft.RemainingMs(publishedUtc);if(!capture||remaining<=0||draft!=null&&!draft.CanPublish(compose))draft=null;
         if(draft!=null) {
             if(!Regex.IsMatch(draft.Id,@"\A[a-f0-9]{32}\z")||draft.Gbk.Length>16000)throw new IOException("聊天草稿无法编码，未填入游戏。");
             lua.Append(",gameEncoding=936,draftRevision=\"").Append(draft.Id).Append("\",draftGbk=\"").Append(draft.Gbk).Append("\"");
+            lua.Append(",draftExpiresAtMs=").Append(UnixMilliseconds(draft.ExpiresUtc).ToString(CultureInfo.InvariantCulture));
+            lua.Append(",draftGameExpiresAtMs=").Append(draft.GameDeadline(gameClockConfirmed,gamePublishedAtMs,remaining).ToString(CultureInfo.InvariantCulture));
         }
         if(compose!=null) {
             if(!Regex.IsMatch(compose.Id,@"\A[a-f0-9]{32}\z")||!Regex.IsMatch(compose.State,@"\A(queued|processing|ready|complete|failed|cancelled)\z"))throw new IOException("中文发言状态无效。");
             lua.Append(",composeRequestId=\"").Append(compose.Id).Append("\",composeState=\"").Append(compose.State)
                .Append("\",composeLanguage=\"").Append(TranslationServices.NormalizeGameLanguage(compose.Language))
                .Append("\",composeMessageGbk=\"").Append(Hex(compose.Message)).Append("\",composeInputGbk=\"").Append(String.IsNullOrEmpty(compose.Input)?"":HexDraft(ComposeRequest.ValidateInput(compose.Input))).Append("\"");
-            if(draft!=null&&draft.Id==compose.DraftRevision)lua.Append(",composeDraftRevision=\"").Append(draft.Id).Append("\"");
+            if(draft!=null&&draft.ComposeRequestId==compose.Id&&draft.Id==compose.DraftRevision)lua.Append(",composeDraftRevision=\"").Append(draft.Id).Append("\"");
         }
         lua.Append(",settings={fontSize=").Append(gameFontSize).Append(",showTimestamp=").Append(showTimestamp?"true":"false").Append(",showChannel=").Append(showChannel?"true":"false").Append(",showNickname=").Append(showNickname?"true":"false").Append(",highlightEnabled=").Append(highlightEnabled?"true":"false").Append(",highlightKeywordsGbk=\"").Append(highlightHex).Append("\",highlightColor=\"").Append(highlightColor).Append("\"},rowOrder=\"oldest-first\",rows={\n");
         var ids=new HashSet<string>(StringComparer.Ordinal);var retained=RetainHistory(rows,historyLimit);var encodedRows=new List<string>();
@@ -324,6 +359,7 @@ public static class Bridge {
         for(int i=0;i<retained.Count;i++) {
             Row r=retained[i];if(!ValidRowId(r.id)||!ids.Add(r.id)) {r.id=Guid.NewGuid().ToString("N");ids.Add(r.id);}
             if(r.order<=0||r.order>MaximumRowOrder)r.order=i+1;
+            string cached;if(r.TryEncoded(out cached)) {encodedRows.Add(cached);payloadBytes+=cached.Length;continue;} // emitted row syntax/hex is ASCII only
             if(r.capturedAtMs<0||r.capturedAtMs>ChatObjects.MaximumSafeInteger)throw new IOException("聊天时间无效，未更新游戏文件。");
             string who=Hex(r.who),original=Hex(r.original),chinese=Hex(r.chinese);
             if(who.Length>16000||original.Length>16000||chinese.Length>16000)throw new IOException("译文字段超过安全大小上限，未更新游戏文件。");
@@ -332,7 +368,7 @@ public static class Bridge {
             if(!String.IsNullOrEmpty(r.nativeClass)&&!CaptureProtocol.IsNativeClass(r.nativeClass))throw new IOException("聊天文字颜色无效，未更新游戏文件。");
             string direction=SafeEnum(r.direction,@"\A(in|out|none)\z","none"),kind=SafeEnum(r.kind,@"\A(whisper|player|system|npc|combat)\z",CaptureProtocol.IsNpcChannel(r.channel)?"npc":CaptureProtocol.IsCombatChannel(r.channel)?"combat":CaptureProtocol.IsSystemChannel(r.channel)?"system":"player"),state=SafeEnum(r.translationState,@"\A(original|pending|ready|failed|dropped|paused)\z","original");
             string encoded="{who=\""+who+"\",orig=\""+original+"\",zh=\""+chinese+"\",channel="+r.channel+",id=\""+r.id+"\",order="+r.order.ToString(CultureInfo.InvariantCulture)+",capturedAtMs="+r.capturedAtMs.ToString(CultureInfo.InvariantCulture)+",objects=\""+(r.objects??"")+"\",translatedObjects=\""+(r.translatedObjects??"")+"\",direction=\""+direction+"\",recipient=\""+Hex(BoundedMetadata(r.recipient,240))+"\",shard=\""+Hex(BoundedMetadata(r.shard,240))+"\",senderUnique=\""+Hex(BoundedMetadata(r.senderUnique,256))+"\",recipientUnique=\""+Hex(BoundedMetadata(r.recipientUnique,256))+"\",kind=\""+kind+"\",translationState=\""+state+"\",sourceId=\""+Hex(BoundedMetadata(r.sourceId,256))+"\",session=\""+Hex(BoundedMetadata(r.session,256))+"\""+(String.IsNullOrEmpty(r.nativeStyle)?"":",nativeStyle=\""+r.nativeStyle+"\"")+(String.IsNullOrEmpty(r.nativeClass)?"":",nativeClass=\""+r.nativeClass+"\"")+"},\n";
-            encodedRows.Add(encoded);payloadBytes+=Encoding.UTF8.GetByteCount(encoded);
+            r.CacheEncoded(encoded);encodedRows.Add(encoded);payloadBytes+=encoded.Length;
         }
         // Keep whole newest records. Never shorten text or object identities.
         while(payloadBytes>MaximumInitialBytes&&encodedRows.Count>1) {
@@ -433,11 +469,14 @@ public static class Program {
         try {
             if(args.Length==2&&args[0]=="--install-only") {Bridge.Install(Bridge.Root(args[1]));Console.WriteLine("LB_Allods_ChatBridge installed/upgraded; existing data preserved; no game process started.");return 0;}
             if(args.Length==1&&args[0]=="--history-tests") {HistoryTests.Run();return 0;}
+            if(args.Length==1&&args[0]=="--draft-tests") {HistoryTests.RunDraftLifecycle();return 0;}
+            if(args.Length==1&&args[0]=="--compose-tests") {Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);using(var app=new App(null,false,true))app.RunComposeLifecycleTests();return 0;}
             if(args.Length==1&&args[0]=="--object-tests") {ChatObjectTests.Run();return 0;}
             if(args.Length==1&&args[0]=="--transport-tests") {TransportTests.Run();return 0;}
             if(args.Length==1&&args[0]=="--reader-tests") {ReaderLibraryTests.Run();return 0;}
             if(args.Length==1&&args[0]=="--package-tests") {Distribution.RunPackageTests();return 0;}
             if(args.Length==1&&args[0]=="--discovery-tests") {DiscoveryTests.Run();return 0;}
+            if(args.Length==1&&args[0]=="--provider-switch-tests") {Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);using(var app=new App(null,false,true))app.RunProviderSwitchTests();return 0;}
             if(args.Length==1&&args[0]=="--provider-tests") {TranslationServices.RunTests();return 0;}
             if(args.Length==1&&args[0]=="--cache-tests") {TranslationCache.RunTests();return 0;}
             if(args.Length==1&&args[0]=="--diagnostics-tests") {RuntimeDiagnostics.RunTests();return 0;}
@@ -503,6 +542,49 @@ public static class HistoryTests {
         styled.nativeStyle=null;styled.nativeClass="LogColorLightRed";Bridge.Publish(root,new[]{styled},true,true);read=Bridge.ReadRows(root);
         Check(read.Count==1&&read[0].nativeStyle==null&&read[0].nativeClass=="LogColorLightRed","class-only history field requires a fabricated native filter");
         Console.WriteLine("PASS: independent native filter/class history/restart/class-only roundtrip, no fabricated legacy metadata, invalid metadata atomic rejection and text-preserving invalid-history fallback");
+    }
+    static void PublicationResilienceFixture(string root,string file) {
+        string conflict=Path.Combine(root,"atomic-target"),unrelated=conflict+".another.new";Directory.CreateDirectory(conflict);File.WriteAllText(unrelated,"keep");
+        foreach(bool binary in new[]{false,true}) {bool failed=false;try {if(binary)Bridge.AtomicBytes(conflict,new byte[]{7});else Bridge.Atomic(conflict,"private fixture");}catch(IOException){failed=true;}catch(UnauthorizedAccessException){failed=true;}
+            Check(failed&&File.Exists(unrelated)&&Directory.GetFiles(root,"atomic-target.*.new").Length==1,"Atomic failure leaked its temporary file or removed another writer's file");}
+        var row=new Row{id="cached",original="original",chinese="初稿",order=1};var work=new[]{row};var draft=new GameDraft("1234","en");long gameMs=Bridge.UnixMilliseconds(DateTime.UtcNow.AddHours(8));
+        Bridge.Publish(root,work,true,true,draft:draft);string first=File.ReadAllText(file),a,b;Check(first.Contains("draftGameExpiresAtMs=0")&&row.TryEncoded(out a),"Unknown game clock was invented or the validated row was not cached");
+        Bridge.Publish(root,work,true,true,draft:draft,assistantConnected:true,gameClockConfirmed:true,gamePublishedAtMs:gameMs);string second=File.ReadAllText(file);a=null;b=null;Check(row.TryEncoded(out a),"Encoded row missing");
+        Bridge.Publish(root,work,true,true,draft:draft,assistantConnected:true,gameClockConfirmed:true,gamePublishedAtMs:gameMs+10000);string third=File.ReadAllText(file);Check(row.TryEncoded(out b)&&Object.ReferenceEquals(a,b),"Heartbeat re-encoded an unchanged row");
+        string session=Regex.Match(first,@"publicationSession=""([a-f0-9]{32})""").Groups[1].Value;Func<string,string,long> field=delegate(string data,string key) {return Int64.Parse(Regex.Match(data,key+@"=(\d+)").Groups[1].Value,CultureInfo.InvariantCulture);};
+        Check(session.Length==32&&second.Contains(session)&&third.Contains(session)&&field(first,"publicationSequence")<field(second,"publicationSequence")&&field(second,"publicationSequence")<field(third,"publicationSequence"),"Publication session/sequence changed or repeated");
+        Check(field(second,"draftExpiresAtMs")==Bridge.UnixMilliseconds(draft.ExpiresUtc)&&field(second,"draftGameExpiresAtMs")>gameMs&&field(second,"draftGameExpiresAtMs")<=gameMs+90000&&field(second,"draftGameExpiresAtMs")==field(third,"draftGameExpiresAtMs"),"Heartbeat renewed draft lifetime or lost the bound game clock");
+        row.chinese="新译文";Check(!row.TryEncoded(out b),"Row cache returned stale translation");Bridge.Publish(root,work,false,true,draft:draft);Check(Bridge.ReadRows(root)[0].chinese==row.chinese&&!File.ReadAllText(file).Contains("draftRevision="),"Changed row or paused draft escaped the serializer");
+        row.nativeClass="not-valid";bool invalid=false;try{Bridge.Publish(root,work,true,true);}catch(IOException){invalid=true;}Check(invalid,"Cache skipped revalidation of changed metadata");
+        Console.WriteLine("PASS: per-file atomic cleanup, bounded row encoding reuse and invalidation, monotonic publication session/sequence, fixed draft game/UTC expiry");
+    }
+    public static void RunDraftLifecycle() {
+        string root=Path.Combine(Path.GetTempPath(),"lb-draft-lifecycle-"+Guid.NewGuid().ToString("N"));
+        try {
+            Directory.CreateDirectory(Bridge.Addon(root));File.WriteAllText(Path.Combine(Bridge.Addon(root),"cbreturn-owned.txt"),Bridge.Folder+" draft lifecycle fixture");
+            string file=Path.Combine(Bridge.Addon(root),"Initial.lua"),id=Guid.NewGuid().ToString("N");
+            var draft=new GameDraft("123456","en",id);var compose=new ComposeStatus {Id=id,State="ready",Language="en",Input="123456",Message="ready",DraftRevision=draft.Id};
+            long gameNow=Bridge.UnixMilliseconds(DateTime.UtcNow.AddHours(8));
+            Bridge.Publish(root,new Row[0],true,true,draft:draft,compose:compose,assistantConnected:true,gameClockConfirmed:true,gamePublishedAtMs:gameNow);
+            string payload=File.ReadAllText(file);long gameDeadline=Int64.Parse(Regex.Match(payload,@"draftGameExpiresAtMs=(\d+)").Groups[1].Value,CultureInfo.InvariantCulture);
+            Check(payload.Contains("draftRevision=\""+draft.Id+"\"")&&payload.Contains("composeDraftRevision=\""+draft.Id+"\"")&&gameDeadline>gameNow,"ready exact game draft lost its association/deadline");
+            foreach(string state in new[]{"queued","processing","complete","failed","cancelled"}) {
+                compose.State=state;Bridge.Publish(root,new Row[0],true,true,draft:draft,compose:compose);payload=File.ReadAllText(file);
+                Check(payload.Contains("composeState=\""+state+"\"")&&!payload.Contains("draftRevision=")&&!payload.Contains("draftGbk=")&&!payload.Contains("composeDraftRevision="),"a "+state+" compose still published a fillable old game draft");
+            }
+            compose.State="ready";Bridge.Publish(root,new Row[0],true,true,draft:draft);Check(!File.ReadAllText(file).Contains("draftRevision="),"game draft without its compose became a standalone draft");
+            compose.Id=Guid.NewGuid().ToString("N");Bridge.Publish(root,new Row[0],true,true,draft:draft,compose:compose);Check(!File.ReadAllText(file).Contains("draftRevision="),"old A draft associated with a newer B request");compose.Id=id;
+            compose.DraftRevision=Guid.NewGuid().ToString("N");Bridge.Publish(root,new Row[0],true,true,draft:draft,compose:compose);Check(!File.ReadAllText(file).Contains("draftRevision="),"mismatched draft ID retained old game text");compose.DraftRevision=draft.Id;
+            compose.Language="ru";Bridge.Publish(root,new Row[0],true,true,draft:draft,compose:compose);Check(!File.ReadAllText(file).Contains("draftRevision="),"mismatched language retained a game draft");compose.Language="en";
+            Bridge.Publish(root,new Row[0],true,true,draft:draft,compose:compose,assistantConnected:true,gameClockConfirmed:true,gamePublishedAtMs:gameNow+5000);payload=File.ReadAllText(file);
+            Check(payload.Contains("draftRevision=\""+draft.Id+"\"")&&payload.Contains("draftExpiresAtMs="+Bridge.UnixMilliseconds(draft.ExpiresUtc).ToString(CultureInfo.InvariantCulture))&&payload.Contains("draftGameExpiresAtMs="+gameDeadline.ToString(CultureInfo.InvariantCulture)),"republishing or association checks renewed a draft ID/deadline");
+            var manual=new GameDraft("Independent manual draft","en");compose.State="cancelled";compose.DraftRevision=manual.Id;
+            Bridge.Publish(root,new Row[0],true,true,draft:manual,compose:compose);payload=File.ReadAllText(file);
+            Check(payload.Contains("draftRevision=\""+manual.Id+"\"")&&!payload.Contains("composeDraftRevision="),"stale cancelled compose suppressed or adopted an independent manual draft");
+            Bridge.Publish(root,new Row[0],false,true,draft:manual,compose:compose);Check(!File.ReadAllText(file).Contains("draftRevision="),"paused independent draft escaped capture protection");
+            bool invalid=false;try {new GameDraft("123","en","not-a-compose-id");}catch(IOException) {invalid=true;}Check(invalid,"invalid game compose origin was accepted");
+            Console.WriteLine("PASS: cancelled/terminal/missing/mismatched compose A drafts are omitted, exact ready ID/language association only, independent manual drafts remain fillable without association, pause and original GUID/UTC/game deadlines preserved");
+        } finally {if(Directory.Exists(root))Directory.Delete(root,true);}
     }
     static void ClockSerializationFixture(string root,string file) {
         Bridge.Publish(root,new Row[0],true,true);string payload=File.ReadAllText(file);
@@ -589,7 +671,7 @@ public static class HistoryTests {
             string toggleJson=new JavaScriptSerializer().Serialize(toggles);var savedToggles=new JavaScriptSerializer().Deserialize<UiPreferences>(toggleJson);Check(savedToggles.ShowTimestamp&&!savedToggles.ShowChannel&&!savedToggles.ShowNickname,"reading toggles did not survive preference serialization");
             for(int size=14;size<=30;size+=2) {Bridge.Publish(root,new Row[0],false,true,gameFontSize:size,showTimestamp:true,showChannel:false,showNickname:false);string reading=File.ReadAllText(file);Check(reading.Contains("settings={fontSize="+size+",showTimestamp=true,showChannel=false,showNickname=false"),"valid 14..30 even font or independent reading toggles were normalized away");}
             Bridge.Publish(root,new Row[0],false,true);Check(File.ReadAllText(file).Contains("settings={fontSize=22,showTimestamp=false,showChannel=true,showNickname=true"),"default reading publication changed");
-            NativeStyleHistoryFixture(root,file);ClockSerializationFixture(root,file);
+            NativeStyleHistoryFixture(root,file);ClockSerializationFixture(root,file);PublicationResilienceFixture(root,file);
             Console.WriteLine("PASS: captured event times survive publish/restart without fake legacy timestamps; reading toggle defaults/preferences and 14..30 fonts preserved");
             Console.WriteLine("PASS: old newest-first migration, oldest-first bounded 80-record retention, stable unique row ids, unsafe id rejection, 0..9e15 order metadata, routine/combat retention caps and complete-record 200 KB budgeting, exact 16-digit item identities and safe invalid-field rejection, complete history roundtrip and republish; isolated fixture only");
         } finally {

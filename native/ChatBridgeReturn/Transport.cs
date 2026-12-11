@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
@@ -11,6 +11,15 @@ public sealed class CaptureEvent {
 }
 public sealed class ServiceStatus {
     public string State,Message;
+}
+public sealed class ProviderSwitchRequest {
+    static readonly Regex Wire=new Regex(@"CBRETURN\|PROVIDER\|(?<revision>[A-Za-z0-9_-]{1,80})\|(?<provider>[a-z]+)(?:\|(?<id>[a-f0-9]{32}))?[ \t\r]*$",RegexOptions.Compiled);
+    public string RequestId,Revision,Provider;
+    public static bool TryRead(string line,out ProviderSwitchRequest result) {
+        result=null;if(line==null||line.Length>512)return false;var match=Wire.Match(line);
+        if(!match.Success||Array.IndexOf(TranslationServices.ProviderIds,match.Groups["provider"].Value)<0)return false;
+        result=new ProviderSwitchRequest {RequestId=match.Groups["id"].Success?match.Groups["id"].Value:null,Revision=match.Groups["revision"].Value,Provider=match.Groups["provider"].Value};return true;
+    }
 }
 public sealed class ComposeStatus {
     public string Id,State,Language,Message,Input,DraftRevision;
@@ -338,6 +347,13 @@ public sealed class LogTail {
 namespace ChatBridgeReturn {
 public static class TransportTests {
     static void Check(bool condition,string message) {if(!condition)throw new InvalidOperationException("Transport fixture: "+message);}
+    static void ProviderSwitchProtocol() {
+        string id=new string('a',32),wire="Info: CBRETURN|PROVIDER|fixture_revision-1|google|"+id;ProviderSwitchRequest request;
+        Check(ProviderSwitchRequest.TryRead(wire,out request)&&request.RequestId==id&&request.Revision=="fixture_revision-1"&&request.Provider=="google","modern provider request lost its distinct ID/revision/target");
+        Check(ProviderSwitchRequest.TryRead("CBRETURN|PROVIDER|fixture_revision-1|free\r",out request)&&request.RequestId==null&&request.Provider=="free","legacy provider request compatibility changed");
+        foreach(string invalid in new[]{wire+"|extra",wire.Replace(id,new string('a',31)),wire.Replace(id,new string('A',32)),wire.Replace(id,""),wire.Replace("|google|","|unknown|"),wire.Replace("fixture_revision-1",""),wire.Replace("fixture_revision-1",new string('r',81)),wire+"\nextra"})Check(!ProviderSwitchRequest.TryRead(invalid,out request),"malformed provider request accepted");
+        Console.WriteLine("PASS: independent provider request GUID/revision/target parsing, legacy compatibility and bounded malformed-envelope rejection");
+    }
     static void ComposeProtocol() {
         string id=new string('a',32),prefix="Info: CBRETURN|COMPOSE|"+id+"|en|fixture1|";ComposeRequest item;
         Check(ComposeRequest.TryRead(prefix+Bridge.HexDraft("你好，队伍还有位置吗？"),out item)&&item.Id==id&&item.Language=="en"&&item.Revision=="fixture1"&&item.Input=="你好，队伍还有位置吗？","game-origin Chinese input lost data");
@@ -598,7 +614,7 @@ public static class TransportTests {
         } finally {Directory.Delete(directory,true);}
     }
     public static void Run() {
-        Protocol();TimestampedProtocol();IdentifiedAndImmediate();NativeStyleProtocol();AllPlayerChannels();ComposeProtocol();Buffer();SegmentsAndRetries();RecoverPersistedRows();Languages();OriginalDisplay();Tail();
+        Protocol();TimestampedProtocol();IdentifiedAndImmediate();NativeStyleProtocol();AllPlayerChannels();ProviderSwitchProtocol();ComposeProtocol();Buffer();SegmentsAndRetries();RecoverPersistedRows();Languages();OriginalDisplay();Tail();
         Console.WriteLine("PASS: protocol current/legacy, negative/unknown channels, malformed hex, event id dedupe, repeated text, 3000-message continuity, Chinese original display/mixed-language, player translation scope and original-only categories, overflow/filter/pause counters, lossless UTF16 segmentation, retry limit, partial/truncated/replaced log files");
     }
 }

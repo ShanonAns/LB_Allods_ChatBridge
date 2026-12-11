@@ -19,7 +19,7 @@ from lua51_preflight import compile_lua51
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-VERSION = '1.5.3'
+VERSION = '1.5.4'
 EXE_NAME = 'LB_Allods_ChatBridge-v' + VERSION + '.exe'
 PACKAGE = ROOT / ('build/LB_Allods_ChatBridge-v' + VERSION)
 ADDON = HERE / 'Addon'
@@ -44,6 +44,7 @@ BUTTONS = {
     'ViewNpc': 'NPC', 'ViewCombat': '战斗', 'Routine': '综合显示日常',
     'ReaderUnread': '新消息：0', 'ReaderAllChannels': '全部频道', 'ReaderWhisper': '私聊', 'ReaderChannels': '自定义',
     'ReaderSearch': '搜索', 'ReaderTools': '更多', 'ReaderApply': '应用', 'ReaderClose': '关闭',
+    'ReaderStatus': '连接详情', 'ReaderHelp': '帮助', 'ReaderReset': '退出筛选', 'ReaderDraft': '查看译文',
     'ReaderCopyOriginal': '复制原文', 'ReaderCopyTranslation': '复制译文', 'ReaderCopyBoth': '复制全部',
     'ReaderCopyName': '复制名字', 'ReaderPeer': '查看此人消息', 'ReaderFriend': '加好友',
     'ReaderIgnore': '屏蔽', 'ReaderInvite': '邀请组队',
@@ -198,7 +199,7 @@ def generate_addon(destination):
 <userAddonInfo><name href="AddonName.txt"/><description href="AddonDescription.txt"/><author>LB</author><version>''' + VERSION + '''</version><apiVersion>18000000</apiVersion><useCommonScripts>true</useCommonScripts></userAddonInfo>
 <ScriptFileRefs><Item href="Initial.lua"/><Item href="ChatCapture.lua"/><Item href="Bridge.lua"/></ScriptFileRefs><Form href="MainForm.(WidgetForm).xdb"/></UIAddon>''')
     write('AddonName.txt', '巫师之怒聊天翻译 ' + VERSION, 'utf-16')
-    write('AddonDescription.txt', '版本：' + VERSION + '。需同时开启“巫师之怒翻译同步”。提供聊天翻译、中文发言与物品展示；请保持电脑端翻译助手运行，并开启用户插件日志。Alt＋鼠标拖动标题移动，拖动右下角调整大小；发言需手动发送。', 'utf-16')
+    write('AddonDescription.txt', '版本：' + VERSION + '。需同时开启“巫师之怒翻译同步”。提供原文预览、聊天翻译、紧凑阅读、中文发言与物品展示；请保持电脑端翻译助手运行，并开启用户插件日志。Alt＋鼠标拖动标题移动，拖动右下角调整大小；发言需手动发送。', 'utf-16')
     write('cbreturn-owned.txt', 'LB_Allods_ChatBridge ' + VERSION + ' official Lua file bridge; no native module.\n')
     initial = 'Global("CBReturnData",{revision="empty",capture=false,auto=false,provider="mymemory",refreshSeconds=3,settingsRevision=0,channelRevision=0,observedChannels={},hiddenChannels={},rows={}})\n'
     write('Initial.lua', initial)

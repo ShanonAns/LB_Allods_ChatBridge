@@ -112,14 +112,21 @@ end
 currentGameSession()
 persistCaptureState()
 local eventGameSession=nil
-local session=tostring(data.revision or "empty"):gsub("[^%w_-]",""):sub(1,48).."-"..generation
+local session=tostring(data.revision or "empty"):gsub("[^A-Za-z0-9]",""):sub(1,48)
+if session=="" then session="empty" end
+session=session.."-"..generation
 -- A durable capture VM keeps its identity while data.revision advances. Bind
 -- that anonymous identity to the current helper run; no player content crosses.
+local boundRevision,boundPublisher
 local function reportSession()
   local revision=data.revision
-  if data.capture==true and type(revision)=="string" and #revision<=80
-    and revision:match("^[A-Za-z0-9]+$") and #session<=80
-    and session:match("^[A-Za-z0-9]+%-%d+$") then log("SESSION|"..revision.."|"..session) end
+  if data.capture~=true then boundRevision,boundPublisher=nil,nil;return end
+  if type(revision)=="string" and #revision<=80 and revision:match("^[A-Za-z0-9]+$")
+    and #session<=80 and session:match("^[A-Za-z0-9]+%-%d+$") then
+    local ok,result=pcall(function() return common.LogInfo("common","CBRETURN|SESSION|"..revision.."|"..session) end)
+    if ok and result~=false then boundRevision,boundPublisher=revision,data.publicationSession;return true end
+    return false
+  end
 end
 -- The official common time APIs return Unix milliseconds. The relative
 -- timer below is only for pair expiry and must never become a chat timestamp.
@@ -196,10 +203,10 @@ local nativeClasses={LogColorWhite=true,LogColorBlack=true,LogColorLightGreen=tr
 local function nativeClass(value,channel)
   return messageKind(channel)~="player" and nativeClasses[value] and value or nil
 end
-local function emit(item)
+local function writePayload(item)
   sequence=sequence+1
   local prefix=session.."|"..sequence.."|"..item.channel
-  if not data.capture then log("SEEN2|"..prefix);return end
+  if data.capture~=true then log("SEEN2|"..prefix);return end
   if #item.body==0 then failure("empty");return end
   if #item.body>8000 then failure("oversize");return end
   local who=item.who
@@ -230,52 +237,130 @@ local function emit(item)
     ..(explicitClass and ("|"..explicitClass) or ""))
   local observer=type(_G)=="table" and rawget(_G,"CBReturnCaptureObserver")
   if type(observer)=="function" then
-    pcall(observer,{id=session..":"..sequence,channel=item.channel,who=who,body=item.body,
-      direction=direction,recipient=recipient,shard=shard,kind=kind,capturedAtMs=capturedAtMs,gameSession=loginSession,nativeStyle=nativeStyleKey,nativeClass=explicitClass})
+    -- v2 display fields use the exact Feed CP936-hex contract. body/gameSession
+    -- remain raw compatibility aliases; objects intentionally stay Feed-only.
+    pcall(observer,{protocol=2,encoding="cp936-hex",capture=true,
+      publicationSession=data.publicationSession,publicationSequence=data.publicationSequence,
+      id=session..":"..sequence,sourceId=hex(session..":"..sequence),channel=item.channel,
+      who=hex(who),orig=hex(item.body),body=item.body,direction=direction,
+      recipient=hex(recipient),shard=hex(shard),session=hex(loginSession),kind=kind,
+      capturedAtMs=capturedAtMs,gameSession=loginSession,nativeStyle=nativeStyleKey,nativeClass=explicitClass})
   end
 end
-local pending={}
-local flushProgress
-local previousTime=0
-local function flush(force)
-  local time=now()
-  local retained={}
-  for _,item in ipairs(pending) do
-    if force or time<previousTime or time-item.time>=500 then
-      if not item.emitted then emit(item) end
-    else retained[#retained+1]=item end
+-- Only needed if the local logging API explicitly fails while binding. Rows
+-- never leave memory or cross a pause, publisher change or snapshot change.
+local bindQueue
+local function drainBound()
+  local waiting=bindQueue
+  if not waiting then return end
+  if data.capture~=true or waiting.revision~=data.revision or waiting.publisher~=data.publicationSession
+    or waiting.stamp~=data.publicationSequence then bindQueue=nil;return end
+  if boundRevision~=data.revision or boundPublisher~=data.publicationSession then return end
+  bindQueue=nil;for _,item in ipairs(waiting) do writePayload(item) end
+end
+local function emit(item)
+  if data.capture~=true then boundRevision,boundPublisher,bindQueue=nil,nil,nil;writePayload(item);return end
+  -- A restarted helper tails at EOF. Bind the publication before its first
+  -- payload even if capture stayed enabled throughout the helper restart.
+  if boundRevision==nil or boundRevision~=data.revision or boundPublisher~=data.publicationSession then
+    local receipt=reportSession()
+    if receipt==nil then return end -- an invalid publication cannot bind any payload
+    if not receipt then
+      if not bindQueue or bindQueue.revision~=data.revision or bindQueue.publisher~=data.publicationSession
+        or bindQueue.stamp~=data.publicationSequence then
+        bindQueue={revision=data.revision,publisher=data.publicationSession,stamp=data.publicationSequence}
+      end
+      if #bindQueue<64 and #item.body>0 and #item.body<=8000 then bindQueue[#bindQueue+1]=item
+      else failure("session_queue") end
+      return
+    end
   end
-  pending=retained
-  previousTime=time
+  if bindQueue then drainBound() end
+  writePayload(item)
+end
+-- A slot is the first observation, not the time when its pairing completes.
+-- Drain only a decided prefix so a later ready event can never steal its place.
+local pairing={queue={},window=500,capacity=256,time=0}
+local flushProgress
+function pairing.opposite(first,second)
+  return not first.ready and not second.ready and first.source~=second.source
+    and first.envelope==second.envelope and first.gameSession==second.gameSession
+    and math.abs(first.time-second.time)<pairing.window
+end
+function pairing.projected(first,second)
+  return not first.noProjection and not second.noProjection and first.body~=second.body
+    and (first.pairBody==second.body or second.pairBody==first.body) and pairing.opposite(first,second)
+end
+function pairing.projection(first)
+  for index=2,#pairing.queue do
+    local other=pairing.queue[index]
+    if pairing.projected(first,other) then
+      local plain,rich=first,other
+      if first.pairBody==other.body then plain,rich=other,first end
+      -- The same label can represent different rendered objects (e.g. item
+      -- and medal). Do not consume an ambiguous plain event as a weak echo.
+      for _,rival in ipairs(pairing.queue) do
+        if rival.body~=rich.body and pairing.projected(plain,rival) then plain.noProjection=true;break end
+      end
+      if not plain.noProjection then return index end
+      if plain==first then return end
+    end
+  end
+end
+function pairing.resolve(first,second)
+  local result=first.source=="rich" and first or second
+  result.capturedAtMs=first.capturedAtMs;result.time=first.time;result.ready=true
+  return result
+end
+local function flush(force,time,login)
+  time=time or now()
+  -- A reset clock or a different login seals the old window without sorting
+  -- its contents by time. Ordinary same-login Feed revisions do not seal it.
+  force=force or time<pairing.time or login~=nil and pairing.login~=nil and login~=pairing.login
+  pairing.time=time;if login~=nil then pairing.login=login end
+  local queue=pairing.queue
+  while queue[1] do
+    local first=queue[1]
+    if not first.ready and not force and time-first.time<pairing.window then break end
+    local index=not first.ready and pairing.projection(first)
+    if index then
+      local other=queue[index]
+      -- An exact event may still arrive for the younger endpoint after the
+      -- older one expires. Keep weak pairs provisional until both close.
+      if not force and time-other.time<pairing.window then break end
+      table.remove(queue,index);first=pairing.resolve(first,other)
+    end
+    table.remove(queue,1);emit(first)
+  end
 end
 Global("CBReturnFlushCapture",function()
   flush(true);if flushProgress then flushProgress(true) end
   currentGameSession();persistCaptureState()
 end)
-local function accept(item)
-  flush(false)
-  item.time=now()
-  -- Only match an opposite event source once. Same-source repetitions survive.
-  for i,other in ipairs(pending) do
-    if item.source~=other.source and item.envelope==other.envelope and item.gameSession==other.gameSession
-      and math.abs(item.time-other.time)<500
-      and (item.body==other.body or item.objects or other.objects) then
-      table.remove(pending,i)
-      if not other.emitted then
-        if other.capturedAtMs>0 then item.capturedAtMs=other.capturedAtMs end
-        emit(item)
+local function accept(item,time,login)
+  time=time or ((item.capturedAtMs or 0)>0 and item.capturedAtMs or clock)
+  login=login or item.gameSession;item.time=time
+  flush(false,time,login)
+  local queue=pairing.queue
+  if not item.ready then
+    for index,other in ipairs(queue) do
+      if other.body==item.body and pairing.opposite(other,item) then
+        queue[index]=pairing.resolve(other,item);flush(false,time,login);return
       end
-      return
     end
   end
-  if item.source=="rich" then emit(item);item.emitted=true end
-  if #pending>=256 then
-    local oldest=table.remove(pending,1)
-    if not oldest.emitted then emit(oldest) end
-  end
-  pending[#pending+1]=item
+  -- Under pressure keep an undecided oldest event as independent rather than
+  -- guess a weak pairing. Both the queue and the strict <500 ms match stay bounded.
+  if #queue>=pairing.capacity then emit(table.remove(queue,1)) end
+  queue[#queue+1]=item
+  flush(false,time,login)
 end
-local function identity(p,source,body,objects,spans,capturedAtMs)
+local function ordered(item)
+  local login=eventGameSession or currentGameSession()
+  item.ready=true;item.gameSession=item.gameSession or login
+  accept(item,now(),login)
+end
+local function identity(p,source,body,pairBody,spans,capturedAtMs)
   local channel=tonumber(p.chatType) or -1
   if channel~=math.floor(channel) or math.abs(channel)>999999999 then channel=-1 end
   local who=text(p.sender)
@@ -309,7 +394,7 @@ local function identity(p,source,body,objects,spans,capturedAtMs)
     end)
     if ok and matched then nativeStyleKey="players_spouse" end
   end
-  return {channel=channel,who=who,body=body,source=source,objects=objects,spans=spans,capturedAtMs=capturedAtMs,
+  return {channel=channel,who=who,body=body,source=source,pairBody=pairBody,spans=spans,capturedAtMs=capturedAtMs,
     nativeStyle=nativeStyleKey,
     gameSession=eventGameSession or currentGameSession(),
     direction=(kind=="player" or kind=="whisper") and (p.isEcho==true and "out" or "in") or "none",
@@ -319,26 +404,30 @@ end
 local function plain(p,capturedAtMs)
   if type(p)~="table" then return end
   local body=text(p.msg)
-  if body~="" then accept(identity(p,"plain",body,false,nil,capturedAtMs)) end
+  if body~="" then accept(identity(p,"plain",body,nil,nil,capturedAtMs)) end
 end
 local function rich(p,capturedAtMs)
   if type(p)~="table" or type(p.messages)~="table" then return end
   local indices={}
   for index in pairs(p.messages) do if type(index)=="number" and index>=0 and index==math.floor(index) then indices[#indices+1]=index end end
   table.sort(indices)
-  local parts,objects,spans,size={},false,{},0
-  local function append(value) parts[#parts+1]=value;size=size+#value end
+  -- Compare plain echoes with the exact text/object-name projection, without
+  -- our added item/medal labels. Object presence is not pairing evidence.
+  local parts,pairParts,spans,size={},{},{},0
+  local function append(value,pairValue)
+    parts[#parts+1]=value;pairParts[#pairParts+1]=pairValue or value;size=size+#value
+  end
   for _,index in ipairs(indices) do
     local part=p.messages[index]
     if type(part)=="table" then
       if part.text then append(text(part.text)) end
       for _,kind in ipairs({"item","medal"}) do
         if part[kind] then
-          objects=true
           local ok,value=pcall(function() return part[kind]:GetText() end)
           if ok then
             local label=kind=="item" and itemOpen or medalOpen
-            local formatted=label..text(value)..objectClose
+            local name=text(value)
+            local formatted=label..name..objectClose
             if #spans<32 then
               local itemId,world,play="0","0","0"
               itemId,world,play=itemLink(part[kind],kind=="medal")
@@ -346,14 +435,14 @@ local function rich(p,capturedAtMs)
                 color=kind=="item" and itemColor(part[kind]) or "00000000",
                 itemId=itemId,world=world,play=play,objectKind=kind=="medal" and itemId~="0" and 2 or nil}
             end
-            append(formatted)
+            append(formatted,name)
           else failure("object_text") end
         end
       end
     end
   end
   local body=table.concat(parts)
-  if body~="" then accept(identity(p,"rich",body,objects,spans,capturedAtMs)) end
+  if body~="" then accept(identity(p,"rich",body,table.concat(pairParts),spans,capturedAtMs)) end
 end
 local function emote(p,capturedAtMs)
   if type(p)~="table" then return end
@@ -361,11 +450,11 @@ local function emote(p,capturedAtMs)
   local who=""
   if object and object.GetName and p.id then local ok,value=pcall(object.GetName,p.id);if ok then who=text(value) end end
   -- -10001 and -10002 are internal event categories, not official CHAT_TYPE values.
-  emit({channel=-10001,who=who,body=body,capturedAtMs=capturedAtMs})
+  ordered({channel=-10001,who=who,body=body,capturedAtMs=capturedAtMs})
 end
 local function notice(p,capturedAtMs)
   if type(p)~="table" then return end
-  local body=text(p.msg);if body~="" then emit({channel=-10002,who="GM",body=body,capturedAtMs=capturedAtMs}) end
+  local body=text(p.msg);if body~="" then ordered({channel=-10002,who="GM",body=body,capturedAtMs=capturedAtMs}) end
 end
 
 -- sysChatChannel names are the native ChatLog categories. Important warning/
@@ -443,7 +532,7 @@ local function originalEvent(channel,who,body,capturedAtMs,spans,source,loginSes
     item.source=source or "unit"
     item.envelope="npc:"..channel.."\30"..item.who
     accept(item)
-  else emit(item) end
+  else ordered(item) end
 end
 local function unitMessage(p,capturedAtMs)
   if type(p)~="table" then return end
@@ -1226,17 +1315,18 @@ end)
 -- Bridge owns the single timer registration for this addon.
 Global("CBReturnCaptureTick",function()
   clock=clock+1000
-  if clock%5000==0 then reportSession() end
-  currentGameSession()
+  if clock%5000==0 or bindQueue then reportSession() end
+  if bindQueue then drainBound() end
+  local login=currentGameSession()
   local progressOk=pcall(flushProgress);if not progressOk then failure("progress_timer") end
   -- No extra combat subscriptions: cap only existing client-text combat events.
   -- The skipped count stays in combat, so a hidden combat view stays quiet.
   if combatDropped>0 and data.capture then
     local omitted=string.char(213,189,182,183,208,197,207,162,185,253,182,224,163,172,210,209,202,161,194,212)
-    emit({channel=-10200,who="",body=omitted.." "..combatDropped.." "..string.char(204,245),capturedAtMs=captureTime()})
+    ordered({channel=-10200,who="",body=omitted.." "..combatDropped.." "..string.char(204,245),capturedAtMs=captureTime()})
   end
   combatCount,combatDropped=0,0
-  local ok=pcall(flush,false);if not ok then failure("timer") end
+  local ok=pcall(flush,false,nil,login);if not ok then failure("timer") end
 end)
 log("CAPTURE_READY|"..session)
 reportSession()

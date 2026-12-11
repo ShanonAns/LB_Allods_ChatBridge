@@ -54,7 +54,16 @@ local readingViews={
 local readingButtons,readingKeys={},{}
 for _,entry in ipairs(readingViews) do readingButtons[entry.button]=entry.key;readingKeys[entry.key]=true end
 local function asciiFold(value)
-  return (value:gsub("[A-Z]",function(letter) return string.char(letter:byte()+32) end))
+  local result,index={},1
+  while index<=#value do
+    local lead,trail=value:byte(index),value:byte(index+1)
+    if lead>=129 and lead<=254 and trail and trail>=64 and trail<=254 and trail~=127 then
+      result[#result+1]=value:sub(index,index+1);index=index+2
+    else
+      result[#result+1]=lead>=65 and lead<=90 and string.char(lead+32) or value:sub(index,index);index=index+1
+    end
+  end
+  return table.concat(result)
 end
 local function decodeHighlightKeywords(hex)
   if type(hex)~="string" or #hex>2600 or #hex%2~=0 or hex:find("[^%x]") then return nil end
@@ -127,6 +136,7 @@ local function loadSettings(source)
   if validProvider(source.providerRequested) and type(source.providerRequestRevision)=="string"
     and #source.providerRequestRevision<=80 and source.providerRequestRevision:match("^[%w_-]+$") then
     settings.providerRequested=source.providerRequested;settings.providerRequestRevision=source.providerRequestRevision
+    if type(source.providerRequestId)=="string" and #source.providerRequestId==32 and not source.providerRequestId:find("[^0-9a-f]") then settings.providerRequestId=source.providerRequestId end
     settings.providerRequestElapsed=math.floor(number(source.providerRequestElapsed,0,0,90))
     settings.providerRequestStartedAtMs=number(source.providerRequestStartedAtMs,0,0,9007199254740991)
   end
@@ -138,6 +148,7 @@ local function loadSettings(source)
       and type(context.snapshotRevision)=="string" and #context.snapshotRevision>=1
       and #context.snapshotRevision<=80 and context.snapshotRevision:match("^[%w_-]+$") then
       settings.providerNoticeContext={requestRevision=context.requestRevision,snapshotRevision=context.snapshotRevision}
+      if type(context.requestId)=="string" and #context.requestId==32 and not context.requestId:find("[^0-9a-f]") then settings.providerNoticeContext.requestId=context.requestId end
     end
   end
   if type(source.theme)=="string" and themeUi[source.theme] then
@@ -195,7 +206,7 @@ if type(declareGlobal)=="function" then pcall(declareGlobal,"CBReturnItemIconMem
 local function composeId(value)
   return type(value)=="string" and #value==32 and not value:find("[^%x]")
 end
-local compose={open=false,language="ru",counter={0,0,0,0},pendingId=nil,lastId=nil,cancelledId=nil,state=nil,elapsed=0}
+local compose={open=false,language="ru",counter={0,0,0,0},pendingId=nil,lastId=nil,cancelledId=nil,state=nil,elapsed=0,pendingSession=nil,acknowledged=false}
 local composeConfigOk,composeSaved=pcall(userMods.GetGlobalConfigSection,COMPOSE_SECTION)
 if composeConfigOk and type(composeSaved)=="table" then
   compose.open=composeSaved.open==true
@@ -208,20 +219,40 @@ if composeConfigOk and type(composeSaved)=="table" then
       compose.counter[index]=value
     end
   elseif composeSaved.counter~=nil then composeConfigOk=false end
-  for _,name in ipairs({"pendingId","lastId","cancelledId"}) do
+  for _,name in ipairs({"pendingId","lastId","cancelledId","pendingSession"}) do
     if composeId(composeSaved[name]) then compose[name]=composeSaved[name] end
   end
+  compose.acknowledged=composeSaved.acknowledged==true
+end
+function compose.gameClock()
+  local ok,world,play=pcall(function() return mission.GetWorldTimeMs(),mission.GetPlayTimeMs() end)
+  if not ok or type(world)~="number" or type(play)~="number" or world~=world or play~=play
+    or world%1~=0 or play%1~=0 or play<0 or world<play or world<=0 or world>9007199254740991 then return nil end
+  return world-play,play
+end
+for _,name in ipairs({"pendingGameEpoch","pendingGamePlay"}) do
+  local value=type(composeSaved)=="table" and composeSaved[name] or nil
+  if type(value)=="number" and value==value and value%1==0 and value>=0 and value<=9007199254740991 then compose[name]=value end
+end
+function compose.sameGame()
+  if compose.pendingGameEpoch~=nil and compose.pendingGamePlay~=nil then
+    local epoch,play=compose.gameClock()
+    return epoch~=nil and math.abs(epoch-compose.pendingGameEpoch)<=2000 and play>=compose.pendingGamePlay
+  end
+  return compose.runtimePendingId==compose.pendingId
 end
 local function saveCompose()
   if not composeConfigOk then return false end
-  local record={open=compose.open,language=compose.language,elapsed=compose.elapsed,counter={unpack(compose.counter)},pendingId=compose.pendingId,lastId=compose.lastId,cancelledId=compose.cancelledId}
+  local record={open=compose.open,language=compose.language,elapsed=compose.elapsed,counter={unpack(compose.counter)},pendingId=compose.pendingId,lastId=compose.lastId,cancelledId=compose.cancelledId,pendingSession=compose.pendingSession,acknowledged=compose.acknowledged,pendingGameEpoch=compose.pendingGameEpoch,pendingGamePlay=compose.pendingGamePlay}
   local ok,result=pcall(userMods.SetGlobalConfigSection,COMPOSE_SECTION,record)
   local verifyOk,verified=pcall(userMods.GetGlobalConfigSection,COMPOSE_SECTION)
   if not ok or result==false or not verifyOk or type(verified)~="table" or type(verified.counter)~="table" then return false end
   for index=1,4 do if verified.counter[index]~=record.counter[index] then return false end end
   return verified.pendingId==record.pendingId and verified.lastId==record.lastId and verified.cancelledId==record.cancelledId
+    and verified.pendingSession==record.pendingSession and verified.acknowledged==record.acknowledged
+    and verified.pendingGameEpoch==record.pendingGameEpoch and verified.pendingGamePlay==record.pendingGamePlay
 end
-local function reserveComposeId()
+local function reserveComposeId(providerOnly)
   if not composeConfigOk then return nil end
   local nextCounter={unpack(compose.counter)}
   local index=4
@@ -230,25 +261,45 @@ local function reserveComposeId()
   nextCounter[index]=nextCounter[index]+1
   compose.counter=nextCounter
   local id=string.format("%08x%08x%08x%08x",unpack(nextCounter))
-  compose.pendingId=id;compose.lastId=id
-  if not saveCompose() then compose.pendingId=nil;return nil end
+  if not providerOnly then
+    compose.pendingId=id;compose.lastId=id
+    compose.pendingSession=composeId(data.publicationSession) and data.publicationSession or nil
+    compose.pendingGameEpoch,compose.pendingGamePlay=compose.gameClock();compose.runtimePendingId=id
+    compose.acknowledged=false
+  end
+  if not saveCompose() then if not providerOnly then compose.pendingId=nil end;return nil end
   return id
 end
 local composeStates={queued=true,processing=true,ready=true,complete=true,failed=true,cancelled=true}
 if compose.pendingId then compose.state="queued" end
+function compose.finish(state)
+  if compose.pendingId and (state=="disconnected" or state=="timeout")
+    and (not compose.pendingSession or compose.pendingSession==data.publicationSession)
+    and type(data.revision)=="string" and #data.revision<=80 and data.revision:match("^[A-Za-z0-9]+$") then
+    log("COMPOSE_CANCEL|"..compose.pendingId.."|"..data.revision)
+  end
+  if compose.pendingId then compose.cancelledId=compose.pendingId end
+  compose.pendingId=nil;compose.pendingSession=nil;compose.acknowledged=false
+  compose.pendingGameEpoch=nil;compose.pendingGamePlay=nil;compose.runtimePendingId=nil
+  compose.state=state;compose.elapsed=0;compose.waitingReason=nil
+end
 function compose.sync()
   local previousState,previousPending=compose.state,compose.pendingId
-  if composeId(data.composeRequestId) and data.composeRequestId==compose.lastId and composeStates[data.composeState] then
-    compose.state=data.composeRequestId==compose.cancelledId and "cancelled" or data.composeState
+  local sameHelper=not compose.pendingSession or data.publicationSession==compose.pendingSession
+  if compose.pendingId and (not sameHelper or not compose.sameGame()) then compose.finish("disconnected") end
+  if compose.pendingId and composeId(data.composeRequestId) and data.composeRequestId==compose.pendingId and composeStates[data.composeState] then
+    compose.acknowledged=true;compose.state=data.composeState
     if memory.text==nil and type(data.composeInputGbk)=="string" then
       local restored=draftBytes(data.composeInputGbk)
       if restored and #restored<=3000 then memory.text=restored end
     end
-    if compose.state=="complete" or compose.state=="failed" or compose.state=="cancelled" then compose.pendingId=nil;compose.elapsed=0 end
+    if compose.state=="complete" or compose.state=="failed" or compose.state=="cancelled" then
+      compose.pendingId=nil;compose.pendingSession=nil;compose.elapsed=0;compose.waitingReason=nil
+      compose.pendingGameEpoch=nil;compose.pendingGamePlay=nil;compose.runtimePendingId=nil
+    end
   end
-  if compose.pendingId and not data.capture then
-    compose.cancelledId=compose.pendingId;compose.pendingId=nil;compose.state="cancelled";compose.elapsed=0
-  end
+  if compose.pendingId and not data.capture then compose.finish("cancelled")
+  elseif compose.pendingId and type(compose.connectionReady)=="function" and not compose.connectionReady() then compose.finish("disconnected") end
   local changed=previousState~=compose.state or previousPending~=compose.pendingId
   if changed then saveCompose() end
   return changed
@@ -294,6 +345,13 @@ local function statusBytes(hex)
   end
   return value
 end
+function compose.withPreview(message)
+  local value=type(compose.previewText)=="function" and compose.previewText() or ""
+  if value=="" then return message end
+  local at,count=1,0
+  while at<=#value and count<32 do local lead=value:byte(at);at=at+(lead>=129 and lead<=254 and at<#value and 2 or 1);count=count+1 end
+  return message.."\n"..bytes("D2EBCEC4D4A4C0C03A20")..value:sub(1,at-1)..(at<=#value and "..." or "")
+end
 local function composeMessage()
   local states={
     queued="D2D1CCE1BDBBA3ACB5C8B4FDB7ADD2EB",
@@ -302,19 +360,26 @@ local function composeMessage()
     complete="D2D1CCEEC8EBA3ACC7EBCAD6B6AFB7A2CBCD",
     failed="B7ADD2EBCAA7B0DCA3ACC7EBD6D8CAD4",
     cancelled="D2D1C8A1CFFBB5C8B4FD",
-    timeout="B5C8B4FDB3ACCAB1A3ACC7EBC8A1CFFBBAF3D6D8CAD4",
+    timeout="B5C8B4FDD2D1BDE1CAF8A3ACD6D0CEC4D2D1B1A3C1F4A3BBC7EBB0B4D0E8D6D8CAD4A1A3",
     invalid="C7EBCAE4C8EBD3D0D0A7D6D0CEC4A3ACD7EEB6E0203135303020D7D6",
     inactive="C7EBCFC8D4DA2045584520B5E3BBF7BFAACABCB7ADD2EB",
+    unconfirmed="C1ACBDD3CEB4C8B7C8CFA3ACD6D0CEC4D2D1B1A3C1F4A3ACC9D0CEB4CCE1BDBBA1A3",
+    disconnected="B5C8B4FDD2D1BDE1CAF8A3ACD6D0CEC4D2D1B1A3C1F4A3BBC7EBB0B4D0E8D6D8CAD4A1A3",
     unavailable="CAE4C8EBBFF2D4DDB2BBBFC9D3C3",
     savefailed="C7EBC7F3B1A3B4E6CAA7B0DCA3ACCEB4CCE1BDBB",
     enter="C7EBB5E3BBF7A1B0B7ADD2EBB2A2CCEEC8EBA1B1",
   }
+  if compose.state=="queued" and not compose.acknowledged then return bytes("D2D1CCE1BDBBA3ACB5C8D6FACAD6C8B7C8CFA1A3") end
+  if compose.state=="ready" and compose.waitingReason then
+    local reasons={closed="D2EBCEC4D2D1BAC3A3ACB4F2BFAAD3CECFB7C1C4CCECC0B8BCB4BFC9CCEEC8EBA1A3",occupied="D4ADC9FACAE4C8EBBFF2D2D1D3D0C4DAC8DDA3ACB1A3C1F4CFD6D3D0CEC4D7D6A1A3",clock="D2EBCEC4D2D1BAC3A3ACB5C8B4FDCAB1D6D3C8B7C8CFA1A3"}
+    if reasons[compose.waitingReason] then return compose.withPreview(bytes(reasons[compose.waitingReason])) end
+  end
   local message=bytes(states[compose.state] or "CAE4C8EBD6D0CEC4A3ACD1A1D4F1D3EFD1D4BAF3B7ADD2EB")
   if data.composeRequestId==compose.lastId and data.composeState==compose.state and composeStates[compose.state] and type(data.composeMessageGbk)=="string" then
     local supplied=statusBytes(data.composeMessageGbk)
     if supplied then message=supplied end
   end
-  return message
+  return compose.withPreview(message)
 end
 -- Fit plain CP936 status text to its own full-width row. Explicit character
 -- boundaries keep service explanations readable without splitting a DBCS byte
@@ -353,6 +418,16 @@ local function nativeChatInput()
   end)
   return ok and input or nil
 end
+-- Compare native WStrings, without narrowing the player's existing text to
+-- CP936. An IME edit may exist only in the widget or only in the model.
+function compose.emptyNativeDraftInput(edit)
+  if not edit then return false end
+  local ok,empty=pcall(function()
+    local model=mission.GetChatInput();local blank=ws("")
+    return blank~=nil and blank~=false and type(model)=="table" and model.text==blank and edit:GetText()==blank
+  end)
+  return ok and empty==true
+end
 local function verifyDraft()
   local attempt=draftAttempt
   if not attempt then return end
@@ -367,18 +442,39 @@ local function verifyDraft()
     draftAttempt=nil;log("DRAFT_FAILED|"..attempt.revision)
   end
 end
+function compose.ownsDraft()
+  if data.composeDraftRevision==nil then return true end
+  return data.composeDraftRevision==data.draftRevision and composeId(data.composeRequestId)
+    and compose.pendingId==data.composeRequestId and data.composeState=="ready" and compose.sameGame()
+    and (not compose.pendingSession or compose.pendingSession==data.publicationSession)
+    and (data.composeLanguage==nil or data.composeLanguage==compose.language)
+    and type(compose.connectionReady)=="function" and compose.connectionReady()
+end
+function compose.previewText()
+  if data.composeDraftRevision and compose.ownsDraft() then return draftBytes(data.draftGbk) or "" end
+  return ""
+end
+function compose.wait(reason)
+  if data.composeDraftRevision and compose.waitingReason~=reason then compose.waitingReason=reason;compose.repaint=true end
+end
 local function applyDraft()
   if draftAttempt then
     draftAttempt.elapsed=draftAttempt.elapsed+1;verifyDraft();return
   end
   local revision=data.draftRevision
   if type(revision)~="string" or #revision~=32 or revision:find("[^%x]") or revision==draftSeen then return end
-  if data.composeDraftRevision==revision and composeId(data.composeRequestId) and data.composeRequestId==compose.cancelledId then
-    -- Consume a cancelled result too, so starting a later request cannot make
-    -- this older draft eligible again after the next VM reload.
+  local fresh=compose.draftFresh()
+  if fresh==false or not compose.ownsDraft() then
+    -- An expired/cancelled ID must never become eligible on clock rollback,
+    -- a replayed feed, or the next VM reload. Do not retain its text.
     draftSeen=revision
     if draftConfigOk then pcall(userMods.SetGlobalConfigSection,DRAFT_SECTION,{revision=revision}) end
     log("DRAFT_FAILED|"..revision);return
+  end
+  if fresh==nil then
+    compose.wait("clock")
+    if draftWaiting~=revision then draftWaiting=revision;log("DRAFT_WAITING|"..revision) end
+    return
   end
   local raw=draftBytes(data.draftGbk)
   if data.gameEncoding~=936 or not draftConfigOk or not raw or type(mission)~="table" or type(mission.SetChatInputText)~="function" or type(mission.GetChatInput)~="function" then draftSeen=revision;log("DRAFT_FAILED|"..revision);return end
@@ -386,7 +482,8 @@ local function applyDraft()
   -- active. Wait for the player's normal chat shortcut before changing it.
   -- Hidden/protected forms must never be mistaken for a successful fill.
   local edit=nativeChatInput()
-  if not edit then
+  if not compose.emptyNativeDraftInput(edit) then
+    compose.wait(edit and "occupied" or "closed")
     if draftWaiting~=revision then draftWaiting=revision;log("DRAFT_WAITING|"..revision) end
     return
   end
@@ -399,13 +496,24 @@ local function applyDraft()
   local verifyOk,verified=pcall(userMods.GetGlobalConfigSection,DRAFT_SECTION)
   if not saveOk or saveResult==false or not verifyOk or type(verified)~="table" or verified.revision~=revision then log("DRAFT_FAILED|"..revision);return end
   local ok,result=pcall(function()
+    -- Config readback can invoke native code. Check the current editor again
+    -- immediately before its one model write; a changed editor wins the race.
+    edit=nativeChatInput()
+    if not compose.emptyNativeDraftInput(edit) or compose.draftFresh()~=true or not compose.ownsDraft() then return false end
+    compose.waitingReason=nil
     local text=ws(raw)
     draftAttempt={revision=revision,text=text,elapsed=0}
     if mission.SetChatInputText(text,0)==false then return false end
-    -- Sync the already-active native edit as well: a model-only change need
-    -- not emit an UpdateStyle event for ordinary prefix-free text. SetText
-    -- follows its normal chat_input_changed/ApplyInput path, never Enter.
-    edit:SetText(text)
+    -- Some clients sync the edit immediately, others have only changed the
+    -- model. Only mirror our exact model into a still-empty visible editor.
+    edit=nativeChatInput();if not edit then return false end
+    local model=mission.GetChatInput();local visible=edit:GetText()
+    if type(model)~="table" or model.text~=text then return false end
+    if visible~=text then
+      local blank=ws("")
+      if blank==nil or blank==false or visible~=blank then return false end
+      edit:SetText(text)
+    end
     return true
   end)
   if not ok or result==false then draftAttempt=nil;log("DRAFT_FAILED|"..revision);return end
@@ -456,7 +564,7 @@ local function saveSettings()
     fontSize=settings.fontSize,showOriginal=settings.showOriginal,showNickname=settings.showNickname,showTimestamp=settings.showTimestamp,showChannel=settings.showChannel,
     theme=settings.theme,displayVersion=settings.displayVersion,partX=settings.partX,partY=settings.partY,
     compact=settings.compact,provider=settings.provider,providerCycleCursor=settings.providerCycleCursor,providerRequested=settings.providerRequested,
-    providerRequestRevision=settings.providerRequestRevision,providerRequestElapsed=settings.providerRequestElapsed,
+    providerRequestRevision=settings.providerRequestRevision,providerRequestId=settings.providerRequestId,providerRequestElapsed=settings.providerRequestElapsed,
     providerRequestStartedAtMs=settings.providerRequestStartedAtMs,providerNotice=settings.providerNotice,providerNoticeContext=settings.providerNoticeContext,
     view=settings.view,showRoutine=settings.showRoutine,viewVersion=settings.viewVersion,
     remoteRevision=settings.remoteRevision,inlineVersion=settings.inlineVersion,
@@ -479,14 +587,14 @@ local render,safeInteger
 local ticks,refreshElapsed=0,0
 local providerControl={timeout=90}
 providerControl.request=validProvider(settings.providerRequested) and type(settings.providerRequestRevision)=="string"
-  and {provider=settings.providerRequested,revision=settings.providerRequestRevision,
+  and {provider=settings.providerRequested,revision=settings.providerRequestRevision,id=settings.providerRequestId,
     elapsed=settings.providerRequestElapsed or 0,startedAtMs=settings.providerRequestStartedAtMs} or nil
 function providerControl.clear(notice)
   local request=providerControl.request
   -- An expired request is unlocked, but retain its receipt identity so a late
   -- acknowledgement can remove its warning without another provider change.
-  settings.providerNoticeContext=notice and request and {requestRevision=request.revision,snapshotRevision=data.revision} or nil
-  providerControl.request=nil;settings.providerRequested=nil;settings.providerRequestRevision=nil
+  settings.providerNoticeContext=notice and request and {requestRevision=request.revision,requestId=request.id,snapshotRevision=data.revision} or nil
+  providerControl.request=nil;settings.providerRequested=nil;settings.providerRequestRevision=nil;settings.providerRequestId=nil
   settings.providerRequestElapsed=nil;settings.providerRequestStartedAtMs=nil;settings.providerNotice=notice
   saveSettings()
 end
@@ -500,7 +608,9 @@ end
 local function sendProviderRequest(request)
   if type(request)~="table" or not validProvider(request.provider) or type(request.revision)~="string"
     or #request.revision<1 or #request.revision>80 or not request.revision:match("^[%w_-]+$") then return false end
-  return pcall(function() common.LogInfo("common","CBRETURN|PROVIDER|"..request.revision.."|"..request.provider) end)
+  if request.id~=nil and (not composeId(request.id) or request.id:find("[^0-9a-f]")) then return false end
+  local ok,result=pcall(function() return common.LogInfo("common","CBRETURN|PROVIDER|"..request.revision.."|"..request.provider..(request.id and ("|"..request.id) or "")) end)
+  return ok and result~=false
 end
 if providerControl.request then sendProviderRequest(providerControl.request) end
 local actionFeedback,actionFeedbackUntil=nil,0
@@ -559,7 +669,7 @@ local function scrollToOffset(value)
   render()
 end
 local function scrollWheel(delta)
-  if maxScrollOffset<=0 or settingsOpen or compose.open then return end
+  if maxScrollOffset<=0 or settings.compact or settingsOpen or compose.open or reader and reader.dialog then return end
   scrollToOffset(maxScrollOffset-scrollPosition+delta)
 end
 local function scrollChanged(params)
@@ -1865,7 +1975,7 @@ function providerControl.sync()
     if confirmedChanged or noticeCleared then saveSettings() end
     return confirmedChanged or noticeCleared
   end
-  if data.providerAckRevision==request.revision and validProvider(data.provider) then providerControl.clear();return true
+  if data.providerAckRevision==request.revision and (request.id==nil or data.providerAckRequestId==request.id) and validProvider(data.provider) then providerControl.clear();return true
   elseif providerControl.age()>=providerControl.timeout then providerControl.clear("timeout");return true end
   if confirmedChanged then saveSettings() end
   return confirmedChanged
@@ -1915,11 +2025,43 @@ local function statusAgeMs()
   statusLastAge=math.max(statusLastAge or 0,age)
   return statusLastAge
 end
+function compose.connectionReady()
+  local age=statusAgeMs()
+  return age~=nil and age<=statusLeaseSeconds*1000 and data.capture==true and data.assistantConnected==true
+end
+compose.sync()
+-- Never auto-fill an undated draft, including a legacy Initial snapshot on
+-- upgrade. The consumed ID prevents repeats; it is not a lifetime. A missing
+-- clock can be awaited only when the absolute deadlines themselves are valid.
+function compose.draftFresh()
+  local utc,game=data.draftExpiresAtMs,data.draftGameExpiresAtMs
+  if not safeInteger(utc,1) or not safeInteger(game,0) or not safeInteger(data.publishedAtMs,1)
+    or data.publishedAtMs>=utc then return false end
+  local checked=false
+  local osLib=rawget(_G,"os")
+  if type(osLib)=="table" and type(osLib.time)=="function" then
+    local ok,seconds=pcall(osLib.time)
+    if ok and safeInteger(seconds,1) and seconds<=math.floor(MAX_SAFE_INTEGER/1000) then
+      if seconds*1000>=utc then return false end
+      checked=true
+    end
+  end
+  local now=statusWallMs()
+  if game>0 and now and now>=game then return false end
+  if data.gameClockConfirmed==true and safeInteger(data.gamePublishedAtMs,1) and now and now>=data.gamePublishedAtMs then
+    local age=statusAgeMs()
+    if age then
+      if age>=utc-data.publishedAtMs or game>0 and age>=game-data.gamePublishedAtMs then return false end
+      checked=true
+    end
+  end
+  if checked then return true end
+end
 function providerControl.noticeResolved()
   local age=statusAgeMs()
   if age==nil or age>statusLeaseSeconds*1000 or not validProvider(data.provider) then return false end
   local context=settings.providerNoticeContext
-  if context and data.providerAckRevision==context.requestRevision then return true end
+  if context and data.providerAckRevision==context.requestRevision and (context.requestId==nil or data.providerAckRequestId==context.requestId) then return true end
   -- Saved warnings describe a past action, not a permanent connection fault.
   -- Only a fresh, connected and healthy helper can retire an orphan notice;
   -- a newly created notice must first observe a different publication.
@@ -1987,15 +2129,29 @@ local function updateStatus()
   for _,line in ipairs(hintLines) do lines[#lines+1]=line end
   local text=table.concat(lines,"\n")
   local font=uiFont(12)
+  local inlineVisible=not settings.compact and not (reader and reader.tight)
   local changed=text~=lastStatusText or color~=lastStatusColor or font~=lastStatusFont
+    or reader and reader.statusInlineVisible~=inlineVisible
   local names={"Status","Status2","Status3","Status4","Status5","Status6","Status7","Status8"}
   for index,name in ipairs(names) do
     local widget=child(name)
     local value=lines[index]
     if value and value~="" then
-      if changed then label(name,value,12,color) end
-      if widget then widget:Show(not settings.compact) end
+      if changed and inlineVisible then label(name,value,12,color) end
+      if widget then widget:Show(inlineVisible) end
     elseif widget then widget:Show(false) end
+  end
+  if reader then
+    reader.statusInlineVisible=inlineVisible
+    if reader.tight and not settings.compact then
+      local warning=(data.serviceState=="error" or data.serviceState=="warning") and statusBytes(data.serviceMessageGbk)~=nil
+      local caption=warning and bytes("B7FECEF1CCE1D0D1") or compose.connectionReady() and bytes("D4DACFDF") or data.capture~=true and bytes("D4DDCDA3") or bytes("CEB4C8B7C8CF")
+      local captionColor=warning and "0xFFFFD391" or nil
+      if reader.statusCaption~=caption or reader.statusCaptionColor~=captionColor or reader.statusCaptionFont~=font then
+        button("ReaderStatus",caption,true,captionColor)
+        reader.statusCaption=caption;reader.statusCaptionColor=captionColor;reader.statusCaptionFont=font
+      end
+    end
   end
   if changed then lastStatusText,lastStatusColor,lastStatusFont=text,color,font end
 end
@@ -2007,6 +2163,284 @@ function reader.source(row,index)
   return rowId(row,index)
 end
 function reader.validId(id) return type(id)=="string" and #id>0 and #id<=100 and id:match("^[%w_:%-]+$")~=nil end
+-- Preview text exists only in this VM. The shared Feed table remains authoritative.
+-- Lua 5.1 arrays must retain real numeric keys for #/ipairs, so rows() returns
+-- defensive snapshots: consumers can never mutate Feed or preview storage.
+reader.features={preview=true,tightLayout=true,layoutCache=true} -- Independent Stage B rollback switches.
+reader.previewState={slots={},byKey={},hidden={},hiddenOrder={},anchorMap={},anchorOrder={},count=0,bytes=0}
+reader.paintedPreviews={}
+function reader.confirmedSource(row)
+  if type(row)~="table" or type(row.sourceId)~="string" or #row.sourceId<2 or #row.sourceId>200
+    or #row.sourceId%2~=0 or row.sourceId:find("[^%x]") then return nil end
+  local source=bytes(row.sourceId)
+  if reader.validId(source) then return source end
+end
+function reader.previewPublication()
+  local publisher=data.publicationSession
+  if reader.features.preview and data.capture==true and type(publisher)=="string" and #publisher==32 and not publisher:find("[^0-9a-f]")
+    and safeInteger(data.publicationSequence,1) then return publisher end
+end
+function reader.previewId(source)
+  if not reader.validId(source) then return nil end
+  local id="p-"..source:gsub("_","_5F"):gsub(":","_3A")
+  if #id<=96 then return id end
+end
+function reader.previewText(encoded,limit)
+  if type(encoded)~="string" or #encoded>limit*2 or #encoded%2~=0 or encoded:find("[^%x]") then return nil end
+  local value=bytes(encoded);local at=1
+  while at<=#value do
+    local lead=value:byte(at)
+    if lead>=128 then
+      local trail=value:byte(at+1)
+      if lead<129 or lead>254 or not trail or trail<64 or trail>254 or trail==127 then return nil end
+      at=at+2
+    else
+      if lead==0 or lead<32 and lead~=9 and lead~=10 and lead~=13 or lead==127 then return nil end
+      at=at+1
+    end
+  end
+  return value
+end
+function reader.previewCopy(row,index)
+  local result={}
+  for key,value in pairs(row) do
+    if type(value)=="string" or type(value)=="number" or type(value)=="boolean" then result[key]=value end
+  end
+  result.id=rowId(row,index)
+  return result
+end
+function reader.clearSourceKey(row)
+  local source=reader.confirmedSource(row)
+  if source then return source.."\30"..bytes(row.session or "") end
+end
+function reader.hiddenSource(row)
+  if #reader.previewState.hiddenOrder==0 then return false end
+  local key=reader.clearSourceKey(row)
+  return key~=nil and reader.previewState.hidden[key]==true
+end
+function reader.resolveAnchor(id)
+  return reader.previewState.anchorMap[id] or id
+end
+function reader.resetPreview()
+  local previous=reader.previewState
+  local changed=previous.count>0 or #previous.anchorOrder>0
+  if type(reader.invalidatePreviewCache)=="function" then reader.invalidatePreviewCache() end
+  -- Drop bodies and temporary actions, not the bounded, login-scoped source
+  -- tombstones. A committed pause or fresh helper may carry unseen formal IDs.
+  reader.previewState={slots={},byKey={},hidden=previous.hidden,hiddenOrder=previous.hiddenOrder,
+    anchorMap={},anchorOrder={},count=0,bytes=0}
+  reader.previewDirty=true
+  return changed
+end
+function reader.dropPreview(slot)
+  if not slot.preview then return false end
+  local state=reader.previewState
+  state.count=state.count-1;state.bytes=state.bytes-slot.size
+  slot.preview=nil;slot.size=nil;slot.born=nil;slot.wall=nil;slot.lifetime=nil
+  if type(reader.invalidatePreviewCache)=="function" then reader.invalidatePreviewCache(slot.source,slot.formal and #slot.formal>0) end
+  return true
+end
+function reader.prunePreview()
+  local state=reader.previewState;local slots,byKey={},{}
+  for _,slot in ipairs(state.slots) do
+    if slot.preview or slot.formal and #slot.formal>0 then slots[#slots+1]=slot;byKey[slot.key]=slot end
+  end
+  state.slots,state.byKey=slots,byKey
+end
+function reader.expirePreview()
+  local state=reader.previewState;local changed=false;local now=statusWallMs()
+  for _,slot in ipairs(state.slots) do
+    if slot.preview then
+      local age=ticks-slot.born
+      if now and slot.wall then age=math.max(age,(now-slot.wall)/1000) end
+      if age>=slot.lifetime then reader.dropPreview(slot);changed=true end
+    end
+  end
+  if changed then reader.prunePreview();reader.previewDirty=true;reader.restore=true end
+  return changed
+end
+function reader.previewTick()
+  local state=reader.previewState
+  if state.initialized and (state.publisher~=reader.previewPublication()
+    or state.session~="" and state.session~=(reader.currentSession or "")) then
+    reader.resetPreview();reader.commitPreview();return true
+  end
+  return reader.expirePreview()
+end
+function reader.samePreviewRows(left,right)
+  if #left~=#right then return false end
+  for index,row in ipairs(left) do
+    local other=right[index]
+    for key,value in pairs(row) do if other[key]~=value then return false end end
+    for key,value in pairs(other) do if row[key]~=value then return false end end
+  end
+  return true
+end
+function reader.reconcilePreview(state,groupOrder)
+  local formal,positions,byKey,changed={},{},{},false
+  for position,group in ipairs(groupOrder) do
+    local slot=state.byKey[group.key] or {key=group.key,source=group.source}
+    if not reader.samePreviewRows(slot.formal or {},group.rows) then changed=true end
+    slot.formal=group.rows
+    if reader.dropPreview(slot) then changed=true end
+    formal[position]=slot;positions[group.key]=position;byKey[group.key]=slot
+  end
+  -- Formal source order is definitive. Pending slots stay in observation
+  -- order, beside their nearest surviving, previously displayed neighbours.
+  -- In particular, a preview before B stays before B if B is confirmed first.
+  local nextPosition,right=nil,{}
+  for index=#state.slots,1,-1 do
+    local slot=state.slots[index]
+    local position=positions[slot.key]
+    if position then nextPosition=position elseif slot.preview then right[slot]=nextPosition end
+  end
+  local gaps,lastGap,left={},0,nil
+  for _,slot in ipairs(state.slots) do
+    local position=positions[slot.key]
+    if position then left=position
+    elseif slot.preview then
+      local gap=math.max(lastGap,right[slot] and right[slot]-1 or left or #formal)
+      gaps[gap]=gaps[gap] or {};gaps[gap][#gaps[gap]+1]=slot
+      lastGap=gap;byKey[slot.key]=slot
+    end
+  end
+  local slots={}
+  for gap=0,#formal do
+    if gap>0 then slots[#slots+1]=formal[gap] end
+    if gaps[gap] then for _,slot in ipairs(gaps[gap]) do slots[#slots+1]=slot end end
+  end
+  if not changed then
+    changed=#slots~=#state.slots
+    for index,slot in ipairs(slots) do if slot~=state.slots[index] then changed=true;break end end
+  end
+  state.slots,state.byKey=slots,byKey
+  return changed
+end
+function reader.migratePreviewAnchor(slot,state)
+  if not slot.previewId or #slot.formal==0 then return end
+  local id,formalId=slot.previewId,slot.formal[1].id
+  if not state.anchorMap[id] then state.anchorOrder[#state.anchorOrder+1]=id end
+  state.anchorMap[id]=formalId
+  while #state.anchorOrder>512 do state.anchorMap[table.remove(state.anchorOrder,1)]=nil end
+  if reader.selectedPreview and reader.selectedId==id then reader.selectedId=formalId;reader.selectedPreview=nil end
+  local function migrate(anchor)
+    if anchor and anchor.id==id then anchor.id=formalId;anchor.part=1 end
+  end
+  for _,anchor in pairs(reader.anchors) do migrate(anchor) end
+  migrate(reader.filteredAnchor);migrate(reader.returnView and reader.returnView.anchor)
+  migrate(drag and drag.readerAnchor)
+end
+function reader.commitPreview()
+  local state=reader.previewState;local changed=false
+  if state.initialized and (state.publisher~=reader.previewPublication()
+    or state.session~="" and state.session~=(reader.currentSession or "")) then
+    reader.resetPreview();state=reader.previewState;changed=true
+  end
+  state.publisher=reader.previewPublication();state.session=reader.currentSession or ""
+  if reader.expirePreview() then changed=true end
+  -- Read only a completely committed snapshot. Source-less legacy rows retain
+  -- their original fallback IDs; they never prove identity with a preview.
+  local entries,ids={},{};local rows=data.rows or {};local first,last,step=1,#rows,1
+  if data.rowOrder~="oldest-first" then first,last,step=#rows,1,-1 end
+  for index=first,last,step do
+    local row=rows[index]
+    if type(row)=="table" then
+      local actual=type(row.id)=="string" and #row.id>0 and #row.id<=96 and row.id:match("^[%w_-]+$") and row.id or nil
+      local entry={row=reader.previewCopy(row,index),source=reader.confirmedSource(row),ordinal=#entries+1}
+      entry.order=safeInteger(row.order,1) and row.order or entry.ordinal
+      if actual and ids[actual] then entries[ids[actual]]=entry
+      else entries[#entries+1]=entry;if actual then ids[actual]=#entries end end
+    end
+  end
+  table.sort(entries,function(a,b) if a.order~=b.order then return a.order<b.order end;return a.ordinal<b.ordinal end)
+  local groupOrder,groups={},{}
+  for _,entry in ipairs(entries) do
+    local key=entry.source and ("s:"..entry.source) or ("r:"..entry.row.id)
+    local group=groups[key]
+    if not group then group={key=key,source=entry.source,rows={}};groups[key]=group;groupOrder[#groupOrder+1]=group end
+    group.rows[#group.rows+1]=entry.row
+  end
+  if reader.reconcilePreview(state,groupOrder) then changed=true end
+  local savedClear=false
+  for _,slot in ipairs(state.slots) do
+    reader.migratePreviewAnchor(slot,state)
+    for _,row in ipairs(slot.formal or {}) do
+      if reader.hiddenSource(row) and not cleared[row.id] then
+        cleared[row.id]=true;settings.clearedIds[#settings.clearedIds+1]=row.id;savedClear=true
+      end
+    end
+  end
+  while #settings.clearedIds>MAX_CLEARED_IDS do cleared[table.remove(settings.clearedIds,1)]=nil end
+  if savedClear then saveSettings() end
+  state.initialized=true
+  if changed then reader.previewDirty=true;reader.restore=true end
+  return changed
+end
+function reader.rows()
+  local state=reader.previewState
+  if not state.initialized then reader.commitPreview();state=reader.previewState end
+  local result={}
+  for _,slot in ipairs(state.slots) do
+    if slot.formal and #slot.formal>0 then
+      for _,row in ipairs(slot.formal) do
+        if not reader.hiddenSource(row) then result[#result+1]=reader.previewCopy(row,#result+1) end
+      end
+    elseif slot.preview and not reader.hiddenSource(slot.preview) then result[#result+1]=reader.previewCopy(slot.preview,#result+1) end
+  end
+  if data.rowOrder~="oldest-first" then
+    local reversed={};for index=#result,1,-1 do reversed[#reversed+1]=result[index] end;return reversed
+  end
+  return result
+end
+function reader.hidePreview(row)
+  if type(row)~="table" or row.local_preview~=true then return false end
+  local source=reader.confirmedSource(row);local key=reader.clearSourceKey(row)
+  if not key then return false end
+  local state=reader.previewState
+  if not state.hidden[key] then
+    state.hidden[key]=true;state.hiddenOrder[#state.hiddenOrder+1]=key
+    while #state.hiddenOrder>512 do state.hidden[table.remove(state.hiddenOrder,1)]=nil end
+  end
+  local slot=state.byKey["s:"..source]
+  if slot then reader.dropPreview(slot) end
+  reader.unread[source]=nil;reader.prunePreview();reader.previewDirty=true;reader.restore=true
+  return true
+end
+function reader.observePreview(value,isNew)
+  if not isNew or value.protocol~=2 or value.encoding~="cp936-hex" or value.capture~=true
+    or value.publicationSession~=reader.previewPublication() or value.publicationSession==nil
+    or value.publicationSequence~=data.publicationSequence or not reader.previewId(value.id)
+    or reader.confirmedSource(value)~=value.id or value.kind~="player" and value.kind~="whisper"
+    or value.direction~="in" and value.direction~="out" or not safeInteger(value.channel,-999999999)
+    or value.channel>999999999 or messageGroup(value.channel)~="players" then return false end
+  local original=reader.previewText(value.orig,8000);local who=reader.previewText(value.who,240)
+  local recipient=reader.previewText(value.recipient,240);local shard=reader.previewText(value.shard,240)
+  local session=reader.previewText(value.session,64)
+  if not original or original=="" or not who or not recipient or not shard or not session
+    or session~="" and not reader.sessionEpoch(session)
+    or reader.currentSession~="" and session~=reader.currentSession then return false end
+  local state=reader.previewState
+  if not state.initialized then reader.commitPreview();state=reader.previewState end
+  if state.captureSession~=nil and session~=state.captureSession then
+    reader.resetPreview();reader.commitPreview();state=reader.previewState
+  end
+  state.captureSession=session;state.session=reader.currentSession or ""
+  if state.hidden[value.id.."\30"..session] or state.byKey["s:"..value.id] then return false end
+  while state.count>=64 or state.bytes+#original>65536 do
+    for _,slot in ipairs(state.slots) do if slot.preview then reader.dropPreview(slot);break end end
+    reader.prunePreview()
+  end
+  local row={id=reader.previewId(value.id),sourceId=value.sourceId,orig=value.orig,zh="",who=value.who,
+    recipient=value.recipient,shard=value.shard,session=value.session,channel=value.channel,kind=value.kind,direction=value.direction,
+    capturedAtMs=safeInteger(value.capturedAtMs,0) and value.capturedAtMs or 0,
+    nativeStyle=value.nativeStyle=="players_spouse" and value.nativeStyle or nil,
+    local_preview=true,translationState="local_preview",objects="",translatedObjects=""}
+  local slot={key="s:"..value.id,source=value.id,previewId=row.id,preview=row,formal={},size=#original,
+    born=ticks,wall=statusWallMs(),lifetime=math.min(150,math.max(60,2*refreshSeconds+10))}
+  state.slots[#state.slots+1]=slot;state.byKey[slot.key]=slot;state.count=state.count+1;state.bytes=state.bytes+slot.size
+  reader.previewDirty=true;reader.restore=true
+  return true
+end
 function reader.save()
   local unread={}
   for id,value in pairs(reader.unread) do if #unread<512 and reader.validId(id) then unread[#unread+1]={id=id,channel=value.channel,private=value.private==true} end end
@@ -2129,7 +2563,14 @@ function reader.matches(row)
   if reader.peer and (peer~=reader.peer.name or bytes(row.shard or "")~=reader.peer.shard) then return false end
   if reader.query~="" then
     local corpus=asciiFold(bytes(row.who or "").." "..bytes(row.recipient or "").." "..bytes(row.orig or "").." "..bytes(row.zh or ""))
-    if not corpus:find(asciiFold(reader.query),1,true) then return false end
+    local query=asciiFold(reader.query);local boundaries=cp936Boundaries(corpus);local at=1;local found=false
+    while at<=#corpus do
+      local start,finish=corpus:find(query,at,true)
+      if not start then break end
+      if boundaries[start] and boundaries[finish+1] then found=true;break end
+      at=start+1
+    end
+    if not found then return false end
   end
   return true
 end
@@ -2138,7 +2579,7 @@ end
 -- but only advertise messages that the unread action can actually reveal.
 function reader.availableUnread()
   local result,seen={},{}
-  local rows=data.rows or {};local first,last,step=1,#rows,1
+  local rows=reader.rows and reader.rows() or data.rows or {};local first,last,step=1,#rows,1
   if data.rowOrder~="oldest-first" then first,last,step=#rows,1,-1 end
   for index=first,last,step do
     local row=rows[index];local id=reader.source(row,index)
@@ -2170,28 +2611,109 @@ function reader.badge()
   local available=reader.availableUnread();local count,private=#available,0
   for _,value in ipairs(available) do if value.private then private=private+1 end end
   local text=bytes("D0C2CFFBCFA2A3BA")..count
-  button("ReaderUnread",text,not settingsOpen and not reader.dialog and not settings.compact,
+  button("ReaderUnread",text,not settings.compact and not settingsOpen and not reader.dialog,
     count>0 and reader.unreadColor or "0xFFB1C4D6")
   if settings.compact then local compactText,compactColor=reader.compactTitle(count);label("Title",compactText,16,compactColor) end
   return count,private
 end
 function reader.live(value)
   if type(value)~="table" or not reader.validId(value.id) then return end
-  local sessionChanged=reader.updateSession(value.gameSession)
-  if reader.remember(value.id) then reader.unread[value.id]={channel=tonumber(value.channel) or -1,private=value.kind=="whisper" and value.direction~="out"};reader.save();reader.badge() end
-  if sessionChanged then itemIcons.safeCall("reset",itemIcons.reset,reader.currentSession);if reader.currentOnly then render() end end
+  local candidate=value.protocol==2 and bytes(value.session or "") or value.gameSession
+  local sessionChanged=reader.updateSession(candidate)
+  reader.previewTick()
+  local isNew=reader.remember(value.id)
+  reader.observePreview(value,isNew)
+  if isNew then
+    reader.unread[value.id]={channel=tonumber(value.channel) or -1,private=value.kind=="whisper" and value.direction~="out"}
+    reader.save();reader.badge()
+  end
+  if sessionChanged then itemIcons.safeCall("reset",itemIcons.reset,reader.currentSession);reader.previewDirty=true end
 end
 if type(declareGlobal)=="function" then pcall(declareGlobal,"CBReturnCaptureObserver",reader.live) end
-function reader.position(pieces,startIndex,count)
+function reader.position(pieces,startIndex,count,displayed)
   local piece=pieces[startIndex]
   if piece and not piece.readerId then piece=pieces[startIndex+1] end
-  reader.anchors[reader.key()]={latest=scrollOffset==0 and pageStart==nil,id=piece and piece.readerId or nil,part=piece and piece.readerPart or 1}
-  for i=startIndex,math.min(#pieces,startIndex+count-1) do local item=pieces[i];if item and item.readerSource then reader.unread[item.readerSource]=nil end end
+  local anchor={latest=scrollOffset==0 and pageStart==nil,id=piece and piece.readerId or nil,part=piece and piece.readerPart or 1}
+  if reader.query~="" or reader.peer then reader.filteredAnchor=anchor else reader.anchors[reader.key()]=anchor end
+  -- Only successful body widgets from the completed frame acknowledge a source.
+  for id in pairs(displayed or {}) do reader.unread[id]=nil end
   reader.save()
+end
+function reader.clonePieces(value)
+  if type(value)~="table" then return value end
+  local result={};for key,item in pairs(value) do result[key]=reader.clonePieces(item) end;return result
+end
+function reader.clearPreviewLine(index)
+  local painted=reader.paintedPreviews[index]
+  if not painted then return end
+  reader.paintedPreviews[index]=nil
+  local line=child("Line"..index)
+  if line then
+    pcall(line.Show,line,false)
+    local empty=ws("")
+    pcall(line.SetVal,line,"value",empty);pcall(line.SetVal,line,"original",empty)
+    for part=1,painted.parts do pcall(line.SetVal,line,"part"..part,empty) end
+    for part=1,painted.originalParts do pcall(line.SetVal,line,"originalPart"..part,empty) end
+  end
+  local action=child("ReaderRow"..index);if action then pcall(action.Show,action,false) end
+  local rule=child("MessageRule"..index);if rule then pcall(rule.Show,rule,false) end
+  reader.slots[index]=nil
+end
+function reader.trackPreviewLine(index,piece)
+  local row=piece and piece.readerRow
+  local preview=row and row.local_preview==true
+  local parts=preview and piece.hasTranslationColor and #piece.runs or 0
+  local originalParts=preview and piece.hasOriginalColor and #piece.originalRuns or 0
+  local previous=reader.paintedPreviews[index]
+  if previous and (not preview or previous.id~=piece.readerId or previous.parts~=parts or previous.originalParts~=originalParts) then
+    reader.clearPreviewLine(index)
+  end
+  if preview then reader.paintedPreviews[index]={id=piece.readerId,source=piece.readerSource,parts=parts,originalParts=originalParts} end
+end
+function reader.selectRow(row)
+  -- The shared editor's provisional copy belongs to this dialog, never to
+  -- a later search, service detail or compose preview that reuses the widget.
+  if reader.previewInputSource then
+    reader.previewInputSource=nil;reader.inputValue="";reader.inputReady=false
+    local input=child("ReaderInput");if input then pcall(function() input:SetText(ws(""));input:SetFocus(false);input:Show(false) end) end
+  end
+  reader.selectedId=row and row.id
+  reader.selectedSource=row and reader.source(row)
+  reader.selectedSession=row and (row.session or "")
+  reader.selectedPreview=row and row.local_preview==true or nil
+end
+function reader.invalidatePreviewCache(source,keepSelection)
+  local cache=reader.layoutCache or {}
+  if source then
+    local id=reader.previewId(source)
+    if id and cache[id] and cache[id].preview then cache[id]=nil end
+  else
+    for id,value in pairs(cache) do if value.preview then cache[id]=nil end end
+  end
+  -- A full frame can be deferred by a drag or native tooltip. Retired
+  -- temporary text and hit targets are scrubbed regardless, including wraps.
+  for index,painted in pairs(reader.paintedPreviews) do
+    if not source or painted.source==source then reader.clearPreviewLine(index) end
+  end
+  for index,row in pairs(reader.slots) do
+    if row.local_preview and (not source or reader.confirmedSource(row)==source) then reader.slots[index]=nil end
+  end
+  local inputMatch=reader.previewInputSource and (not source or source==reader.previewInputSource)
+  local rowMatch=reader.selectedPreview and (not source or source==reader.selectedSource)
+  if not keepSelection and (inputMatch or rowMatch) then
+    if reader.dialog=="message" or reader.dialog=="copy" then reader.dialog=nil;reader.notice="" end
+    reader.selectRow(nil)
+  end
+end
+function reader.signature(values)
+  local result={}
+  for index=1,#values do local value=tostring(values[index]);result[index]=#value..":"..value end
+  return table.concat(result,"|")
 end
 function reader.restorePosition(pieces)
   if not reader.restore then return end
-  reader.restore=false;local anchor=reader.anchors[reader.key()]
+  reader.restore=false;local anchor=(reader.query~="" or reader.peer) and reader.filteredAnchor or reader.anchors[reader.key()]
+  if anchor and reader.resolveAnchor then anchor.id=reader.resolveAnchor(anchor.id) end
   if anchor and not anchor.latest and reader.validId(anchor.id) then
     for index,piece in ipairs(pieces) do if piece.readerId==anchor.id and (piece.readerPart or 1)>=(anchor.part or 1) then pageStart=index;scrollOffset=0;return end end
     if #pieces>0 then pageStart=1;scrollOffset=0 end
@@ -2207,12 +2729,22 @@ function reader.input()
 end
 function reader.open(mode,row,value)
   if reader.clipboard and mode~="copy" then reader.clipboard.open=false;reader.save() end
-  reader.dialog=mode;reader.selected=row or reader.selected;reader.inputReady=false;reader.notice=""
+  reader.selectRow(row)
+  if mode=="copy" and reader.selectedPreview then reader.previewInputSource=reader.selectedSource end
+  reader.dialog=mode;reader.inputReady=false;reader.notice=""
   reader.inputValue=value or (mode=="search" and reader.query or mode=="channels" and reader.channels or "")
   settingsOpen=false;themeMenuOpen=false;compose.open=false;saveCompose();render()
 end
+function reader.selected()
+  local id=reader.resolveAnchor and reader.resolveAnchor(reader.selectedId) or reader.selectedId
+  for index,row in ipairs(reader.rows and reader.rows() or data.rows or {}) do
+    if rowId(row,index)==id and (not reader.selectedSource or reader.source(row,index)==reader.selectedSource)
+      and (reader.selectedSession==nil or (row.session or "")==reader.selectedSession) then return row end
+  end
+end
 function reader.reset(filter)
-  reader.filter=filter or "all";reader.query="";reader.peer=nil;reader.dialog=nil;reader.restore=true
+  reader.selectRow(nil);reader.filteredAnchor=nil
+  reader.filter=filter or "all";reader.query="";reader.peer=nil;reader.dialog=nil;reader.returnView=nil;reader.restore=true
   settings.view="players";page=nil;pageStart=nil;scrollOffset=0;reader.save();saveSettings();render()
 end
 function reader.peerInfo(row)
@@ -2231,9 +2763,20 @@ function reader.canSocial(row)
   local ok,localShard=pcall(function() return userMods.FromWString(unit.GetPlayerShardName(avatar.GetId())) end)
   return ok and type(localShard)=="string" and localShard~="" and localShard==shard
 end
+function reader.socialAction(name)
+  -- Do not use an and/or fallback between actions: missing AddFriend must
+  -- never select AddIgnore, and an unavailable invite is not a block.
+  local ok,fn=pcall(function()
+    if name=="ReaderFriend" then return social.AddFriend
+    elseif name=="ReaderIgnore" then return social.AddIgnore
+    elseif name=="ReaderInvite" then return group.InviteByName end
+  end)
+  if ok and type(fn)=="function" then return fn end
+end
 function reader.copyValue(row,mode)
   row=row or {};local original=bytes(row.orig or "");local translated=bytes(row.zh or "")
-  if translated=="" then translated=original end
+  if (mode=="translation" or mode=="both") and (translated=="" or row.local_preview or row.translationState=="pending"
+    or row.translationState=="local_preview" or row.translationState=="failed" or row.translationState=="dropped" or row.translationState=="paused") then return nil end
   if mode=="original" then return original
   elseif mode=="translation" then return translated
   elseif mode=="name" then
@@ -2285,10 +2828,10 @@ function reader.syncClipboard()
   if reader.restoreClipboard then
     reader.restoreClipboard=false
     if request.open and not settings.compact then
-      for _,row in ipairs(data.rows or {}) do
+      for _,row in ipairs(reader.rows and reader.rows() or data.rows or {}) do
         if row.id==request.rowId then
-          reader.selected=row;reader.dialog="copy";reader.inputReady=false
-          reader.inputValue=reader.copyValue(row,request.mode):gsub("[\r\n]+"," | "):sub(1,15000)
+          reader.selectRow(row);reader.dialog="copy";reader.inputReady=false
+          reader.inputValue=(reader.copyValue(row,request.mode) or ""):gsub("[\r\n]+"," | "):sub(1,15000)
           settingsOpen=false;themeMenuOpen=false;compose.open=false;break
         end
       end
@@ -2299,12 +2842,14 @@ function reader.syncClipboard()
   return previous~=reader.notice
 end
 function reader.copy(mode)
-  local row=reader.selected or {};local value=reader.copyValue(row,mode)
+  local row=reader.selected();local value=row and reader.copyValue(row,mode) or nil
   reader.clipboard=nil;reader.save()
-  reader.open("copy",row,value:gsub("[\r\n]+"," | "):sub(1,15000))
+  reader.open("copy",row,(value or ""):gsub("[\r\n]+"," | "):sub(1,15000))
+  if not row then reader.notice=bytes("B4CBCCF5D2D1B2BBD4DAB1A3C1F4BCC7C2BCD6D0");reader.save();render();return end
+  if value==nil then reader.notice=bytes("D2EBCEC4C9D0CEB4B5BDB4EF");reader.save();render();return end
   if value=="" then reader.notice=bytes(mode=="name" and "B4CBCFFBCFA2C3BBD3D0BFC9B8B4D6C6B5C4C3FBD7D6A1A3" or "B4CBCFFBCFA2C3BBD3D0BFC9B8B4D6C6B5C4C4DAC8DDA1A3");reader.save();render();return end
   local revision=data.revision;local age=reader.clipboardAge();local now=statusWallMs()
-  local available=composeId(data.clipboardSession) and now~=nil and age~=nil and age<=statusLeaseSeconds*1000
+  local available=not row.local_preview and composeId(data.clipboardSession) and now~=nil and age~=nil and age<=statusLeaseSeconds*1000
     and reader.validId(row.id) and type(revision)=="string" and #revision>=1 and #revision<=80 and revision:match("^[%w_-]+$")
     and (mode~="name" or bytes(row.who or "")~="")
   if available and composeConfigOk then
@@ -2346,14 +2891,54 @@ function reader.openMedal(link)
   if type(info.progress)=="table" then detail=detail.." | "..text(info.progress.title).." "..tostring(tonumber(info.progress.value) or 0) end
   reader.open("medal",nil,detail:gsub("[\r\n]+"," | "):sub(1,15000))
 end
+function reader.closeDialog()
+  reader.selectRow(nil);reader.dialog=nil
+  local input=child("ReaderInput");if input then pcall(input.SetFocus,input,false) end
+  if reader.statusReturn then compose.open=reader.statusReturn.compose;settingsOpen=reader.statusReturn.settings;reader.statusReturn=nil;saveCompose() end
+  render()
+end
+function reader.rememberReturnView()
+  if not reader.returnView then
+    reader.returnView={view=settings.view,filter=reader.filter,currentOnly=reader.currentOnly,
+      anchor=reader.clonePieces(reader.anchors[reader.key()])}
+  end
+end
+function reader.leaveExploration()
+  local back=reader.returnView;reader.returnView=nil;reader.filteredAnchor=nil
+  reader.query="";reader.peer=nil;reader.filter="all";reader.currentOnly=false
+  reader.selectRow(nil);reader.dialog=nil
+  if back then
+    settings.view=back.view;reader.filter=back.filter;reader.currentOnly=back.currentOnly==true
+    if back.anchor then reader.anchors[reader.key()]=back.anchor end
+  else settings.view="all" end
+  reader.restore=true;page=nil;pageStart=nil;scrollOffset=0;reader.save();saveSettings();render()
+end
 function reader.handle(name)
+  if name=="ReaderDraft" then
+    local preview=compose.previewText and compose.previewText() or ""
+    if preview~="" then reader.statusReturn={compose=compose.open,settings=settingsOpen};reader.open("copy",nil,preview) end
+    return true
+  end
+  if name=="ReaderStatus" or name=="ReaderHelp" then
+    reader.statusReturn=reader.statusReturn or {compose=compose.open,settings=settingsOpen}
+    local detail=bytes("C1C4CCECB7ADD2EB").." v"..ADDON_VERSION
+    if type(lastStatusText)=="string" and lastStatusText~="" then detail=detail.." | "..lastStatusText:gsub("\n"," | ") end
+    local service=(data.serviceState=="error" or data.serviceState=="warning") and statusBytes(data.serviceMessageGbk) or nil
+    local provider=providerControl.message();if service then detail=detail.." | "..service end;if provider then detail=detail.." | "..provider end
+    if name=="ReaderHelp" then detail=detail.." | "..bytes("416C7420B0B4D7A1B1EACCE2CDCFB6AFD2C6B6AFA3ACD3D2CFC2BDC7C0ADC9ECA3BBB9F6C2D6BBCDC9CF2FCFC2BCFD4C4B6C1A3BBC7E5C6C1BDF6D2FEB2D8B5B1C7B0C9B8D1A1B7B6CEA7A3ACB2BBC9BEB3FDC8D5D6BEA1A3") end
+    reader.open("status",nil,detail);return true
+  end
+  if name=="ReaderReset" or name=="ViewAll" and (reader.query~="" or reader.peer or reader.filter=="custom" or reader.currentOnly) then
+    reader.leaveExploration();return true
+  end
   local slot=tonumber(name:match("^ReaderRow(%d+)$"))
   if slot then if reader.slots[slot] then reader.open("message",reader.slots[slot]) end;return true end
   if name=="ReaderUnread" then
     reader.updateSession()
     local available=reader.availableUnread();local target=available[#available]
     if target then
-      reader.dialog=nil;reader.query="";reader.peer=nil;reader.filter="all";settings.view="all"
+      compose.open=false;settingsOpen=false;themeMenuOpen=false;saveCompose()
+      reader.selectRow(nil);reader.dialog=nil;reader.query="";reader.peer=nil;reader.filter="all";settings.view="all"
       local channel=tonumber(target.row.channel) or -1
       -- Reveal the newest unread category, including routine/combat views.
       if not include(channel) then settings.view=messageGroup(channel) end
@@ -2367,7 +2952,7 @@ function reader.handle(name)
   if name=="ReaderChannels" then reader.open("channels");return true end
   if name=="ReaderSearch" then reader.open("search");return true end
   if name=="ReaderTools" then reader.open("tools");return true end
-  if name=="ReaderClose" then reader.dialog=nil;local w=child("ReaderInput");if w then pcall(function() w:SetFocus(false) end) end;render();return true end
+  if name=="ReaderClose" then reader.closeDialog();return true end
   if name=="ReaderParty" or name=="ReaderGuild" then
     local filter=name=="ReaderParty" and "party" or "guild"
     reader.reset(reader.filter==filter and "all" or filter);return true
@@ -2378,6 +2963,12 @@ function reader.handle(name)
   end
   if name=="ReaderApply" and reader.dialog=="search" then
     local value=reader.input();if not value or #value>200 then reader.notice=bytes("B9D8BCFCB4CACCABB3A4A3ACD7EEB6E0323030D7D6BDDA");render();return true end
+    if value=="" then
+      if reader.query~="" then reader.leaveExploration() else reader.closeDialog() end
+      return true
+    end
+    if not reader.peer and value==reader.query then reader.closeDialog();return true end
+    reader.rememberReturnView();reader.filteredAnchor=nil
     reader.query=value;reader.peer=nil;reader.dialog=nil;reader.restore=false;page=nil;pageStart=nil;scrollOffset=0;render();return true
   end
   if name=="ReaderCopyOriginal" then reader.copy("original");return true end
@@ -2385,12 +2976,19 @@ function reader.handle(name)
   if name=="ReaderCopyBoth" then reader.copy("both");return true end
   if name=="ReaderCopyName" then reader.copy("name");return true end
   if name=="ReaderPeer" then
-    local peer,shard=reader.peerInfo(reader.selected);if peer and reader.canPeer(reader.selected) then reader.peer={name=peer,shard=shard};reader.query="";reader.filter="all";settings.view="players";reader.dialog=nil;reader.restore=false;page=nil;pageStart=nil;scrollOffset=0;reader.save();saveSettings();render() end;return true
+    local peer,shard=reader.peerInfo(reader.selected());if peer and reader.canPeer(reader.selected()) then
+      reader.rememberReturnView();reader.filteredAnchor=nil
+      reader.selectRow(nil);reader.peer={name=peer,shard=shard};reader.query="";reader.filter="all";settings.view="players";reader.dialog=nil;reader.restore=false;page=nil;pageStart=nil;scrollOffset=0;reader.save();saveSettings();render()
+    end;return true
   end
   if name=="ReaderFriend" or name=="ReaderIgnore" or name=="ReaderInvite" then
-    if not reader.canSocial(reader.selected) then reader.notice=bytes("CEDEB7A8C8B7C8CFCDACB7FEBDC7C9ABA3ACCEB4D6B4D0D0B2D9D7F7");render();return true end
-    local peer=reader.peerInfo(reader.selected);local fn=name=="ReaderInvite" and type(group)=="table" and group.InviteByName or type(social)=="table" and (name=="ReaderFriend" and social.AddFriend or social.AddIgnore)
-    local ok=false;if type(fn)=="function" then ok=pcall(function() if name=="ReaderInvite" then fn(ws(peer)) else fn(ws(peer),ws("")) end end) end
+    if not reader.canSocial(reader.selected()) then reader.notice=bytes("CEDEB7A8C8B7C8CFCDACB7FEBDC7C9ABA3ACCEB4D6B4D0D0B2D9D7F7");render();return true end
+    local peer=reader.peerInfo(reader.selected());local fn=reader.socialAction(name)
+    local ok=false
+    if fn then
+      local called,result=pcall(function() if name=="ReaderInvite" then return fn(ws(peer)) end;return fn(ws(peer),ws("")) end)
+      ok=called and result~=false
+    end
     reader.notice=ok and bytes("D2D1CCE1BDBBD3CECFB7B4A6C0EDA3ACC7EBB2E9BFB4D3CECFB7CCE1CABE") or bytes("B5B1C7B0D3CECFB7BDD3BFDAB2BBBFC9D3C3");render();return true
   end
   if name=="ReaderOpacity" then reader.opacity=reader.opacity-0.2;if reader.opacity<0.19 then reader.opacity=1 end;reader.save();render();return true end
@@ -2420,14 +3018,29 @@ function reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
   local utilityWidth=math.max(70,font*2+12/layoutScale)
   local moreX=width-12-utilityWidth
   local searchX=moreX-gap-utilityWidth
-  place(child("ReaderSearch"),searchX,toolY,utilityWidth,rowHeight);button("ReaderSearch",nil,visible)
-  place(child("ReaderTools"),moreX,toolY,utilityWidth,rowHeight);button("ReaderTools",nil,visible)
+  if reader.tight then
+    toolY=40/layoutScale
+    local cell=(width-24/layoutScale-3*gap)/4
+    for index,name in ipairs(shortcuts) do
+      shortcutX[index]=12/layoutScale+(index-1)*(cell+gap);shortcutWidths[index]=cell
+      place(child(name),shortcutX[index],toolY,cell,rowHeight)
+      button(name,nil,visible and index~=1)
+    end
+    local advanced=reader.query~="" or reader.peer~=nil or reader.filter=="custom" or reader.currentOnly or settings.view~="all" and settings.view~="players"
+    place(child("ViewAll"),shortcutX[1],toolY,cell,rowHeight);button("ViewAll",bytes(advanced and "C9B8D1A120D7D3" or "D7DBBACF"),visible)
+    button("ReaderAllChannels",nil,false);button("ReaderSearch",nil,false)
+    place(child("ReaderTools"),width-74/layoutScale,4/layoutScale,62/layoutScale,30/layoutScale)
+    button("ReaderTools",bytes("B8FCB6E0"),not settings.compact)
+  else
+    place(child("ReaderSearch"),searchX,toolY,utilityWidth,rowHeight);button("ReaderSearch",nil,visible)
+    place(child("ReaderTools"),moreX,toolY,utilityWidth,rowHeight);button("ReaderTools",nil,visible)
+  end
   if visible then
-    button("ReaderAllChannels",bytes("C8ABB2BFC6B5B5C0"),true)
+    button("ReaderAllChannels",bytes("C8ABB2BFC6B5B5C0"),not reader.tight)
     button("ReaderParty",bytes("B6D3CEE9"),true)
     button("ReaderGuild",bytes("B9ABBBE1"),true)
     button("ReaderWhisper",bytes("CBBDC1C4"),true)
-    button("ReaderSearch",bytes("CBD1CBF7"),true)
+    button("ReaderSearch",bytes("CBD1CBF7"),not reader.tight)
     button("ReaderTools",reader.storageOk==false and bytes("CEB4B1A3B4E6") or bytes("B8FCB6E0"),true)
   end
   local selectedChannel=reader.filter=="whisper" and 4 or reader.filter=="guild" and 3 or reader.filter=="party" and 2 or 1
@@ -2436,14 +3049,14 @@ function reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
   if activeChannel then activeChannel:Show(visible) end
   for _,theme in ipairs(themeOrder) do local w=child(theme.prefix.."ReaderPanel");if w then pcall(function() w:SetFade(reader.opacity) end) end end
   for _,name in ipairs({"DragHandle","ResizeHandle"}) do local w=child(name);if w then pcall(function() w:SetTransparentInput(reader.locked) end) end end
-  local modalNames={"ReaderTitle","ReaderHint","ReaderInput","ReaderApply","ReaderClose","ReaderCopyOriginal","ReaderCopyTranslation","ReaderCopyBoth","ReaderCopyName","ReaderPeer","ReaderFriend","ReaderIgnore","ReaderInvite","ReaderLock","ReaderSession"}
+  local modalNames={"ReaderTitle","ReaderHint","ReaderInput","ReaderApply","ReaderClose","ReaderCopyOriginal","ReaderCopyTranslation","ReaderCopyBoth","ReaderCopyName","ReaderPeer","ReaderFriend","ReaderIgnore","ReaderInvite","ReaderLock","ReaderSession","ReaderHelp","ReaderReset"}
   for _,name in ipairs(modalNames) do local w=child(name);if w then w:Show(false) end end
   if not reader.dialog then return end
   local scale=layoutScale
   local statusPlacement=child("Status"):GetPlacementPlain()
-  local y=math.max(68+serviceReserve,(statusPlacement.posY+statusPlacement.sizeY+10)/scale)
+  local y=reader.tight and 46/scale or math.max(68+serviceReserve,(statusPlacement.posY+statusPlacement.sizeY+10)/scale)
   themedPanels("SettingsPanel",8,y-8/scale,width-16,height-y-4/scale,true)
-  local titles={message=bytes("CFFBCFA2B2D9D7F7"),copy=bytes("B8B4D6C6CEC4B1BE"),search=bytes("CBD1CBF7B1A3C1F4B5C4C1C4CCEC"),channels=bytes("D7D4B6A8D2E5C6B5B5C0D7E9BACF"),tools=bytes("B8FCB6E0"),medal=bytes("B3C9BECDCFEAC7E9")}
+  local titles={message=bytes("CFFBCFA2B2D9D7F7"),copy=bytes("B8B4D6C6CEC4B1BE"),search=bytes("CBD1CBF7B1A3C1F4B5C4C1C4CCEC"),channels=bytes("D7D4B6A8D2E5C6B5B5C0D7E9BACF"),tools=bytes("B8FCB6E0"),medal=bytes("B3C9BECDCFEAC7E9"),status=bytes("C1ACBDD3D3EBB7FECEF1CFEAC7E9")}
   local titleHeight=(uiFont(17,18)+6)/scale
   label("ReaderTitle",titles[reader.dialog] or "",17,colors.accent);place(child("ReaderTitle"),28,y,width-56,titleHeight)
   local hint=reader.notice~="" and reader.notice or reader.storageOk==false and bytes("BDC7C9ABC6ABBAC3B1A3B4E6CAA7B0DCA3ACB1BEB4CEC9E8D6C3BDF6D4DAC4DAB4E6D6D0B1A3C1F4") or reader.dialog=="message" and bytes("B8B4D6C6BBF2B2E9BFB4B4CBC8CBCFFBCFA2A3BBBAC3D3D1A1A2C6C1B1CEA1A2D7E9B6D3BDF6D6A7B3D6BFC9C8B7C8CFB5C4CDACB7FEBDC7C9AB")
@@ -2457,24 +3070,36 @@ function reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
   end
   local actions={}
   local function action(name,text) actions[#actions+1]={name=name,text=text} end
-  local hasInput=reader.dialog=="search" or reader.dialog=="channels" or reader.dialog=="copy" or reader.dialog=="medal"
-  if reader.dialog=="search" or reader.dialog=="channels" then action("ReaderApply",bytes("D3A6D3C3"))
+  local hasInput=reader.dialog=="search" or reader.dialog=="channels" or reader.dialog=="copy" or reader.dialog=="medal" or reader.dialog=="status"
+  if reader.dialog=="status" then hint=reader.inputValue or ""
+  elseif reader.dialog=="search" or reader.dialog=="channels" then action("ReaderApply",bytes("D3A6D3C3"))
   elseif reader.dialog=="message" then
     action("ReaderCopyOriginal",bytes("B8B4D6C6D4ADCEC4"));action("ReaderCopyTranslation",bytes("B8B4D6C6D2EBCEC4"));action("ReaderCopyBoth",bytes("B8B4D6C6C8ABB2BF"))
     action("ReaderCopyName",bytes("B8B4D6C6C3FBD7D6"))
-    if reader.canPeer(reader.selected) then
+    if reader.canPeer(reader.selected()) then
       action("ReaderPeer",bytes("B2E9BFB4B4CBC8CBCFFBCFA2"))
     end
-    if reader.canSocial(reader.selected) then action("ReaderFriend",bytes("BCD3BAC3D3D1"));action("ReaderIgnore",bytes("C6C1B1CE"));action("ReaderInvite",bytes("D1FBC7EBD7E9B6D3")) end
+    if reader.canSocial(reader.selected()) then
+      if reader.socialAction("ReaderFriend") then action("ReaderFriend",bytes("BCD3BAC3D3D1")) end
+      if reader.socialAction("ReaderIgnore") then action("ReaderIgnore",bytes("C6C1B1CE")) end
+      if reader.socialAction("ReaderInvite") then action("ReaderInvite",bytes("D1FBC7EBD7E9B6D3")) end
+    end
   elseif reader.dialog=="tools" then
+    hint=bytes("C7E5C6C1BDF6D2FEB2D8B5B1C7B0C9B8D1A1B7B6CEA7A3ACB2BBC9BEB3FDC8D5D6BEA1A3")
+    if reader.tight then
+      for _,entry in ipairs(readingViews) do action(entry.button,bytes(entry.title)) end
+      action("ReaderSearch",bytes("CBD1CBF7"));action("Settings",bytes("C9E8D6C3"));action("Clear",bytes("C7E5B5B1C7B0B7B6CEA7"));action("Compact",bytes("CAD5C6F0"))
+    end
     action("ReaderChannels",(reader.filter=="custom" and "[+] " or "")..bytes("D7D4B6A8D2E5"))
     action("ReaderLock",reader.locked and bytes("BDE2CBF8B4B0BFDA") or bytes("CBF8B6A8B4B0BFDA"))
     action("ReaderSession",reader.currentOnly and bytes("BDF6B1BEB4CEBBE1BBB0") or bytes("C8ABB2BFBBE1BBB0"))
+    action("ReaderHelp",bytes("B0EFD6FA"))
+    if reader.query~="" or reader.peer or reader.filter=="custom" or reader.currentOnly then action("ReaderReset",bytes("CDCBB3F6C9B8D1A1")) end
   end
-  local shortViewport=height*scale<280
+  local shortViewport=height*scale<360
   local gap=(shortViewport and 4 or 8)/scale
   local controlHeight=(shortViewport and 24 or 30)/scale
-  local cols=reader.dialog=="tools" and 2 or reader.dialog=="message" and height*scale<360 and 4 or 3
+  local cols=reader.dialog=="tools" and (reader.tight and (shortViewport and 4 or 3) or 2) or reader.dialog=="message" and height*scale<360 and 4 or 3
   local rows=math.ceil(#actions/cols)
   local closeInset=(shortViewport and 8 or 12)/scale
   local closeY=height-closeInset-controlHeight
@@ -2570,6 +3195,18 @@ local function settingsGeometry(width,reserve,availableHeight,menuVisible)
     g.footer=reader.storageOk==false and bytes("C9E8D6C3B1A3B4E6CAA7B0DCA3ACB1BEB4CED4DDB4E6") or bytes("D0DEB8C4D7D4B6AFB1A3B4E6")
     g.footerH=(uiFont(11)+3)*px;g.footerY=g.bottomY+g.stride+3*px
     g.bottom=g.footerY+g.footerH+5*px
+    if availableHeight*layoutScale<=280 then
+      -- Redundant section headings give way to five directly labelled rows.
+      -- Keep real 24px targets and readable fonts instead of scaling the card
+      -- below their minima or leaving the bottom actions outside the screen.
+      g.minimal=true;g.top=38*px;g.titleY=40*px
+      g.rowH=24*px;g.stride=26*px;g.rowY=g.titleY+g.titleH+2*px
+      g.fontY=g.rowY;g.providerY=g.fontY+g.stride
+      g.displayY=g.providerY+g.stride;g.themeY=g.displayY+g.stride
+      g.bottomY=g.themeY+g.stride
+      g.footerY=g.bottomY+g.stride+2*px
+      g.bottom=g.footerY+g.footerH+5*px
+    end
   end
   g.menuCols=g.compact and (availableHeight*layoutScale<=280 and 3 or 2) or 1
   g.menuX=g.compact and g.left-4*px or g.controlsX-4
@@ -2600,11 +3237,14 @@ render=function()
   layoutScale=(customSize or actualWidth<700) and number(actualWidth/700,1,0.65,1.25) or 1
   local width=actualWidth/layoutScale
   local availableHeight=space.fullVirtualSizeY/layoutScale
-  -- One comfortable spacing, independent of preferences saved by older builds.
-  -- Preserve comfortable spacing, but reserve enough virtual height for a
-  -- fixed pixel line step when the device-to-interface ratio is below one.
-  local textLineHeight=math.max(settings.fontSize,itemIcons.lineStep(scaledFont(settings.fontSize),space)/layoutScale)
-  local rowGap=math.max(5,26/layoutScale-textLineHeight)
+  -- Keep the current layout across a small overlap; a resting pointer at
+  -- the seam must not swap row and control geometry on each drag event.
+  reader.tight=reader.features.tightLayout and (space.fullVirtualSizeY<420 or actualWidth<(reader.tight and 552 or 540)
+    or customSize and settings.windowHeight<(reader.tight and 412 or 400)) or false
+  -- Narrow reading spends less height on navigation, never on smaller text.
+  local readingFont=math.max(settings.fontSize,scaledFont(settings.fontSize))
+  local textLineHeight=math.max(settings.fontSize,itemIcons.lineStep(readingFont,space)/layoutScale)
+  local rowGap=math.max(5/layoutScale,26/layoutScale-textLineHeight)
   local rowHeight=textLineHeight+rowGap
   local composeStatus,composeStatusLines=composeTextLines(composeMessage(),width-56,uiTextSize(12))
   local composeFooter,composeFooterLines=composeTextLines(bytes("C7EBB0B4D3CECFB7C1C4CCECBFECBDDDBCFCA3A8CDA8B3A320456E746572A3A9B4F2BFAACAE4C8EBC0B8A3BBCCEEC8EBBAF3CAD6B6AFB7A2CBCD"),width-56,uiTextSize(12))
@@ -2663,6 +3303,12 @@ render=function()
     header.brandReserve=math.max(0,header.statusY-34)
     header.extra=math.max(0,5+(uiFont(16,16)+6)/scale-header.statusY)
     header.reserve=header.brandReserve+header.extra+header.statusExtra+(serviceText and serviceHeight+10 or 0)
+    if reader.tight then
+      header.gap=4/scale;header.height=30/scale;header.actionY=4/scale
+      header.unreadWidth=math.max(114,6*math.max(15,scaledFont(15))+12)/scale;header.composeWidth=80/scale;header.toolsWidth=62/scale
+      header.titleHeight=20/scale;header.statusY=36/scale;header.statusHeight=0
+      header.brandReserve=0;header.extra=0;header.statusExtra=0;header.reserve=0
+    end
   end
   header.reflow()
   local serviceReserve=header.reserve
@@ -2670,8 +3316,8 @@ render=function()
   local settingsLayout=settingsGeometry(width,serviceReserve,availableHeight,menuVisible)
   local menuBottom=settingsLayout.menuBottom
   local barRowHeight=math.max(30,30/layoutScale)
-  local filterReserve=settingsOpen and 0 or 2*barRowHeight+(compactStatus and 14 or 22)/layoutScale-2
-  local contentY=settingsOpen and settingsLayout.contentY or 60+serviceReserve+filterReserve
+  local filterReserve=settingsOpen and 0 or reader.tight and 36/layoutScale or 2*barRowHeight+(compactStatus and 14 or 22)/layoutScale-2
+  local contentY=settingsOpen and settingsLayout.contentY or reader.tight and 46/layoutScale+barRowHeight or 60+serviceReserve+filterReserve
   local requestedHeight=customSize and number(settings.windowHeight,300,160*layoutScale,space.fullVirtualSizeY)/layoutScale
     or availableHeight
   local minimumHeight=contentY+2*textLineHeight+footerReserve+composeReserve
@@ -2683,7 +3329,7 @@ render=function()
   if reader.dialog then minimumHeight=math.max(minimumHeight,410+serviceReserve) end
   if menuVisible then minimumHeight=math.max(minimumHeight,menuBottom+12) end
   local expandedHeight=customSize and math.min(availableHeight,math.max(requestedHeight,minimumHeight)) or availableHeight
-  local settingsOnly=reader.dialog~=nil or (settingsOpen or compose.open) and expandedHeight<minimumHeight-2
+  local settingsOnly=reader.dialog~=nil or (settingsOpen or compose.open) and (reader.tight or expandedHeight<minimumHeight-2)
   local pieces={}
   local actionWidth=math.max(24,24/layoutScale)
   -- Horizontal glyph advances use the rendered font in virtual design units.
@@ -2691,11 +3337,23 @@ render=function()
   -- another fraction of each row on lower device/interface scale ratios.
   -- Keep a small pixel margin at the right edge. All widths use the same
   -- font/coordinate conversion at every size; there is no narrow-only cutoff.
-  local columns=itemIcons.textColumns(width-54-actionWidth-6/layoutScale,scaledFont(settings.fontSize)/layoutScale)
-  local rows=data.rows or {}
+  local columns=itemIcons.textColumns(width-54-actionWidth-6/layoutScale,readingFont/layoutScale)
+  local rows=reader.rows and reader.rows() or data.rows or {}
+  local generation=reader.signature({columns,readingFont,layoutScale,settings.showOriginal,settings.theme,settings.highlightEnabled,settings.highlightRevision,settings.highlightColor,reader.currentSession or ""})
+  if reader.layoutGeneration~=generation then reader.layoutCache={};reader.separatorCache={};reader.layoutGeneration=generation end
+  reader.layoutCache=reader.layoutCache or {}
+  reader.separatorCache=reader.separatorCache or {}
+  local retained,separators={},{}
+  if reader.features.layoutCache then
+    for index,row in ipairs(rows) do
+      local id=rowId(row,index);retained[id]=reader.layoutCache[id];separators[id]=reader.separatorCache[id]
+    end
+  end
+  reader.layoutCache=retained;reader.separatorCache=separators;separators={}
   local first,last,step=1,#rows,1
   local previousSession,sessionNumber=nil,0
-  if data.rowOrder~="oldest-first" then first,last,step=#rows,1,-1 end
+  if settings.compact or settingsOnly or menuVisible then first,last=1,0
+  elseif data.rowOrder~="oldest-first" then first,last,step=#rows,1,-1 end
   for index=first,last,step do
     local row=rows[index]
     local channel=tonumber(row.channel) or -1
@@ -2703,7 +3361,13 @@ render=function()
       local session=bytes(row.session or "")
       if session~="" and session~=previousSession then
         sessionNumber=sessionNumber+1;previousSession=session
-        for _,separator in ipairs(entryPieces(bytes("A1AAD3CECFB7BBE1BBB020")..tostring(sessionNumber)..bytes("A1AA"),"",columns,"0xFF989898","LogColorBlack","",nil,nil)) do pieces[#pieces+1]=separator end
+        local id=rowId(row,index);local signature=reader.signature({session,sessionNumber})
+        local cached=reader.separatorCache[id]
+        if not cached or cached.signature~=signature then
+          cached={signature=signature,pieces=entryPieces(bytes("A1AAD3CECFB7BBE1BBB020")..tostring(sessionNumber)..bytes("A1AA"),"",columns,"0xFF989898","LogColorBlack","",nil,nil)}
+        end
+        if reader.features.layoutCache then separators[id]=cached end
+        for _,separator in ipairs(reader.clonePieces(cached.pieces)) do pieces[#pieces+1]=separator end
       end
       local who=bytes(row.who or "")
       local timestamp=settings.showTimestamp and formatTimestamp(row.capturedAtMs) or ""
@@ -2712,9 +3376,9 @@ render=function()
         ..(settings.showNickname and who~="" and (who..": ") or "")
       if row.kind=="whisper" then
         local shard=bytes(row.shard or "");local suffix=shard~="" and ("@"..shard) or ""
-        prefix=(row.direction=="out" and (bytes("5BCED2202D3E20")..bytes(row.recipient or "")..suffix.."] ") or ("["..who..suffix..bytes("202D3E20CED25D20")))
+        prefix=(timestamp~="" and ("["..timestamp.."] ") or "")..(row.direction=="out" and (bytes("5BCED2202D3E20")..bytes(row.recipient or "")..suffix.."] ") or ("["..who..suffix..bytes("202D3E20CED25D20")))
       end
-      if row.translationState=="pending" then prefix=prefix..bytes("5BB4FDD2EB5D20") elseif row.translationState=="failed" then prefix=prefix..bytes("5BD2EBCEC4CAA7B0DC5D20") elseif row.translationState=="paused" then prefix=prefix..bytes("5BD2D1D4DDCDA35D20") elseif row.translationState=="dropped" then prefix=prefix..bytes("5BD2D1CCF8B9FD5D20") end
+      if row.local_preview or row.translationState=="local_preview" then prefix=prefix..bytes("5BD4ADCEC4A1A4CDACB2BDD6D05D20") elseif row.translationState=="pending" then prefix=prefix..bytes("5BB4FDD2EB5D20") elseif row.translationState=="failed" then prefix=prefix..bytes("5BD2EBCEC4CAA7B0DC5D20") elseif row.translationState=="paused" then prefix=prefix..bytes("5BD2D1D4DDCDA35D20") elseif row.translationState=="dropped" then prefix=prefix..bytes("5BD2D1CCF8B9FD5D20") end
 
       local rawOriginal=bytes(row.orig or "")
       local translated=bytes(row.zh or "")
@@ -2725,12 +3389,23 @@ render=function()
       if translated==rawOriginal and (translatedObjects==nil or translatedObjects=="") then translatedObjects=row.objects end
       local original=settings.showOriginal and rawOriginal~=translated and rawOriginal or ""
       local rowColor,rowStyle=channelColor(channel,row.nativeStyle,row.nativeClass)
-      for part,piece in ipairs(entryPieces(translated,original,columns,rowColor,rowStyle,prefix,translatedObjects,row.objects)) do
-        piece.readerId=rowId(row,index);piece.readerSource=reader.source(row,index);piece.readerPart=part;piece.readerRow=row
+      local id=rowId(row,index)
+      local signature=reader.signature({translated,original,prefix,translatedObjects or "",row.objects or "",rowColor,rowStyle or "",row.session or "",row.translationState or "",row.sourceId or ""})
+      local cached=reader.layoutCache[id]
+      if not cached or cached.signature~=signature then
+        cached={signature=signature,preview=row.local_preview==true,pieces=entryPieces(translated,original,columns,rowColor,rowStyle,prefix,translatedObjects,row.objects)}
+        if reader.features.layoutCache then reader.layoutCache[id]=cached end
+      end
+      local prefixBytes=#prefix
+      for part,piece in ipairs(reader.clonePieces(cached.pieces)) do
+        piece.readerId=id;piece.readerSource=reader.source(row,index);piece.readerPart=part;piece.readerRow=row
+        piece.readerBody=(#piece.text>prefixBytes and piece.text:sub(prefixBytes+1):find("%S")~=nil) or piece.originalText:find("%S")~=nil
+        prefixBytes=math.max(0,prefixBytes-#piece.text)
         pieces[#pieces+1]=piece
       end
     end
   end
+  if not (settings.compact or settingsOnly or menuVisible) then reader.separatorCache=separators end
   local function pieceHeight(index)
     local piece=pieces[index]
     return piece and (textLineHeight*(piece.lines or 1)+rowGap) or rowHeight
@@ -2741,40 +3416,33 @@ render=function()
     for index=startIndex,finish do used=used+pieceHeight(index) end
     return used
   end
-  local maxRows=math.min(DISPLAY_ROWS,math.max(1,#pieces))
-  if settingsOnly then
-    pageRows=DISPLAY_ROWS
-  else
-    -- Keep the panel visually compact while selecting the largest safe page.
-    -- A page budget prevents long two-line translations from pushing the
-    -- navigation below the game area; short messages still use all eight slots.
-    local budget=math.max(rowHeight,(customSize and expandedHeight or availableHeight)-contentY-footerReserve-composeReserve)
-    pageRows=maxRows
-    while pageRows>1 do
-      local pages=math.max(1,math.ceil(#pieces/pageRows))
-      local largest=0
-      for segment=1,pages do
-        largest=math.max(largest,segmentHeight((segment-1)*pageRows+1,pageRows))
+  local visibleStart=1
+  if not settings.compact and not settingsOnly and not menuVisible then
+    if settingsOnly then pageRows=DISPLAY_ROWS
+    else
+      local budget=math.max(rowHeight,(customSize and expandedHeight or availableHeight)-contentY-footerReserve-composeReserve)
+      pageRows=math.min(DISPLAY_ROWS,math.max(1,#pieces))
+      while pageRows>1 do
+        local pages=math.max(1,math.ceil(#pieces/pageRows));local largest=0
+        for segment=1,pages do largest=math.max(largest,segmentHeight((segment-1)*pageRows+1,pageRows)) end
+        if largest<=budget then break end
+        pageRows=pageRows-1
       end
-      if largest<=budget then break end
-      pageRows=pageRows-1
+    end
+    maxScrollOffset=math.max(0,#pieces-pageRows)
+    scrollOffset=math.max(0,math.min(maxScrollOffset,scrollOffset or 0))
+    totalPages=math.max(1,math.ceil(#pieces/pageRows))
+    reader.restorePosition(pieces)
+    if pageStart then
+      page=math.max(1,math.min(totalPages,math.floor((pageStart-1)/pageRows)+1))
+      visibleStart=math.max(1,math.min(#pieces,pageStart))
+    else
+      page=scrollOffset==0 and totalPages or math.max(1,math.min(totalPages,math.floor((maxScrollOffset-scrollOffset)/pageRows)+1))
+      visibleStart=math.max(1,maxScrollOffset-scrollOffset+1)
     end
   end
-  pageRows=math.max(1,pageRows)
-  maxScrollOffset=math.max(0,#pieces-pageRows)
-  scrollOffset=math.max(0,math.min(maxScrollOffset,scrollOffset or 0))
-  totalPages=math.max(1,math.ceil(#pieces/pageRows))
-  reader.restorePosition(pieces)
-  local visibleStart
-  if pageStart then
-    page=math.max(1,math.min(totalPages,math.floor((pageStart-1)/pageRows)+1))
-    visibleStart=math.max(1,math.min(#pieces,pageStart))
-  else
-    page=scrollOffset==0 and totalPages or math.max(1,math.min(totalPages,math.floor((maxScrollOffset-scrollOffset)/pageRows)+1))
-    visibleStart=math.max(1,maxScrollOffset-scrollOffset+1)
-  end
   itemIcons.safeCall("expected",itemIcons.setExpected,pieces,visibleStart,pageRows,not settingsOnly and not menuVisible and not settings.compact)
-  if not settings.compact and not reader.dialog and not settingsOpen then reader.position(pieces,visibleStart,pageRows) end
+  local displayedSources={}
   local visibleHeight=segmentHeight(visibleStart,pageRows)
   local height=reader.dialog and math.min(410+serviceReserve,availableHeight) or customSize and expandedHeight or settingsOnly and math.min((compose.open and 60+composeReserve or (menuVisible and menuBottom+12-serviceReserve or 278))+serviceReserve,availableHeight)
     or contentY+math.max(rowHeight,visibleHeight)+footerReserve+composeReserve
@@ -2888,6 +3556,7 @@ render=function()
     local w=child(name);if w then w:Show(compose.open) end
   end
   for _,name in ipairs({"ComposeRu","ComposeEn","ComposeTranslate","ComposeCancel"}) do button(name,nil,compose.open) end
+  button("ReaderDraft",nil,false)
   if compose.open then
     label("ComposeTitle",bytes("D6D0CEC4B7A2D1D4"),17,colors.accent);place(child("ComposeTitle"),28,composeY+8,width-324,math.max(26,24/layoutScale))
     place(child("ComposeRu"),width-274,composeY+6,116,30);place(child("ComposeEn"),width-150,composeY+6,122,30)
@@ -2907,6 +3576,8 @@ render=function()
     place(child("ComposeTranslate"),28,composeY+88,178,32)
     button("ComposeTranslate",bytes(compose.pendingId and (compose.state=="ready" and "B5C8B4FDCCEEC8EB" or "B7ADD2EBB4A6C0EDD6D0") or "B7ADD2EBB2A2CCEEC8EB"),true)
     place(child("ComposeCancel"),214,composeY+88,124,32);button("ComposeCancel",bytes("C8A1CFFBB5C8B4FD"),compose.pendingId~=nil)
+    local preview=compose.previewText and compose.previewText() or ""
+    place(child("ReaderDraft"),width-28-116,composeY+88,116,32);button("ReaderDraft",bytes("B2E9BFB4D2EBCEC4"),preview~="")
     label("ComposeState",composeStatus,12,(compose.state=="failed" or compose.state=="invalid" or compose.state=="timeout") and "0xFFFFB45C" or colors.muted)
     place(child("ComposeState"),28,composeY+128,width-56,composeStatusHeight)
     label("ComposeFooter",composeFooter,12,colors.muted)
@@ -2967,6 +3638,7 @@ render=function()
     choice("Restore",bytes("BBD6B8B4C4ACC8CF"),false,28+2*bottomWidth+2*g.gap,g.bottomY,bottomWidth,g.rowH)
     choice("Refresh",bytes("CBA2D0C2D2EBCEC4"),false,28+3*bottomWidth+3*g.gap,g.bottomY,bottomWidth,g.rowH)
     settingLabel("SettingsFooter",g.footer,28,g.footerY,width-56,g.footerH,11,reader.storageOk==false and "0xFFFFCF89" or colors.muted)
+    if g.minimal then child("DisplayLabel"):Show(false);child("ThemeLabel"):Show(false) end
     if menuVisible then
       for _,name in ipairs({"FontLabel","FontValue","FontDown","FontUp","ProviderNext","Original","Nickname","Timestamp","Channel","ReaderOpacity","Routine","Restore","Refresh","SettingsHint","DisplayLabel","ThemeLabel","SettingsFooter"}) do child(name):Show(false) end
       if g.compact then place(child("ThemeSelect"),width-28-180*px,g.titleY,180*px,g.rowH) end
@@ -2980,6 +3652,7 @@ render=function()
   local lineY=contentY
   for i=1,DISPLAY_ROWS do
     local piece=i<=pageRows and pieces[visibleStart+i-1] or nil
+    reader.trackPreviewLine(i,not settingsOnly and not menuVisible and not settings.compact and piece or nil)
     local pieceHeight=piece and (textLineHeight*(piece.lines or 1)+rowGap) or rowHeight
     place(child("Line"..i),12,lineY,width-54-actionWidth,pieceHeight-2)
     local rule=child("MessageRule"..i)
@@ -2994,9 +3667,15 @@ render=function()
     reader.slots[i]=showAction and piece.readerRow or nil
     place(child(actionName),width-36-actionWidth,lineY,actionWidth,math.max(24/layoutScale,math.min(28,pieceHeight-2)));button(actionName,"...",showAction)
     lineY=lineY+pieceHeight
-    if piece and not settingsOnly and not menuVisible and not settings.compact then chatLine("Line"..i,piece,settings.fontSize)
+    if piece and not settingsOnly and not menuVisible and not settings.compact then
+      local w=child("Line"..i)
+      local ok=pcall(chatLine,"Line"..i,piece,readingFont/layoutScale)
+      local shown=false;if ok and w then local valid,value=pcall(function() return w:IsVisibleEx() end);shown=valid and value==true end
+      if shown and piece.readerBody and piece.readerSource and lineY-pieceHeight>=contentY and lineY<=readerBottom-footerReserve+1/layoutScale then displayedSources[piece.readerSource]=true end
+      if not ok and w then w:Show(false) end
     else local w=child("Line"..i);if w then w:Show(false) end end
   end
+  if not settings.compact and not settingsOnly and not menuVisible then reader.position(pieces,visibleStart,pageRows,displayedSources) end
   itemIcons.safeCall("finalize",itemIcons.finishRender)
   if #pieces==0 and not settingsOnly and not menuVisible and not settings.compact then
     local empty=reader.currentOnly and (reader.sessionClockKnown and "B1BEB4CEBBE1BBB0C9D0CEDECFFBCFA2" or "D3CECFB7CAB1D6D3B2BBBFC9D3C3A3ACD4DDB2BBCFD4CABEB1BEB4CEBBE1BBB0")
@@ -3022,13 +3701,27 @@ render=function()
   place(child("Page"),12,footerY,footerRight-12,footerHeight)
   child("Page"):Show(showReaderFooter)
   scrollVisible=hasScroll
-  syncScrollBar(barHeight,#pieces,visibleStart-1)
+  if not settings.compact then syncScrollBar(barHeight,#pieces,visibleStart-1) end
   themedPanels("ResizePanel",width-gripSize-4,height-gripSize-4,gripSize,gripSize,resizeAvailable)
   place(child("ResizeHandle"),width-gripSize-4,height-gripSize-4,gripSize,gripSize)
   local grip=child("ResizeHandle");if grip then grip:Show(resizeAvailable) end
   label("ResizeGrip","//",18,colors.accent)
   place(child("ResizeGrip"),width-gripSize+1,height-gripSize-3,gripSize-6,gripSize-2)
   local gripText=child("ResizeGrip");if gripText then gripText:Show(resizeAvailable) end
+  if reader.tight and not settings.compact then
+    for _,name in ipairs({"Title","BrandGlyph","BrandSubtitle","Status","Status2","Status3","Status4","Status5","Status6","Status7","Status8","ServiceAlert","Compact","Settings","Clear","ViewPlayers","ViewSystem","ViewNpc","ViewCombat","ActiveViewTab"}) do local w=child(name);if w then w:Show(false) end end
+    themedPanels("HeaderPanel",8/layoutScale,2/layoutScale,width-16/layoutScale,34/layoutScale,true)
+    themedPanels("BrandPanel",0,0,1,1,false)
+    themedPanels("FilterPanel",8/layoutScale,38/layoutScale,width-16/layoutScale,36/layoutScale,not settingsOpen and not reader.dialog and not compose.open)
+    local stateText=serviceText and bytes("B7FECEF1CCE1D0D1") or compose.connectionReady() and bytes("D4DACFDF") or data.capture~=true and bytes("D4DDCDA3") or bytes("CEB4C8B7C8CF")
+    local stateWidth=math.max(90,4*math.max(15,scaledFont(17))+12)/layoutScale
+    local unreadX=8/layoutScale+stateWidth+4/layoutScale
+    place(child("ReaderStatus"),8/layoutScale,4/layoutScale,stateWidth,30/layoutScale);button("ReaderStatus",stateText,true,serviceText and "0xFFFFD391" or nil)
+    place(child("ReaderUnread"),unreadX,4/layoutScale,header.unreadWidth,30/layoutScale)
+    place(child("Compose"),unreadX+header.unreadWidth+4/layoutScale,4/layoutScale,80/layoutScale,30/layoutScale)
+    button("Compose",bytes(compose.open and "B9D8B1D5" or "B7A2D1D4"),true)
+    place(child("DragHandle"),4/layoutScale,35/layoutScale,width-8/layoutScale,3/layoutScale)
+  else button("ReaderStatus",nil,false) end
   reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
   mainForm:Show(true)
   if settings.compact then
@@ -3155,7 +3848,7 @@ function feed.renderBlocked()
 end
 function feed.paint()
   if feed.renderPending and not feed.renderBlocked() then
-    render();feed.renderPending=false
+    render();reader.previewDirty=nil;feed.renderPending=false
   else updateStatus() end
 end
 function feed.apply(snapshot)
@@ -3164,6 +3857,12 @@ function feed.apply(snapshot)
   -- Preserve the current in-memory message/part anchor across live appends,
   -- translation replacements and trimming, even if preference saves fail.
   if rowsChanged then reader.restore=true end
+  -- Finish undecided captures under their old privacy flag and publisher.
+  -- A helper replacement must not relabel messages observed by the old one.
+  if (data.capture==true)~=(snapshot.capture==true) or data.publicationSession~=snapshot.publicationSession then
+    local flush=rawget(_G,"CBReturnFlushCapture")
+    if type(flush)=="function" then feed.safeTick("CAPTURE_BOUNDARY",flush) end
+  end
   -- Capture and display close over this exact table; never replace it.
   for key in pairs(data) do data[key]=nil end
   for key,value in pairs(snapshot) do data[key]=value end
@@ -3175,27 +3874,62 @@ function feed.apply(snapshot)
   if reader.syncClipboard() then repaint=true end
   if compose.sync() then repaint=true end
   if reader.updateSession() then itemIcons.safeCall("reset",itemIcons.reset,reader.currentSession);repaint=true end
+  if type(reader.commitPreview)=="function" and reader.commitPreview() then repaint=true end
   applyDraft()
   if repaint then feed.renderPending=true end
   -- A resize/tooltip may defer painting, never the heartbeat, capture flag,
   -- provider/clipboard receipt or newest complete snapshot behind it.
   feed.safeTick("PAINT",feed.paint)
 end
+-- One retired identity per helper restart, not per heartbeat or chat line.
+-- Never let a delayed packet reactivate a helper already replaced in this VM.
+feed.retired={}
+function feed.ordered(meta)
+  return type(meta.publicationSession)=="string" and #meta.publicationSession==32
+    and not meta.publicationSession:find("[^0-9a-f]") and safeInteger(meta.publicationSequence,1)
+end
+function feed.canStart(meta)
+  local stage=feed.stage and feed.stage.meta
+  local s,n=meta.publicationSession,meta.publicationSequence
+  if s==nil and n==nil then
+    -- Legacy publishers have no comparable sequence. Only before an ordered
+    -- writer is seen may they use the historical wall-clock fallback.
+    if feed.ordered(data) or stage and feed.ordered(stage) then return false end
+    local latest=data.publishedAtMs
+    if stage and safeInteger(stage.publishedAtMs,1) then latest=math.max(tonumber(latest) or 0,stage.publishedAtMs) end
+    return not safeInteger(latest,1) or safeInteger(meta.publishedAtMs,1) and meta.publishedAtMs>=latest
+  end
+  if not feed.ordered(meta) or feed.retired[s] then return false end
+  if feed.ordered(data) and s==data.publicationSession and
+    (n<data.publicationSequence or n==data.publicationSequence and meta.revision~=data.revision) then return false end
+  if stage and feed.ordered(stage) then
+    if s==stage.publicationSession then
+      if n<stage.publicationSequence or n==stage.publicationSequence and meta.revision~=stage.revision then return false end
+    elseif s==data.publicationSession then return false -- a replacement helper is already staging
+    elseif stage.publicationSession~=data.publicationSession then feed.retired[stage.publicationSession]=true end
+  end
+  return true
+end
 function feed.received(event)
   if type(event)~="table" or event.protocol~=1 or event.source~=feed.name
     or event.target~="UserAddon/LB_Allods_ChatBridge" or not feed.validRevision(event.revision) then return end
+  if event.phase~="begin" then
+    local stage=feed.stage
+    if not stage or event.revision~=stage.revision or event.publicationSession~=stage.meta.publicationSession
+      or event.publicationSequence~=stage.meta.publicationSequence then return end
+  end
   local budget={keys=0,strings=0}
   local ok,message=pcall(feed.copy,event,1,budget,{})
-  if not ok then feed.stage=nil;return end
+  if not ok then
+    if event.phase~="begin" then feed.stage=nil end
+    return
+  end
   if message.phase=="begin" then
     local meta=message.meta
     if type(meta)~="table" or meta.rows~=nil or meta.revision~=message.revision
       or not feed.integer(message.rowCount,0,640) or message.parts~=math.ceil(message.rowCount/16) then return end
-    local latest=feed.latestAt or data.publishedAtMs
-    if feed.stage and safeInteger(feed.stage.meta.publishedAtMs,1) then
-      latest=math.max(tonumber(latest) or 0,feed.stage.meta.publishedAtMs)
-    end
-    if safeInteger(latest,1) and (not safeInteger(meta.publishedAtMs,1) or meta.publishedAtMs<latest) then return end
+    if meta.publicationSession~=message.publicationSession or meta.publicationSequence~=message.publicationSequence
+      or not feed.canStart(meta) then return end
     feed.stage={revision=message.revision,meta=meta,rows={},count=message.rowCount,parts=message.parts,
       nextRow=1,receivedParts=0,strings=budget.strings,started=ticks}
     return
@@ -3224,9 +3958,13 @@ function feed.received(event)
   elseif message.phase=="commit" then
     if message.rowCount~=stage.count or message.parts~=stage.parts or stage.receivedParts~=stage.parts
       or stage.nextRow~=stage.count+1 then feed.stage=nil;return end
-    feed.stage=nil;stage.meta.rows=stage.rows;feed.latestAt=stage.meta.publishedAtMs;feed.retryAt=nil
+    feed.stage=nil;stage.meta.rows=stage.rows;feed.retryAt=nil
     busy=false;providerControl.reloadElapsed=0;providerControl.reloadAttempts=0
     providerControl.refreshRetryPending=false;refreshElapsed=0
+    if feed.ordered(data) then
+      if data.publicationSession~=stage.meta.publicationSession then feed.retired[data.publicationSession]=true
+      elseif data.publicationSequence==stage.meta.publicationSequence then return end
+    end
     feed.apply(stage.meta)
   else feed.stage=nil end
 end
@@ -3299,12 +4037,8 @@ local function refresh(manual)
   if manual then providerControl.reloadAttempts=0;feed.retryAt=nil end
   providerControl.refreshRetryPending=false;providerControl.reloadElapsed=0;refreshElapsed=0
   itemIcons.safeCall("persist",itemIcons.persist)
-  -- Capture flushing must not be able to disable the independent status
-  -- channel; it has its own fixed diagnostic and can retry on its own timer.
-  if type(CBReturnFlushCapture)=="function" and not pcall(CBReturnFlushCapture)
-    and (feed.flushFailureAt==nil or ticks-feed.flushFailureAt>=15) then
-    feed.flushFailureAt=ticks;log("REFRESH_CAPTURE_FLUSH_FAILED")
-  end
+  -- Only the formless feed is being reloaded. The capture VM keeps its own
+  -- half-second plain/rich pairing window; its timer drains expired entries.
   local info,reason=feed.info()
   local kind=info and feed.stateKind(info.state) or "missing"
   if kind=="loading" or kind=="unloading" or kind=="reloading" then
@@ -3331,10 +4065,11 @@ local function refresh(manual)
 end
 local function submitCompose()
   if compose.pendingId then return end
-  if not data.capture then compose.state="inactive";render();return end
   local text=readComposeInput()
   if not text then compose.state="unavailable";render();return end
   memory.text=text
+  if not data.capture then compose.state="inactive";render();return end
+  if not compose.connectionReady() then compose.state="unconfirmed";render();return end
   if not validComposeInput(text) then compose.state="invalid";render();return end
   local revision=data.revision
   if type(revision)~="string" or #revision<1 or #revision>80 or not revision:match("^[%w_-]+$") then compose.state="inactive";render();return end
@@ -3342,16 +4077,17 @@ local function submitCompose()
   local id=reserveComposeId()
   if not id then compose.state="savefailed";render();return end
   local hex=(text:gsub(".",function(value) return string.format("%02X",value:byte()) end))
-  local ok=pcall(function() common.LogInfo("common","CBRETURN|COMPOSE|"..id.."|"..compose.language.."|"..revision.."|"..hex) end)
-  compose.state=ok and "queued" or "failed";compose.elapsed=0
-  if not ok then compose.pendingId=nil;saveCompose() end
+  local ok,result=pcall(function() return common.LogInfo("common","CBRETURN|COMPOSE|"..id.."|"..compose.language.."|"..revision.."|"..hex) end)
+  ok=ok and result~=false
+  compose.state=ok and "queued" or "failed";compose.elapsed=0;compose.waitingReason=nil
+  if not ok then compose.finish("failed");saveCompose() end
   local input=child("ComposeInput");if input then pcall(function() input:SetFocus(false) end) end
   render()
 end
 local function cancelCompose()
   if not compose.pendingId then return end
   local id=compose.pendingId
-  compose.cancelledId=id;compose.pendingId=nil;compose.state="cancelled"
+  compose.finish("cancelled")
   saveCompose()
   local revision=data.revision
   if type(revision)=="string" and #revision>=1 and #revision<=80 and revision:match("^[%w_-]+$") then log("COMPOSE_CANCEL|"..id.."|"..revision) end
@@ -3360,7 +4096,9 @@ end
 local function composeChanged()
   local value=readComposeInput()
   if value then
-    if value~=(memory.text or "") and not compose.pendingId then compose.state=nil end
+    if value~=(memory.text or "") and not compose.pendingId and compose.state then
+      compose.state=nil;compose.repaint=true
+    end
     memory.text=value
   end
 end
@@ -3373,7 +4111,7 @@ function providerControl.closePanels()
   -- remains in transient memory; collapsing never submits or cancels it.
   if compose.open then composeChanged() end
   settingsOpen=false;themeMenuOpen=false;compose.open=false
-  reader.dialog=nil;reader.query="";reader.peer=nil;reader.inputReady=false
+  reader.selectRow(nil);reader.dialog=nil;reader.query="";reader.peer=nil;reader.inputReady=false
   for _,name in ipairs({"ReaderInput","ComposeInput"}) do
     local widget=child(name);if widget then pcall(function() widget:SetFocus(false) end) end
   end
@@ -3384,7 +4122,7 @@ local function click(p)
   local name=p.widget:GetName()
   if reader.handle(name) then return end
   if name=="Compose" then
-    reader.dialog=nil
+    reader.selectRow(nil);reader.dialog=nil;reader.statusReturn=nil
     if compose.open then composeChanged() end
     compose.open=not compose.open;settingsOpen=false;themeMenuOpen=false;saveCompose();render();return
   end
@@ -3395,7 +4133,7 @@ local function click(p)
     return
   end
   if readingButtons[name] then
-    settings.view=readingButtons[name];reader.dialog=nil;reader.filter="all";reader.peer=nil;reader.query="";reader.restore=true
+    reader.selectRow(nil);settings.view=readingButtons[name];reader.dialog=nil;reader.filter="all";reader.peer=nil;reader.query="";reader.returnView=nil;reader.statusReturn=nil;reader.restore=true
     page=nil;pageStart=nil;scrollOffset=0
     reader.save();saveSettings();render();return
   end
@@ -3409,14 +4147,16 @@ local function click(p)
     local requested=providerControl.nextProvider()
     local revision=data.revision
     if type(revision)~="string" or #revision<1 or #revision>80 or not revision:match("^[%w_-]+$") then return end
+    local requestId=reserveComposeId(true)
+    if not requestId then providerControl.clear("failed");render();return end
     providerControl.closePanels()
-    settings.providerCycleCursor=requested;settings.providerRequested=requested;settings.providerRequestRevision=revision;settings.providerNotice=nil;settings.providerNoticeContext=nil
+    settings.providerCycleCursor=requested;settings.providerRequested=requested;settings.providerRequestRevision=revision;settings.providerRequestId=requestId;settings.providerNotice=nil;settings.providerNoticeContext=nil
     settings.providerRequestElapsed=0;settings.providerRequestStartedAtMs=statusWallMs()
-    providerControl.request={provider=requested,revision=revision,elapsed=0,startedAtMs=settings.providerRequestStartedAtMs};saveSettings()
+    providerControl.request={provider=requested,revision=revision,id=requestId,elapsed=0,startedAtMs=settings.providerRequestStartedAtMs};saveSettings()
     if not sendProviderRequest(providerControl.request) then providerControl.clear("failed") end
     render();return
   end
-  if name=="Settings" then reader.dialog=nil;settingsOpen=not settingsOpen;themeMenuOpen=false;compose.open=false;saveCompose();render();return end
+  if name=="Settings" then reader.selectRow(nil);reader.dialog=nil;reader.statusReturn=nil;settingsOpen=not settingsOpen;themeMenuOpen=false;compose.open=false;saveCompose();render();return end
   if name=="ThemeSelect" then
     if settingsOpen then themeMenuOpen=not themeMenuOpen;render() end
     return
@@ -3428,11 +4168,11 @@ local function click(p)
   themeMenuOpen=false
   if name=="Refresh" then refresh(true);return end
   if name=="Clear" then
-    reader.dialog=nil
-    for index,row in ipairs(data.rows or {}) do
+    reader.selectRow(nil);reader.dialog=nil
+    for index,row in ipairs(reader.rows and reader.rows() or data.rows or {}) do
       if include(tonumber(row.channel) or -1) and reader.matches(row) then
         local id=rowId(row,index)
-        if not cleared[id] then settings.clearedIds[#settings.clearedIds+1]=id;cleared[id]=true end
+        if not (reader.hidePreview and reader.hidePreview(row)) and not cleared[id] then settings.clearedIds[#settings.clearedIds+1]=id;cleared[id]=true end
         -- Unread is counted by capture source, not by the split display row ID.
         reader.unread[reader.source(row,index)]=nil
       end
@@ -3468,7 +4208,7 @@ local function dragPick(p)
   if not ok or not placement then return end
   drag={kind=resizing and "resize" or "move",id=p.srcId,handle=handle,
     x=tonumber(p.posX) or 0,y=tonumber(p.posY) or 0,placement=placement,screen=screen(),
-    windowWidth=settings.windowWidth,windowHeight=settings.windowHeight,
+    windowWidth=settings.windowWidth,windowHeight=settings.windowHeight,tight=reader.tight,
     baseHeight=settings.windowHeight or readingHeight or placement.sizeY,page=page,totalPages=totalPages,
     pageStart=pageStart,scrollOffset=scrollOffset,readerKey=reader.key(),readerAnchor=reader.anchors[reader.key()]}
   handle:DNDConfirmPickAttempt()
@@ -3504,7 +4244,7 @@ end
 local function dragCancel()
   if not drag then return end
   local cancelled=drag
-  settings.windowWidth=cancelled.windowWidth;settings.windowHeight=cancelled.windowHeight
+  settings.windowWidth=cancelled.windowWidth;settings.windowHeight=cancelled.windowHeight;reader.tight=cancelled.tight
   -- Restore the browse cursor at the original size. Feed updates may have
   -- changed row counts during resize, so prefer the picked message/part
   -- anchor over its now-stale numeric offset. Latest still follows latest.
@@ -3584,11 +4324,13 @@ local function timer()
     if tooltipBinding and (ticks>=tooltipUntil or not nativeItem(tooltipBinding.link)) then hideItemTooltip() end
     if actionFeedback and ticks>=actionFeedbackUntil then actionFeedback=nil;render() end
     if compose.pendingId then
-      if compose.elapsed<360 then
-        compose.elapsed=compose.elapsed+1
-        if compose.elapsed==360 then compose.state="timeout";render() end
-      end
+      compose.elapsed=math.min(360,compose.elapsed+1)
+      if compose.elapsed>=360 then compose.finish("timeout");saveCompose();compose.repaint=true end
     end
+    if compose.sync() or compose.repaint then compose.repaint=nil;feed.renderPending=true end
+    if type(reader.previewTick)=="function" and reader.previewTick() then feed.renderPending=true end
+    if reader.previewDirty then reader.previewDirty=nil;feed.renderPending=true end
+    if feed.renderPending then feed.paint() end
     if reader.clipboard and reader.clipboard.state=="pending" then
       reader.clipboard.elapsed=math.min(20,(reader.clipboard.elapsed or 0)+1)
       if reader.syncClipboard() then render() end
@@ -3631,7 +4373,7 @@ do
 end
 do
   local ok=pcall(render)
-  if not ok then log("RENDER_FAILED") end
+  if not ok then log("RENDER_FAILED") else reader.previewDirty=nil end
 end
 applyDraft()
 -- Managed reload can happen before the fifth second. A load-time receipt is

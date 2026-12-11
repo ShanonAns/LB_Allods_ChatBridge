@@ -98,6 +98,23 @@ local function unreadNotice(expected)
 end
 local function ticks(n) for i=1,n do events.EVENT_SECOND_TIMER() end end
 
+-- Observe the actual production layout closure, not widget visibility after
+-- the work is already done. No debug helpers are installed in the addon.
+do
+  local history={};for n=1,320 do history[n]=row(n) end
+  fresh(history,{historyLimit=320})
+  local function up(fn,field)
+    for n=1,100 do local key,value=debug.getupvalue(fn,n);if key==field then return value,n end;if not key then break end end
+    error('missing layout fixture upvalue '..field)
+  end
+  local painter=up(reactions.button_click,'render');local wrap,slot=up(painter,'entryPieces');local calls=0
+  debug.setupvalue(painter,slot,function(...) calls=calls+1;return wrap(...) end)
+  click('Compact');local updated=deep(history);updated[320].zh=hex('newest while collapsed')
+  deliverFeedSnapshot{rows=updated}
+  assert(CBReturnData.rows[320].zh==updated[320].zh,'compact update did not commit')
+  assert(calls==0,'collapsed reader wrapped invisible history')
+  click('Compact');assert(calls==1 and text():find('newest while collapsed',1,true),'expanded reader failed its single deferred-row invalidation')
+end
 -- Stable source IDs dedupe live capture against pending/translated snapshots.
 local rows={};for i=1,30 do rows[i]=row(i) end
 fresh(rows,{auto=true});assert(unreadCount()==0,'first install marked retained history unread');unreadNotice(0)
@@ -576,6 +593,17 @@ social={AddFriend=function(name,description) socialCalls[#socialCalls+1]='friend
 group={InviteByName=function(name) socialCalls[#socialCalls+1]='invite:'..name end}
 fresh({row(1)});openMessage();assert(w.ReaderFriend.visible and w.ReaderIgnore.visible and w.ReaderInvite.visible,'confirmed same-shard actions missing')
 click('ReaderFriend');click('ReaderIgnore');click('ReaderInvite');assert(table.concat(socialCalls,',')=='friend:Alice,ignore:Alice,invite:Alice','explicit social action routing mismatch')
+do
+  local friend,ignore,invite=social.AddFriend,social.AddIgnore,group.InviteByName
+  for _,missing in ipairs({'ReaderFriend','ReaderIgnore','ReaderInvite'}) do
+    social.AddFriend=friend;social.AddIgnore=ignore;group.InviteByName=invite
+    if missing=='ReaderFriend' then social.AddFriend=nil elseif missing=='ReaderIgnore' then social.AddIgnore=nil else group.InviteByName=nil end
+    click('ReaderClose');openMessage()
+    for _,action in ipairs({'ReaderFriend','ReaderIgnore','ReaderInvite'}) do assert(w[action].visible==(action~=missing),'partial social capability visibility: '..action) end
+    click(missing);assert(#socialCalls==3,'missing capability invoked a different social action: '..missing)
+  end
+  social.AddFriend=friend;social.AddIgnore=ignore;group.InviteByName=invite
+end
 click('ReaderClose');CBReturnData.rows[1].shard='';load();openMessage()
 assert(not w.ReaderFriend.visible,'unknown shard offered ambiguous name-only action')
 click('ReaderFriend');assert(#socialCalls==3,'forced stale social button acted without same-shard identity')
@@ -632,8 +660,8 @@ do
   load();emptyCurrent('managed reload relabeled old snapshot as this login')
   CBReturnCaptureObserver{id='delayed:old',channel=CHAT_TYPE_PARTY,gameSession='g-500000-2-1'}
   emptyCurrent('delayed prior-login live event selected old snapshot')
-  local d=row(4);d.session=hex('g-2000000-3-1');CBReturnData.rows[#CBReturnData.rows+1]=d
-  CBReturnCaptureObserver{id='capture:4',channel=CHAT_TYPE_PARTY,gameSession='g-2000000-3-1'}
+  local d=row(4);d.session=hex('g-2000000-3-1');CBReturnData.rows[#CBReturnData.rows+1]=d;deliverFeedSnapshot{rows=CBReturnData.rows}
+  CBReturnCaptureObserver{id='capture:4',channel=CHAT_TYPE_PARTY,gameSession='g-2000000-3-1'};ticks(1)
   assert(text():find('translated-4',1,true) and not text():find('translated-3',1,true),'matching live game session failed to select new login')
   CBReturnCaptureObserver{id='delayed:old-2',channel=CHAT_TYPE_PARTY,gameSession='g-500000-2-1'}
   assert(text():find('translated-4',1,true) and not text():find('translated-3',1,true),'delayed old live session replaced validated current login')
@@ -659,16 +687,16 @@ do
   emptyCurrent('play-clock rollback recycled old same-epoch snapshot')
   CBReturnCaptureObserver{id='delayed:rollback',channel=CHAT_TYPE_PARTY,gameSession='g-500000-2-1'}
   emptyCurrent('delayed old same-epoch callback bypassed rollback invalidation')
-  d=row(4);d.session=hex('g-500000-3-1');CBReturnData.rows[#CBReturnData.rows+1]=d
-  CBReturnCaptureObserver{id='capture:4',channel=CHAT_TYPE_PARTY,gameSession='g-500000-3-1'}
+  d=row(4);d.session=hex('g-500000-3-1');CBReturnData.rows[#CBReturnData.rows+1]=d;deliverFeedSnapshot{rows=CBReturnData.rows}
+  CBReturnCaptureObserver{id='capture:4',channel=CHAT_TYPE_PARTY,gameSession='g-500000-3-1'};ticks(1)
   assert(text():find('translated-4',1,true) and not text():find('translated-3',1,true),'fresh capture ID failed to resolve clock rollback')
   load();assert(text():find('translated-4',1,true) and not text():find('translated-3',1,true),'same-epoch newest snapshot selection changed on reload')
   mission=nil;ticks(1);sessionWorld,sessionPlay=998000,498000;clocks();ticks(1)
   emptyCurrent('clock dropout followed by play rollback reused last accepted login')
   CBReturnCaptureObserver{id='delayed:dropout',channel=CHAT_TYPE_PARTY,gameSession='g-500000-3-1'}
   emptyCurrent('clock dropout forgot the invalidated old same-epoch session')
-  local e=row(5);e.session=hex('g-500000-4-1');CBReturnData.rows[#CBReturnData.rows+1]=e
-  CBReturnCaptureObserver{id='capture:5',channel=CHAT_TYPE_PARTY,gameSession='g-500000-4-1'}
+  local e=row(5);e.session=hex('g-500000-4-1');CBReturnData.rows[#CBReturnData.rows+1]=e;deliverFeedSnapshot{rows=CBReturnData.rows}
+  CBReturnCaptureObserver{id='capture:5',channel=CHAT_TYPE_PARTY,gameSession='g-500000-4-1'};ticks(1)
   assert(text():find('translated-5',1,true) and not text():find('translated-4',1,true),'fresh capture ID failed after dropout/rollback')
   mission=nil
 end
@@ -784,19 +812,20 @@ local function channelBounds()
   modalBounds()
   assert(w.ViewAll.visible and not w.ReaderOpacity.visible,'main reader lost categories or leaked background control')
   assert(uiFont('Title')>=16 and uiFont('Status')>=14,'narrow reader header/status text is too small')
+  local tight=w.ReaderStatus.visible
   local categoryBottom=w.ViewAll.placement.posY+w.ViewAll.placement.sizeY
-  local tools={'ReaderAllChannels','ReaderParty','ReaderGuild','ReaderWhisper','ReaderSearch','ReaderTools'};local toolY,toolBottom=nil,0
+  local tools=tight and {'ViewAll','ReaderParty','ReaderGuild','ReaderWhisper'} or {'ReaderAllChannels','ReaderParty','ReaderGuild','ReaderWhisper','ReaderSearch','ReaderTools'};local toolY,toolBottom=nil,0
   for index,name in ipairs(tools) do
-    local item=w[name];local p=item.placement;assert(item.visible and p.posY>=categoryBottom,'reader tools overlap the category row: '..name)
+    local item=w[name];local p=item.placement;assert(item.visible and (tight and p.posY==w.ViewAll.placement.posY or not tight and p.posY>=categoryBottom),'reader tools overlap the category row: '..name)
     assert(not toolY or math.abs(p.posY-toolY)<=1,'reader tools do not share their own row');toolY=p.posY
     if index>1 then local previous=w[tools[index-1]].placement;assert(previous.posX+previous.sizeX<=p.posX,'reader tools are out of order or overlap') end
     assert(tonumber(item.textAttributes.fontsize)>=15,'reader tool font is too small: '..name);toolBottom=math.max(toolBottom,p.posY+p.sizeY)
   end
-  assert(w.ReaderUnread.visible and not w.ReaderChannels.visible,'top new-message action is missing or More-only channel setting leaked')
+  assert(w.ReaderUnread.visible and not w.ReaderChannels.visible and w.ReaderTools.visible,'top navigation or reachable More entry is missing')
   for index=1,12 do local line=w['Line'..index];if line.visible then assert(line.placement.posY>=toolBottom,'chat text overlaps the reader tool row') end end
 end
 fresh({row(1),row(2),row(3)});avatarConfigs.LB_Allods_ChatBridgeDisplay.windowWidth=420;load()
-channelBounds();assert(not w.ReaderAll and w.ReaderAllChannels.visible,'all-channel shortcut is missing or duplicated')
+channelBounds();assert(not w.ReaderAll and w.ViewAll.visible and not w.ReaderAllChannels.visible,'compact all-channel shortcut is missing or duplicated')
 click('ReaderTools');modalBounds()
 local channelCard=w.SettingsPanel.placement
 local captions={__CHANNEL_PRIVATE__,__CHANNEL_PARTY__,__CHANNEL_GUILD__,__CHANNEL_CUSTOM__}
@@ -809,7 +838,7 @@ click('ReaderClose');channelBounds()
 for _,name in ipairs({'ReaderWhisper','ReaderParty','ReaderGuild','ReaderAllChannels','ViewPlayers'}) do click(name);channelBounds() end
 click('ReaderChannels');modalBounds();assert(uiFont('ReaderTitle')>=18 and uiFont('ReaderHint')>=14,'custom-channel title/help is too small');click('ReaderClose')
 click('Settings');assert(w.ReaderOpacity.visible and uiFont('SettingsTitle')>=18 and uiFont('SettingsFooter')>=14,'settings background control/title/help is absent or too small');modalBounds();click('Settings')
-click('ReaderTools');assert(w.ReaderLock.visible and w.ReaderSession.visible and w.ReaderChannels.visible and not w.Clear.visible and not w.ReaderOpacity.visible and not w.ReaderAll and not w.ReaderAllChannels.visible and not w.ReaderParty.visible and not w.ReaderGuild.visible and not w.ReaderWhisper.visible,'More did not show only less-used controls');modalBounds();click('ReaderClose')
+click('ReaderTools');assert(w.ReaderLock.visible and w.ReaderSession.visible and w.ReaderChannels.visible and w.Clear.visible and w.Settings.visible and w.ReaderSearch.visible and w.Compact.visible and w.ReaderHelp.visible and not w.ReaderOpacity.visible and not w.ReaderAllChannels.visible and not w.ReaderParty.visible and not w.ReaderGuild.visible and not w.ReaderWhisper.visible,'compact More lost old settings/search/Clear/help entry');modalBounds();click('ReaderClose')
 openMessage();assert(not w.ViewAll.visible,'category tabs leaked into message card');modalBounds()
 click('ReaderCopyBoth');modalBounds()
 assert(avatarConfigs.LB_Allods_ChatBridgeDisplay.theme=='graphite','legacy native theme fixture did not migrate to the current graphite theme')
@@ -871,6 +900,10 @@ def main():
         for i in range(1, 13):
             assert (addon / f'ReaderRow{i}.(WidgetButton).xdb').is_file()
         print('PASS: generated reader resources, separate native editline reactions, selection/copy resources and per-message actions.')
+        import test_reader_handoff
+        test_reader_handoff.run(addon, directory)
+        import test_preview
+        test_preview.main()
 
 
 if __name__ == '__main__':
