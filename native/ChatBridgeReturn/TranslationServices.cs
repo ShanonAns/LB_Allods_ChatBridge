@@ -255,6 +255,11 @@ public static class TranslationServices {
         DeepSeekSettings.RunTests();GameGlossary.RunTests();
         if(RequiresKey(FreeProvider)||RequiresKey(GoogleProvider)||RequiresKey(MyMemoryProvider)||!RequiresKey(DeepSeekProvider)||MinimumIntervalSeconds(FreeProvider)!=46||NormalizeProvider("unknown")!=DefaultProvider||ProviderIds.Length!=4)throw new Exception("Provider defaults failed");
         foreach(string provider in ProviderIds)if(Translate("这是一句中文 NPC 对话。",provider,"UNUSED PRIVATE KEY").GetAwaiter().GetResult()!="这是一句中文 NPC 对话。"||Translate("спс",provider,"").GetAwaiter().GetResult()!="谢谢")throw new Exception("Chinese/glossary made a network request");
+        foreach(string provider in ProviderIds) {
+            DateTime gate=NextAvailableAt(provider);
+            foreach(var example in new[]{new[]{"СТОИМ КУЧНО!","集中站"},new[]{"встаём в одну точку","站到同一个点"},new[]{"на перезарядке","冷却中"},new[]{"нет ставок","无人出价"}})
+                if(Translate(example[0],provider,"").GetAwaiter().GetResult()!=example[1]||NextAvailableAt(provider)!=gate)throw new Exception("New local glossary consumed a provider request/key/interval");
+        }
         var body=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(RequestBody("нужен ДД"));if((string)body["model"]!="openai"||(bool)body["stream"]||!RequestBody("нужен ДД").Contains("输出")||RequestBody("test").Contains("Authorization"))throw new Exception("Free provider request failed");
         if(ParseResponse("{\"choices\":[{\"message\":{\"content\":\"你好，旅行者。\"}}]}")!="你好，旅行者。")throw new Exception("AI response parser failed");
         if(ParseGoogle("[[[\"你好，旅行者。\",\"Hello, traveler. \",null,null,3],[\"冒险从这里开始。\",\"Your adventure begins here.\",null,null,3]],null,\"en\",null,null,null,1,[]]")!="你好，旅行者。冒险从这里开始。")throw new Exception("Google multi-segment result lost text");
@@ -327,7 +332,7 @@ public static class TranslationServices {
         if(winners!=1||limited!=7)throw new Exception("Concurrent reservations allowed duplicate requests");
         lock(Gate) {AllowedAt.Clear();}
         Console.WriteLine("PASS: outgoing Russian parsers, mixed Latin names, quota/status warnings, command/control/Chinese rejection, cancelled inputs, shared direction gates and concurrent reservation; no network");
-        Console.WriteLine("PASS: three free choices / explicit paid DeepSeek, Chinese and 140 glossary phrases stay local; real-shaped Google segments and MyMemory quota fixtures, bounded parsers, UTF-8-preserving long dialogue splitting; no network");
+        Console.WriteLine("PASS: three free choices / explicit paid DeepSeek, Chinese and complete glossary phrases stay local; real-shaped Google segments and MyMemory quota fixtures, bounded parsers, UTF-8-preserving long dialogue splitting; no network");
     }
     static async Task RunMyMemoryCacheTests() {
         string first=new string('Я',240),second=new string('e',480),input=first+second,found;

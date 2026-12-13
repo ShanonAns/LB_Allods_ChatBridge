@@ -42,6 +42,7 @@ python -X utf8 -u native/ChatBridgeReturn/run_tests.py --suite feed provider ico
 | 服务切换／黄色通知 | `provider feed ui`；`ui` 覆盖 EXE 服务切换集成夹具；准确 ACK、旧快照、忙边界、发布失败重试及真实错误保留 |
 | 采集、协议、数量、颜色 | `capture core return reader`；CHAT 解析、编码、去重、预算、事件方向与字段来源 |
 | 未读、筛选、搜索、复制 | `reader display resize core ui`；锚点、清屏范围、未显示不误读、原文字段与剪贴板回执 |
+| 术语与短句 | `core package`；本地完整词句、AI 整词提示、歧义上下文、е／ё内置归一化、个人表优先及名字／物品片段保护 |
 | 中文发言 | `compose draft return core ui`；字符／字节、取消超时、模型和可见控件双回读 |
 | 安装／版本／分发 | `package core ui`；双模块同版、未知目录哨兵、备份恢复、干净嵌入、ZIP 单 EXE |
 | 缓存／诊断／运行器 | 对应 `cache diagnostics runner`，以及受影响的下游套件 |
@@ -65,7 +66,7 @@ python -X utf8 -u native/ChatBridgeReturn/run_tests.py --suite feed provider ico
 
 版本同步核对：构建常量、EXE 关于页／文件版本、两个模块名称与介绍、内置资源、README、包名和更新记录。若两个候选源码仍用同一版本号，必须保留不同目录、提交与 SHA256，不以文件名证明身份。
 
-候选包与已验收正式包分开；上传源码备份、打 Git 标签、创建 GitHub Release、替换正式附件是不同动作。**当前 1.5.4 已按用户要求独立升版并补齐更新说明，仍未实机验收；升版与构建不等于正式发布。** 版号、候选产物及本轮验证见[1.5.4 记录](VERSION_1.5.4_2026-12-11.md)。
+候选构建与正式发布产物分别冻结；源码提交、Git 标签、GitHub Release 和附件各自核对。**当前 1.5.5 为俄语术语与短句正式版，真实游戏验收仍待完成。** 本轮基线为 `43585c803cec68f530bedbb6ae7c411044a9b4aa`，版号、正式版产物及离线验收状态见[1.5.5 记录](VERSION_1.5.5_2026-12-13.md)，词库筛选依据见[词库记录](GLOSSARY_1.5.5_2026-12-13.md)。本轮独立冻结目录为 `build/LB_Allods_ChatBridge-v1.5.5-release-20261213/`；[1.5.4 记录](VERSION_1.5.4_2026-12-11.md)及其冻结包保持原样。
 
 玩家更新记录用简短完整句写“更新了什么”；同类 bug 可合并，但保留有用的旧版本阶段。原因、实验、测试与未解决边界放知识库，不把开发对话塞进“关于”。
 

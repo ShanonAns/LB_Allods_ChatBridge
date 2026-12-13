@@ -231,20 +231,21 @@ public sealed partial class App : Form {
     }
     void BuildAbout(TabPage page) {
         var body=Page(page);var project=Card(body,"LB_Allods_ChatBridge");
-        aboutVersion.Text="当前版本  "+Distribution.Version+" · 候选版";aboutVersion.AutoSize=true;aboutVersion.ForeColor=Theme.Accent;aboutVersion.Font=new Font(Font.FontFamily,11,FontStyle.Bold);aboutVersion.Margin=new Padding(0,0,0,10);project.Controls.Add(aboutVersion);
+        aboutVersion.Text="当前版本  "+Distribution.Version+" · 正式版";aboutVersion.AutoSize=true;aboutVersion.ForeColor=Theme.Accent;aboutVersion.Font=new Font(Font.FontFamily,11,FontStyle.Bold);aboutVersion.Margin=new Padding(0,0,0,10);project.Controls.Add(aboutVersion);
         var purpose=Label("项目初衷");purpose.Font=new Font(Font.FontFamily,11,FontStyle.Bold);purpose.Margin=new Padding(0,2,0,4);project.Controls.Add(purpose);
         project.Controls.Add(Muted("希望中文玩家在巫师之怒中更方便地阅读外文聊天、参与队伍交流。让阅读和发言留在游戏内，EXE 负责后台翻译，减少来回切换。"));
         projectLink=ProjectLink(Distribution.ProjectUrl,Distribution.ProjectUrl,"打开项目 GitHub 主页");projectLink.Font=new Font(Font.FontFamily,10);projectLink.Margin=new Padding(0,6,0,8);project.Controls.Add(projectLink);
         var links=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true,Margin=Padding.Empty};
         links.Controls.Add(ProjectLink("版本下载与完整记录 ↗",Distribution.ProjectUrl+"/releases","打开已发布版本下载与更新记录"));links.Controls.Add(ProjectLink("反馈问题与建议 ↗",Distribution.ProjectUrl+"/issues","打开项目问题反馈"));project.Controls.Add(links);
         var changes=Card(body,"本次更新 · "+Distribution.Version);
-        changes.Controls.Add(Muted("新聊天先显示原文，译文返回后在原位置接管。"));
-        changes.Controls.Add(Muted("小窗口采用紧凑导航与“更多”菜单，可查看状态详情和完整译文。"));
-        changes.Controls.Add(Muted("修复装备消息附近的漏句、重复和顺序异常，改进遮挡未读、搜索返回及复制最新译文。"));
-        changes.Controls.Add(Muted("取消或断线后不再填入旧稿，保留中文供手动重试；不覆盖聊天栏已有文字，仍由玩家手动发送。"));
-        changes.Controls.Add(Muted("减少滚动与刷新时的重复排版。升级后请点击“开始翻译”更新两个插件，再重启游戏。"));
+        changes.Controls.Add(Muted("补充俄语职业简称、组队交易、装备和活动术语，统一常见游戏说法。"));
+        changes.Controls.Add(Muted("补充副本指令和战斗短句，改善短消息的翻译。"));
+        changes.Controls.Add(Muted("本地词句仅匹配完整消息，对所有翻译服务生效；玩家名和物品链接中的片段不会被替换。"));
+        changes.Controls.Add(Muted("有歧义的词语只向 AI 翻译服务提供上下文提示，不作为固定本地译文。"));
+        changes.Controls.Add(Muted("升级后请点击“开始翻译”更新两个插件，再重启游戏。"));
         aboutHistory=Expandable(body,"历史更新记录");
         string[] versions={
+            "1.5.4 · 实时阅读与草稿保护",
             "1.5.3 · 连接与服务状态同步",
             "1.5.2 · 独立刷新与图标稳定",
             "1.5.1 · 物品图标刷新恢复",
@@ -272,6 +273,7 @@ public sealed partial class App : Form {
             "0.9.5–0.9.10 · 阅读外观与帮助",
         };
         string[] notes={
+            "新聊天先显示原文，译文返回后在原位置接管；小窗口提供紧凑导航与更多菜单，修复装备消息附近的漏句、重复和顺序异常，改善未读、搜索及复制，保护取消或断线后的中文草稿，减少重复排版。",
             "修复偶发的“连接未确认”与翻译服务显示不同步，改善长时间运行及暂停恢复后的消息接收。",
             "保持聊天窗口开启，译文独立刷新，减少物品图标和标题闪烁。",
             "改进物品图标缓存与刷新后的恢复。",
