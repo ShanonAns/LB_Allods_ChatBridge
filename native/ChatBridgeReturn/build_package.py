@@ -19,7 +19,7 @@ from lua51_preflight import compile_lua51
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-VERSION = '1.5.5'
+VERSION = '1.6.0'
 EXE_NAME = 'LB_Allods_ChatBridge-v' + VERSION + '.exe'
 PACKAGE = ROOT / ('build/LB_Allods_ChatBridge-v' + VERSION)
 ADDON = HERE / 'Addon'
@@ -31,6 +31,10 @@ SOURCE_NAMES = ('Program.cs', 'Companion.cs', 'AppLifetime.cs', 'Transport.cs',
                 'DeepSeekSettings.cs', 'TranslationServices.cs', 'TranslationCache.cs',
                 'GameGlossary.cs', 'RuntimeDiagnostics.cs', 'ChatObjects.cs', 'ChatObjectTests.cs', 'ReadingTools.cs')
 BUTTONS = {
+    'ComposeContext': '公共草稿', 'ReaderConversations': '私聊会话',
+    'ReaderReply': '回复草稿', 'ReaderPublicDraft': '公共草稿',
+    'ReaderConversationsPrev': '上一页', 'ReaderConversationsNext': '下一页',
+    **{'ReaderConversation' + str(i): '会话' for i in range(1, 7)},
     'Compact': '缩小/展开', 'Compose': '中文发言', 'ComposeRu': '俄语', 'ComposeEn': '英语',
     'ComposeTranslate': '翻译并填入', 'ComposeCancel': '取消等待',
     'Settings': '设置', 'Clear': '清屏', 'FontDown': '-', 'FontUp': '+', 'ProviderNext': '切换翻译服务',
@@ -46,7 +50,7 @@ BUTTONS = {
     'ReaderSearch': '搜索', 'ReaderTools': '更多', 'ReaderApply': '应用', 'ReaderClose': '关闭',
     'ReaderStatus': '连接详情', 'ReaderHelp': '帮助', 'ReaderReset': '退出筛选', 'ReaderDraft': '查看译文',
     'ReaderCopyOriginal': '复制原文', 'ReaderCopyTranslation': '复制译文', 'ReaderCopyBoth': '复制全部',
-    'ReaderCopyName': '复制名字', 'ReaderPeer': '查看此人消息', 'ReaderFriend': '加好友',
+    'ReaderOriginal': '展开原文', 'ReaderCopyName': '复制名字', 'ReaderPeer': '查看此人消息', 'ReaderFriend': '加好友',
     'ReaderIgnore': '屏蔽', 'ReaderInvite': '邀请组队',
     'ReaderParty': '队伍', 'ReaderGuild': '公会', 'ReaderSession': '全部会话', 'ReaderOpacity': '背景透明度', 'ReaderLock': '锁定窗口',
     **{'ReaderRow' + str(i): '...' for i in range(1, 13)},
@@ -54,7 +58,7 @@ BUTTONS = {
 FLAT_TABS = {
     'ViewAll', 'ViewPlayers', 'ViewSystem', 'ViewNpc', 'ViewCombat',
     'ReaderAllChannels', 'ReaderParty', 'ReaderGuild', 'ReaderWhisper',
-    'ReaderSearch', 'ReaderTools',
+    'ReaderSearch', 'ReaderTools', 'Clear', 'Compact',
 }
 THEMES = (
     ('Warm', '0x88392D23', '0xC0FFD18A', '0xC848362A', '0xD0241E19'),
@@ -79,7 +83,7 @@ def build_dependencies():
     """Only actual public build inputs, never installed addon/player state."""
     paths = [HERE / name for name in SOURCE_NAMES]
     paths += [HERE / name for name in ('BuildArtwork.cs', 'Bridge.lua',
-                                      'ChatCapture.lua', 'DataFeed.lua', 'NativeChatColors.json', 'build_package.py', 'theme_art.py',
+                                      'ChatCapture.lua', 'ChatConversations.lua', 'DataFeed.lua', 'NativeChatColors.json', 'build_package.py', 'theme_art.py',
                                       'lua51_preflight.py')]
     paths.append(ROOT / 'wizard_ru2.png')
     paths += sorted((HERE / 'GameArt').glob('*.bin'))
@@ -197,9 +201,9 @@ def generate_addon(destination):
     write('AddonDesc.(UIAddon).xdb', '''<?xml version="1.0" encoding="UTF-8"?>
 <UIAddon><Name>LB_Allods_ChatBridge</Name><AutoStart>true</AutoStart>
 <userAddonInfo><name href="AddonName.txt"/><description href="AddonDescription.txt"/><author>LB</author><version>''' + VERSION + '''</version><apiVersion>18000000</apiVersion><useCommonScripts>true</useCommonScripts></userAddonInfo>
-<ScriptFileRefs><Item href="Initial.lua"/><Item href="ChatCapture.lua"/><Item href="Bridge.lua"/></ScriptFileRefs><Form href="MainForm.(WidgetForm).xdb"/></UIAddon>''')
+<ScriptFileRefs><Item href="Initial.lua"/><Item href="ChatConversations.lua"/><Item href="ChatCapture.lua"/><Item href="Bridge.lua"/></ScriptFileRefs><Form href="MainForm.(WidgetForm).xdb"/></UIAddon>''')
     write('AddonName.txt', '巫师之怒聊天翻译 ' + VERSION, 'utf-16')
-    write('AddonDescription.txt', '版本：' + VERSION + '。需同时开启“巫师之怒翻译同步”。提供原文预览、聊天翻译、紧凑阅读、中文发言与物品展示；请保持电脑端翻译助手运行，并开启用户插件日志。Alt＋鼠标拖动标题移动，拖动右下角调整大小；发言需手动发送。', 'utf-16')
+    write('AddonDescription.txt', '版本：' + VERSION + '。需同时开启“巫师之怒翻译同步”。提供聊天窗口、底部中文输入、逐条原文、紧凑阅读与物品展示；请保持电脑端翻译助手运行，并开启用户插件日志。Alt＋鼠标拖动标题移动，拖动右下角调整大小；发言需手动发送。', 'utf-16')
     write('cbreturn-owned.txt', 'LB_Allods_ChatBridge ' + VERSION + ' official Lua file bridge; no native module.\n')
     initial = 'Global("CBReturnData",{revision="empty",capture=false,auto=false,provider="mymemory",refreshSeconds=3,settingsRevision=0,channelRevision=0,observedChannels={},hiddenChannels={},rows={}})\n'
     write('Initial.lua', initial)
@@ -223,6 +227,7 @@ def generate_addon(destination):
     bridge = bridge.replace('-- __NATIVE_CHAT_COLORS__', color_lua)
     write('Bridge.lua', bridge.replace('__ADDON_VERSION__', VERSION), 'ascii')
     write('ChatCapture.lua', (HERE / 'ChatCapture.lua').read_text(encoding='ascii'), 'ascii')
+    write('ChatConversations.lua', (HERE / 'ChatConversations.lua').read_text(encoding='ascii'), 'ascii')
     def themed_panels(suffix):
         return {suffix: None, **{theme[0] + suffix: theme[0] for theme in THEMES}}
     reader_panels = themed_panels('ReaderPanel')
@@ -442,7 +447,7 @@ def generate_addon(destination):
 def preflight_addon_lua(addon):
     """Compile the exact generated sources under reference Lua 5.1, without running them."""
     addon = Path(addon)
-    primary = compile_lua51(addon / name for name in ('Initial.lua', 'ChatCapture.lua', 'Bridge.lua'))
+    primary = compile_lua51(addon / name for name in ('Initial.lua', 'ChatConversations.lua', 'ChatCapture.lua', 'Bridge.lua'))
     compile_lua51(addon / name for name in ('FeedInitial.lua', 'Feed.lua'))
     return primary
 

@@ -301,7 +301,33 @@ local function collectLine(line)
   end
 end
 local function statusContains(expected)
-  assert(mainForm.children.Status.values.value:find(expected,1,true),'queue state was not rendered')
+  local function visibleStatus()
+    local values={}
+    for index=0,8 do
+      local name=index==0 and 'Status' or ('Status'..index)
+      local item=mainForm.children[name]
+      if item and item:IsVisibleEx() then
+        local value=item.values.value
+        if type(value)=='string' then values[#values+1]=value end
+      end
+    end
+    return table.concat(values,' | ')
+  end
+  local text=visibleStatus()
+  if text:find(expected,1,true) then return end
+  -- Tight chat layout moves verbose queue details behind the persistent
+  -- status button; inspect the real visible detail card instead of hidden
+  -- legacy Status labels.
+  local status=mainForm.children.ReaderStatus
+  assert(status and status:IsVisibleEx(),'queue status has no visible summary action')
+  reactions.button_click{widget=status}
+  local hint=mainForm.children.ReaderHint
+  local detail=hint and hint.values.value
+  local ok=type(detail)=='string' and detail:find(expected,1,true)~=nil
+  if mainForm.children.ReaderClose and mainForm.children.ReaderClose:IsVisibleEx() then
+    reactions.button_click{widget=mainForm.children.ReaderClose}
+  end
+  assert(ok,'queue state was not rendered in the status detail card')
 end
 statusContains(__QUEUE_PROCESSING__);statusContains(__QUEUE_PENDING__)
 forEachHistoryLine(collectLine)

@@ -26,8 +26,16 @@ public sealed partial class App : Form {
     readonly ContentTabs tabs=new ContentTabs();readonly ComboBox candidates=new ComboBox();
     readonly NavigationButton[] navigation=new NavigationButton[4];readonly SoftButton background=new SoftButton();
     AppLifetime lifetime;SoftCard runtimeDetails;SoftButton detailsToggle;TableLayoutPanel aboutHistory;LinkLabel projectLink;readonly Label aboutVersion=new Label();
-    readonly Label homeState=new Label(),homeDetail=new Label(),finderHint=new Label(),keyState=new Label(),numbers=new Label(),legacyHint=new Label(),homeServiceAlert=new Label(),draftState=new Label();readonly LinkLabel deepSeekLink=new LinkLabel();
-    readonly Label homeService=new Label(),homeGame=new Label();readonly Icon appIcon=Branding.CreateIcon();
+    readonly Label homeState=new Label(),homeDetail=new Label(),finderHint=new Label(),keyState=new Label(),legacyHint=new Label(),homeServiceAlert=new Label(),draftState=new Label();readonly LinkLabel deepSeekLink=new LinkLabel();
+    readonly Label homeService=new Label(),homeGame=new Label(),pageTitle=new Label(),pageHint=new Label();
+    readonly TranslationStats numbers=new TranslationStats();
+    readonly SoftCard hero=new SoftCard {Portrait=true,BackColor=Theme.AccentSoft};
+    readonly TableLayoutPanel shell=new TableLayoutPanel();
+    readonly ToolTip tips=new ToolTip {ShowAlways=true,AutoPopDelay=15000};
+    readonly SoftButton serviceSettings=new SoftButton();
+    readonly SoftCard settingsSummary=new SoftCard(),statsCard=new SoftCard();
+    readonly List<Control> environmentRows=new List<Control>();
+    readonly Icon appIcon=Branding.CreateIcon();
     readonly List<Row> rows=new List<Row>();readonly HashSet<string> activeRevisions=new HashSet<string>();readonly Queue<string> revisionOrder=new Queue<string>();
     readonly Dictionary<string,long> publicationTimes=new Dictionary<string,long>(StringComparer.Ordinal);
     long lastAcknowledgedPublicationMs=-1;bool publicationWriteFailed;Func<long> fixtureDeliveryClock;
@@ -58,10 +66,10 @@ public sealed partial class App : Form {
         string local=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LB_Allods_ChatBridge");
         preferencesFile=fixture?preferencesOverride:Path.Combine(local,"preferences.json");credentialsFile=fixture?null:Path.Combine(local,"deepseek.key");personalGlossaryFile=fixture?null:Path.Combine(local,"personal-glossary.json");
         UiPreferences preferences=ReadPreferences();LoadRecoveryRetries(preferences.RecoveryRetries);InitializeReaderTools(preferences,local);rememberedRoot=preferences.GameRoot;buffer.Capacity=200;settingsRevision=Math.Max(0,preferences.SettingsRevision);channelRevision=preferences.ChannelRevision>0&&preferences.ChannelRevision<MaximumChannelRevision?preferences.ChannelRevision:0;highlightRevision=preferences.HighlightRevision>0&&preferences.HighlightRevision<MaximumChannelRevision?preferences.HighlightRevision:0;initialHighlightEnabled=preferences.HighlightEnabled;initialShowTimestamp=preferences.ShowTimestamp;initialShowChannel=preferences.ShowChannel;initialShowNickname=preferences.ShowNickname;initialHighlightColor=ValidHighlightColor(preferences.HighlightColor)?preferences.HighlightColor:"gold";try {initialHighlightKeywords=String.Join(Environment.NewLine,GameGlossary.ParseHighlightKeywords(preferences.HighlightKeywords??"").ToArray());}catch(ArgumentException ex) {initialHighlightKeywords="";personalGlossaryLoadWarning="已忽略无效的重点词偏好："+ex.Message;}GameGlossary.SetPersonalTerms(ReadPersonalGlossary());
-        Text="LB_Allods_ChatBridge · 巫师之怒聊天翻译 "+Distribution.Version;Icon=appIcon;AutoScaleMode=AutoScaleMode.Dpi;
-        float initialFont=12;
+        Text="巫师之怒聊天翻译助手  ·  ChatBridge";Icon=appIcon;AutoScaleDimensions=new SizeF(96f,96f);AutoScaleMode=AutoScaleMode.Dpi;
+        float initialFont=10.5f;
         Font=new Font("Microsoft YaHei UI",initialFont);BackColor=Theme.Canvas;ForeColor=Theme.Ink;
-        Rectangle work=Screen.PrimaryScreen.WorkingArea;ClientSize=new Size(Math.Min(980,Math.Max(720,work.Width-40)),Math.Min(760,Math.Max(560,work.Height-64)));
+        Rectangle work=Screen.PrimaryScreen.WorkingArea;ClientSize=new Size(Math.Min(980,Math.Max(720,work.Width-40)),Math.Min(714,Math.Max(560,work.Height-64)));
         MinimumSize=new Size(Math.Min(720,work.Width),Math.Min(560,work.Height));StartPosition=FormStartPosition.CenterScreen;
         BuildShell();
         key.UseSystemPasswordChar=true;key.AccessibleName="DeepSeek 密钥";key.Text=DeepSeekSettings.ReadKey(credentialsFile);rememberKey.Text="在这台电脑加密记住";rememberKey.Checked=true;rememberKey.AutoSize=true;
@@ -97,7 +105,7 @@ public sealed partial class App : Form {
         try {PublishRows(currentRoot,rows,false);return true;}
         catch(IOException){return false;}catch(UnauthorizedAccessException){return false;}
     }
-    protected override void Dispose(bool disposing) {if(disposing) {translationCache.Clear();if(lifetime!=null)lifetime.Dispose();timer.Dispose();if(exitRetryTimer!=null)exitRetryTimer.Dispose();}base.Dispose(disposing);if(disposing)appIcon.Dispose();}
+    protected override void Dispose(bool disposing) {if(disposing) {translationCache.Clear();if(lifetime!=null)lifetime.Dispose();tips.Dispose();timer.Dispose();if(exitRetryTimer!=null)exitRetryTimer.Dispose();}base.Dispose(disposing);if(disposing)appIcon.Dispose();}
     void Shutdown() {if(closing)return;ResetGameProviderSwitch();MarkPendingReaderRows("paused");ClearGameClockSample();CancelCompose("助手已退出，请重新打开并开始翻译。");closing=true;translationCache.Clear();timer.Stop();CancelRequest();pendingDraft=null;pendingDraftRoot=null;pendingDraftComposeId=null;exitPublicationPending=!TryExitPublication();key.Clear();}
     protected override void OnFormClosing(FormClosingEventArgs e) {
         base.OnFormClosing(e); // AppLifetime obtains the user's choice before invoking Shutdown.
@@ -114,61 +122,91 @@ public sealed partial class App : Form {
         Close();
     }
     void BuildShell() {
-        var shell=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=3,Margin=Padding.Empty,Padding=Padding.Empty,BackColor=Theme.Canvas};
-        shell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,196));shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-        shell.RowStyles.Add(new RowStyle(SizeType.Absolute,76));shell.RowStyles.Add(new RowStyle(SizeType.Percent,100));shell.RowStyles.Add(new RowStyle(SizeType.Absolute,36));Controls.Add(shell);
-        var banner=new BrandBanner {Dock=DockStyle.Fill};shell.Controls.Add(banner,0,0);shell.SetColumnSpan(banner,2);
-        var sidebar=new Panel {Dock=DockStyle.Fill,BackColor=Theme.Navy,Padding=new Padding(12,18,12,12),Margin=Padding.Empty};shell.Controls.Add(sidebar,0,1);
-        var sidebarLayout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Margin=Padding.Empty,Padding=Padding.Empty,BackColor=Theme.Navy};
-        sidebarLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));sidebarLayout.RowStyles.Add(new RowStyle(SizeType.Percent,100));sidebarLayout.RowStyles.Add(new RowStyle(SizeType.Absolute,48));sidebar.Controls.Add(sidebarLayout);
-        var navList=new FlowLayoutPanel {Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Margin=Padding.Empty,Padding=Padding.Empty,BackColor=Theme.Navy};sidebarLayout.Controls.Add(navList,0,0);
-        string[] titles={"运行状态","服务设置","使用帮助","关于项目"};string[] details={"连接与安装","翻译服务和术语","操作指南","版本与项目"};
+        shell.Dock=DockStyle.Fill;shell.ColumnCount=2;shell.RowCount=2;shell.Margin=Padding.Empty;shell.BackColor=Theme.Canvas;
+        shell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,188));shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        shell.RowStyles.Add(new RowStyle(SizeType.Absolute,92));shell.RowStyles.Add(new RowStyle(SizeType.Percent,100));Controls.Add(shell);
+        var sidebar=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=6,Margin=Padding.Empty,Padding=new Padding(12,0,12,0),BackColor=Theme.Navy};
+        shell.Controls.Add(sidebar,0,0);shell.SetRowSpan(sidebar,2);sidebar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute,108));sidebar.Controls.Add(new BrandBanner(),0,0);
+        string[] titles={"运行状态","服务设置","使用帮助","关于项目"};
+        string[] hints={"在游戏里阅读和发言，助手可在后台运行。","更换游戏位置或翻译服务前，请先暂停翻译。","首次安装、日常使用与故障排查","查看项目信息和版本记录"};
+        Glyph[] icons={Glyph.Overview,Glyph.Sliders,Glyph.Book,Glyph.Info};
         for(int i=0;i<titles.Length;i++) {
-            int index=i;var nav=new NavigationButton {Text=titles[i],Detail=details[i],AutoSize=false,Size=new Size(164,62),Margin=new Padding(0,0,0,8),Selected=i==0};navigation[i]=nav;
-            nav.Click+=delegate {tabs.SelectedIndex=index;};navList.Controls.Add(nav);
-            tabs.TabPages.Add(new TabPage(titles[i]) {AutoScroll=true,BackColor=Theme.Canvas,Padding=new Padding(0,0,8,0)});
+            int index=i;var nav=new NavigationButton {Text=titles[i],Symbol=icons[i],AccessibleDescription=hints[i],Dock=DockStyle.Fill,Selected=i==0,TabIndex=i};
+            navigation[i]=nav;sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute,54));
+            nav.Click+=delegate {tabs.SelectedIndex=index;};sidebar.Controls.Add(nav,0,i+1);
+            tabs.TabPages.Add(new TabPage(titles[i]) {AutoScroll=true,BackColor=Theme.Canvas,Padding=Padding.Empty});
         }
-        var version=new Label {Text="v"+Distribution.Version,AutoSize=true,ForeColor=Color.FromArgb(163,178,205),Font=new Font(Font.FontFamily,9),Margin=new Padding(4,10,0,0),Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft};sidebarLayout.Controls.Add(version,0,1);
-        var content=new Panel {Dock=DockStyle.Fill,BackColor=Theme.Canvas,Padding=new Padding(20,18,14,10),Margin=Padding.Empty};shell.Controls.Add(content,1,1);
-        tabs.Dock=DockStyle.Fill;tabs.Margin=Padding.Empty;content.Controls.Add(tabs);
-        var sideFooter=new Panel {Dock=DockStyle.Fill,BackColor=Theme.Navy,Margin=Padding.Empty};shell.Controls.Add(sideFooter,0,2);
-        var footer=Muted("保持助手运行 · 最小化后继续翻译 · 退出会停止服务");footer.Font=new Font(Font.FontFamily,9);footer.Dock=DockStyle.Fill;footer.TextAlign=ContentAlignment.MiddleLeft;footer.Margin=new Padding(22,0,0,0);shell.Controls.Add(footer,1,2);
-        tabs.SelectedIndexChanged+=delegate {for(int i=0;i<navigation.Length;i++) {navigation[i].Selected=tabs.SelectedIndex==i;navigation[i].Invalidate();}ReflowReading();};
+        sidebar.RowStyles.Add(new RowStyle(SizeType.Percent,100));sidebar.Controls.Add(new StarMap(),0,5);
+        var header=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=2,Margin=Padding.Empty,Padding=new Padding(0,6,0,0)};
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        header.RowStyles.Add(new RowStyle(SizeType.Percent,55));header.RowStyles.Add(new RowStyle(SizeType.Percent,45));
+        shell.Controls.Add(header,1,0);
+        pageTitle.Text=titles[0];pageTitle.Font=new Font(Font.FontFamily,17,FontStyle.Bold);pageTitle.Dock=DockStyle.Fill;pageTitle.TextAlign=ContentAlignment.BottomLeft;pageTitle.Margin=Padding.Empty;
+        pageHint.Text=hints[0];pageHint.Font=new Font(Font.FontFamily,9.5f);pageHint.ForeColor=Theme.Muted;pageHint.Dock=DockStyle.Fill;pageHint.AutoEllipsis=true;pageHint.Margin=new Padding(1,3,4,0);
+        header.Controls.Add(pageTitle,0,0);header.Controls.Add(pageHint,0,1);
+        background.Text="最小化到托盘";background.Symbol=Glyph.Tray;background.AutoSize=false;background.Size=new Size(144,38);background.Anchor=AnchorStyles.Right;
+        background.Font=new Font(Font.FontFamily,9.75f);background.AccessibleName="最小化到托盘并保持运行";background.Margin=Padding.Empty;
+        tips.SetToolTip(background,"保持当前运行状态，双击托盘图标恢复窗口");header.Controls.Add(background,1,0);header.SetRowSpan(background,2);
+        tabs.Dock=DockStyle.Fill;shell.Controls.Add(tabs,1,1);
+        tabs.SelectedIndexChanged+=delegate {
+            int current=tabs.SelectedIndex;if(current<0)return;
+            pageTitle.Text=titles[current];pageHint.Text=hints[current];
+            for(int i=0;i<navigation.Length;i++) {navigation[i].Selected=current==i;navigation[i].Invalidate();}
+            ReflowReading();
+        };
     }
     static TableLayoutPanel Table(int columns=1) {var table=new TableLayoutPanel {ColumnCount=columns,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Dock=DockStyle.Top,GrowStyle=TableLayoutPanelGrowStyle.AddRows,Margin=Padding.Empty,Padding=Padding.Empty};if(columns==1)table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));return table;}
-    static Label Label(string text) {return new Label {Text=text,AutoSize=true,Margin=new Padding(0,4,0,8),ForeColor=Theme.Ink};}
+    static Label Label(string text) {return new Label {Text=text,AutoSize=true,UseMnemonic=false,Margin=new Padding(0,4,0,8),ForeColor=Theme.Ink};}
     static Label Muted(string text) {var label=Label(text);label.ForeColor=Theme.Muted;return label;}
-    Label Heading(string text) {var label=Label(text);label.Font=new Font(Font.FontFamily,16,FontStyle.Bold);label.Margin=new Padding(0,0,0,12);return label;}
+    Label Heading(string text) {var label=Label(text);label.Font=new Font(Font.FontFamily,12,FontStyle.Bold);label.Margin=new Padding(0,0,0,11);return label;}
     TableLayoutPanel Card(Control parent,string heading) {var card=new SoftCard();var table=Table();card.Controls.Add(table);parent.Controls.Add(card);if(heading!=null)table.Controls.Add(Heading(heading));return table;}
-    TableLayoutPanel Page(TabPage page) {var body=Table();body.Padding=new Padding(2,8,2,0);page.Controls.Add(body);return body;}
+    TableLayoutPanel Page(TabPage page) {var body=Table();body.Padding=new Padding(1,0,1,0);page.Controls.Add(body);return body;}
     void BuildHome(TabPage page) {
-        var body=Page(page);body.Padding=new Padding(2,4,2,0);
-        var run=Card(body,"翻译助手");
-        homeState.AutoSize=true;homeState.Font=new Font(Font.FontFamily,17,FontStyle.Bold);homeState.ForeColor=Theme.Accent;homeState.BackColor=Theme.AccentSoft;homeState.Padding=new Padding(10,6,10,6);homeState.Margin=new Padding(0,0,0,10);run.Controls.Add(homeState);
-        homeDetail.AutoSize=true;homeDetail.ForeColor=Theme.Muted;homeDetail.Font=new Font(Font.FontFamily,10);homeDetail.Margin=new Padding(0,0,0,14);run.Controls.Add(homeDetail);
-        var actions=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true,Margin=Padding.Empty,Padding=Padding.Empty};
-        start.Text="开始翻译";start.AutoSize=false;start.Size=new Size(190,46);start.Font=new Font(Font.FontFamily,12,FontStyle.Bold);start.Margin=new Padding(0,0,10,6);actions.Controls.Add(start);
-        background.Text="最小化到后台";background.MinimumSize=new Size(158,46);background.AccessibleName="最小化到托盘并保持运行";background.Margin=new Padding(0,0,0,6);actions.Controls.Add(background);var serviceSettings=new SoftButton {Text="翻译服务设置",MinimumSize=new Size(158,46),AccessibleName="打开翻译服务和游戏设置",Margin=new Padding(0,0,0,6)};serviceSettings.Click+=delegate {tabs.SelectedIndex=1;};actions.Controls.Add(serviceSettings);run.Controls.Add(actions);
-        numbers.AutoSize=true;numbers.ForeColor=Theme.Muted;numbers.Font=new Font(Font.FontFamily,10);numbers.Margin=new Padding(0,9,0,0);run.Controls.Add(numbers);
-        homeServiceAlert.AutoSize=true;homeServiceAlert.Font=new Font(Font.FontFamily,10,FontStyle.Bold);homeServiceAlert.Padding=new Padding(9,7,9,7);homeServiceAlert.Margin=new Padding(0,10,0,0);homeServiceAlert.Visible=false;run.Controls.Add(homeServiceAlert);
-        var summary=Card(body,"当前环境");
-        homeService.AutoSize=homeGame.AutoSize=true;homeService.Margin=new Padding(0,0,0,7);homeService.Font=new Font(Font.FontFamily,10,FontStyle.Bold);homeGame.ForeColor=Theme.Muted;homeGame.Font=new Font(Font.FontFamily,10);homeGame.Margin=new Padding(0,0,0,10);summary.Controls.Add(homeService);summary.Controls.Add(homeGame);
-        summary.Controls.Add(Muted("聊天阅读、中文发言和外观设置在游戏插件内完成。此窗口只需保持运行。"));
+        var body=Page(page);
+        body.Controls.Add(hero);var run=Table();run.BackColor=hero.BackColor;hero.Controls.Add(run);
+        homeState.AutoSize=true;homeState.Font=new Font(Font.FontFamily,18,FontStyle.Bold);homeState.ForeColor=Theme.Accent;homeState.Margin=new Padding(0,0,0,8);run.Controls.Add(homeState);
+        homeDetail.AutoSize=true;homeDetail.UseMnemonic=false;homeDetail.ForeColor=Color.FromArgb(79,69,110);homeDetail.Font=new Font(Font.FontFamily,10.5f);homeDetail.Margin=new Padding(0,0,0,20);run.Controls.Add(homeDetail);
+        start.Text="开始翻译";start.Symbol=Glyph.Play;start.AutoSize=false;start.Size=new Size(188,45);start.Font=new Font(Font.FontFamily,11,FontStyle.Bold);start.Margin=Padding.Empty;run.Controls.Add(start);
+        homeServiceAlert.AutoSize=true;homeServiceAlert.UseMnemonic=false;homeServiceAlert.Dock=DockStyle.Top;homeServiceAlert.Font=new Font(Font.FontFamily,10,FontStyle.Bold);
+        homeServiceAlert.Padding=new Padding(14,10,14,10);homeServiceAlert.Margin=new Padding(1,0,1,14);homeServiceAlert.Visible=false;body.Controls.Add(homeServiceAlert);
+        body.Controls.Add(statsCard);statsCard.Controls.Add(numbers);
+        var summary=Table();settingsSummary.Controls.Add(summary);body.Controls.Add(settingsSummary);
+        var title=Table(2);title.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));title.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var heading=Heading("当前配置");heading.Anchor=AnchorStyles.Left;heading.Margin=Padding.Empty;title.Controls.Add(heading,0,0);
+        serviceSettings.Text="管理设置";serviceSettings.AutoSize=false;serviceSettings.Size=new Size(116,34);serviceSettings.Quiet=true;serviceSettings.Symbol=Glyph.Sliders;
+        serviceSettings.AccessibleName="打开翻译服务和游戏设置";serviceSettings.Margin=Padding.Empty;serviceSettings.Click+=delegate {ShowServiceSettings();};
+        title.Controls.Add(serviceSettings,1,0);summary.Controls.Add(title);
+        AddSummaryRow(summary,Glyph.Service,"翻译服务",homeService);
+        summary.Controls.Add(new Panel {Dock=DockStyle.Top,Height=1,Margin=new Padding(0,1,0,1),BackColor=Theme.Line});
+        AddSummaryRow(summary,Glyph.Folder,"游戏位置",homeGame);
         legacyHint.AutoSize=true;legacyHint.ForeColor=Theme.Warning;legacyHint.Margin=new Padding(0,8,0,0);summary.Controls.Add(legacyHint);
+
+    }
+    void AddSummaryRow(Control parent,Glyph symbol,string caption,Label value) {
+        var row=Table(3);row.Margin=new Padding(0,11,0,11);row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,110));row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        row.Controls.Add(new RowIcon {Symbol=symbol,AccessibleName=caption},0,0);
+        var name=Muted(caption);name.Anchor=AnchorStyles.Left;name.Margin=new Padding(12,0,0,0);row.Controls.Add(name,1,0);
+        value.Dock=DockStyle.Fill;value.Margin=Padding.Empty;value.AutoEllipsis=true;value.UseMnemonic=false;value.TextAlign=ContentAlignment.MiddleLeft;
+        value.AccessibleName=caption;value.Font=new Font(Font.FontFamily,10.5f,symbol==Glyph.Service?FontStyle.Bold:FontStyle.Regular);
+        row.Controls.Add(value,2,0);parent.Controls.Add(row);environmentRows.Add(row);
     }
     void BuildSettings(TabPage page) {
-        var body=Page(page);var setup=Card(body,"游戏与翻译服务");setup.Controls.Add(Muted("首次选好即可，运行后可直接最小化。更换服务或游戏位置前请先暂停。"));setup.Controls.Add(Label("游戏位置"));
-        candidates.DropDownStyle=ComboBoxStyle.DropDownList;candidates.Dock=DockStyle.Top;candidates.AccessibleName="游戏安装位置";candidates.Margin=new Padding(0,0,0,8);setup.Controls.Add(candidates);
-        var finder=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true,Margin=new Padding(0,0,0,4)};
-        choose.Text="选择游戏";scan.Text="重新查找";finder.Controls.Add(choose);finder.Controls.Add(scan);setup.Controls.Add(finder);
-        finderHint.AutoSize=true;finderHint.ForeColor=Theme.Muted;finderHint.Font=new Font(Font.FontFamily,10);finderHint.Margin=new Padding(0,0,0,14);setup.Controls.Add(finderHint);
-        setup.Controls.Add(Muted("翻译服务 · 暂停后可切换"));providerChoice.Dock=DockStyle.Top;providerChoice.Margin=new Padding(0,0,0,8);setup.Controls.Add(providerChoice);
-        providerHint.AutoSize=true;providerHint.ForeColor=Theme.Muted;providerHint.Font=new Font(Font.FontFamily,10);providerHint.Margin=new Padding(0,0,0,12);setup.Controls.Add(providerHint);
+        var body=Page(page);var location=Card(body,"游戏位置");
+        candidates.DropDownStyle=ComboBoxStyle.DropDownList;candidates.Dock=DockStyle.Top;candidates.AccessibleName="游戏安装位置";candidates.Margin=new Padding(0,0,0,12);location.Controls.Add(candidates);
+        var finder=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true,Margin=Padding.Empty};
+        choose.Text="选择游戏";choose.Symbol=Glyph.Folder;scan.Text="重新查找";scan.Symbol=Glyph.Search;
+        foreach(var action in new[]{choose,scan}) {action.AutoSize=false;action.Size=new Size(128,39);finder.Controls.Add(action);}
+        location.Controls.Add(finder);
+        finderHint.AutoSize=true;finderHint.ForeColor=Theme.Muted;finderHint.Font=new Font(Font.FontFamily,9.75f);finderHint.Margin=new Padding(0,3,0,0);location.Controls.Add(finderHint);
+        var setup=Card(body,"翻译服务");providerChoice.Dock=DockStyle.Top;providerChoice.Margin=new Padding(0,0,0,9);setup.Controls.Add(providerChoice);
+        providerHint.AutoSize=true;providerHint.ForeColor=Theme.Muted;providerHint.Font=new Font(Font.FontFamily,10);providerHint.Margin=new Padding(0,0,0,10);setup.Controls.Add(providerHint);
         keyArea.AutoSize=true;keyArea.AutoSizeMode=AutoSizeMode.GrowAndShrink;keyArea.Dock=DockStyle.Top;keyArea.ColumnCount=1;keyArea.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));keyArea.GrowStyle=TableLayoutPanelGrowStyle.AddRows;keyArea.Margin=Padding.Empty;
         keyArea.Controls.Add(Muted("DeepSeek 密钥 · 只需填写一次"));key.Dock=DockStyle.Top;key.Margin=new Padding(0,0,0,8);keyArea.Controls.Add(key);
         keyArea.Controls.Add(rememberKey);keyState.AutoSize=true;keyState.Font=new Font(Font.FontFamily,10);keyState.Margin=new Padding(0,4,0,4);keyArea.Controls.Add(keyState);
         deepSeekLink.Text="打开 DeepSeek 平台 · 创建或查看 API Key  ↗";deepSeekLink.AutoSize=true;deepSeekLink.LinkColor=Theme.Accent;deepSeekLink.ActiveLinkColor=Color.FromArgb(42,64,170);deepSeekLink.Margin=new Padding(0,2,0,10);deepSeekLink.AccessibleName="打开 DeepSeek API Key 管理页面";deepSeekLink.Links.Add(0,deepSeekLink.Text.Length);deepSeekLink.LinkClicked+=delegate {OpenDeepSeekApi();};keyArea.Controls.Add(deepSeekLink);setup.Controls.Add(keyArea);
-        privacyNotice.AutoSize=true;privacyNotice.ForeColor=Theme.Muted;privacyNotice.Font=new Font(Font.FontFamily,10);privacyNotice.Margin=new Padding(0,4,0,8);setup.Controls.Add(privacyNotice);
+        privacyNotice.AutoSize=true;privacyNotice.ForeColor=Theme.Muted;privacyNotice.Font=new Font(Font.FontFamily,10);privacyNotice.Dock=DockStyle.Top;privacyNotice.BackColor=Theme.Canvas;privacyNotice.Padding=new Padding(11,9,11,9);privacyNotice.Margin=Padding.Empty;setup.Controls.Add(privacyNotice);
         var advanced=Expandable(body,"高级连接选项");var intervalRow=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true};intervalRow.Controls.Add(Label("游戏每隔"));refreshSeconds.Width=72;refreshSeconds.Margin=new Padding(6,2,8,0);refreshSeconds.AccessibleName="游戏刷新间隔秒数";intervalRow.Controls.Add(refreshSeconds);intervalRow.Controls.Add(Label("秒检查已有译文"));advanced.Controls.Add(intervalRow);advanced.Controls.Add(Muted("默认 3 秒。这只控制已有译文的检查，在线翻译和排队耗时另计。字号、配色与面板大小请在游戏内调整。"));
         var language=Expandable(body,"个人术语表与重点词");
         language.Controls.Add(Muted("术语只保存在这台电脑；完整消息精确命中时优先于内置词库。每行一条，格式：俄文或缩写=中文。"));
@@ -185,8 +223,11 @@ public sealed partial class App : Form {
         using(var brush=new SolidBrush(swatches[e.Index]))e.Graphics.FillRectangle(brush,e.Bounds.Left+4,e.Bounds.Top+5,14,Math.Max(8,e.Bounds.Height-10));
         TextRenderer.DrawText(e.Graphics,highlightColor.Items[e.Index].ToString(),highlightColor.Font,new Rectangle(e.Bounds.Left+24,e.Bounds.Top,e.Bounds.Width-24,e.Bounds.Height),ForeColor,TextFormatFlags.VerticalCenter|TextFormatFlags.Left);e.DrawFocusRectangle();
     }
+    SoftButton Disclosure(string title) {
+        return new SoftButton {Text="展开"+title,Disclosure=true,AccessibleName=title,AutoSize=false,Dock=DockStyle.Top,Height=49,Margin=new Padding(0,0,0,9),Font=new Font(Font.FontFamily,10.5f,FontStyle.Bold)};
+    }
     TableLayoutPanel Expandable(Control parent,string title) {
-        var toggle=new SoftButton {Text="展开"+title,MinimumSize=new Size(180,38),AccessibleName=title};parent.Controls.Add(toggle);
+        var toggle=Disclosure(title);parent.Controls.Add(toggle);
         var card=new SoftCard {Visible=false};var content=Table();card.Controls.Add(content);parent.Controls.Add(card);
         toggle.Click+=delegate {card.Visible=!card.Visible;toggle.Text=(card.Visible?"收起":"展开")+title;ReflowReading();};return content;
     }
@@ -209,7 +250,7 @@ public sealed partial class App : Form {
         tips.Controls.Add(Label("旧插件与译文会怎样？"));tips.Controls.Add(Muted("正常升级保留已有译文和旧文件备份，无需先卸载。有完整安装记录的 ChatBridgeReturn 会自动迁移，之后请重启游戏并启用新名称；更早的 ChatBridge 不会自动删除，请在游戏中停用，避免重复面板。"));
         tips.Controls.Add(Label("先开游戏还是先开助手？"));tips.Controls.Add(Muted("首次安装和升级建议先在新版 EXE 点开始，安装完成后再进游戏。以后日常两种顺序都可以：助手先开会等待游戏，游戏先开则在助手点开始后连接。两种情况都需要启用游戏插件与用户插件日志，并保持助手运行；程序不会自动启动或重启游戏。"));
         tips.Controls.Add(Label("如何查看聊天里的装备属性？"));tips.Controls.Add(Muted("在游戏插件的原文或译文中，将鼠标移到彩色装备名上，或用鼠标左键点击，可查看游戏原生装备属性。旧消息、已失效装备或接口不可用时仍显示品质颜色和括号，可能无法点击；更新后请用新收到的装备消息测试。"));
-        tips.Controls.Add(Label("阅读显示与滚动"));tips.Controls.Add(Muted("游戏“设置”中可分别开关时间戳、频道与昵称；时间戳默认关闭，旧消息没有采集时间时不补造时间。用字号减号／加号按 2 调整至 14—30，默认 22；鼠标滚轮、右侧滚动条和底部翻页按钮可浏览聊天记录。记录超出当前可见范围后，右侧才出现可拖动滑条与跳到顶部按钮；滑块长度按可见内容比例调整。Alt ＋ 鼠标左键拖动标题移动，直接拖右下角调整大小。"));
+        tips.Controls.Add(Label("阅读显示与滚动"));tips.Controls.Add(Muted("游戏“设置”中可分别开关时间戳、频道与昵称；时间戳默认关闭，旧消息没有采集时间时不补造时间。用字号减号／加号按 2 调整至 14—30，默认 22；用鼠标滚轮或右侧滚动条浏览历史。按住 Alt，用鼠标左键拖动顶栏中间的提示来移动窗口，拖右下角调整大小。看到“已锁定”时，在“更多”里解锁窗口。"));
         tips.Controls.Add(Label("能替代原生聊天框吗？"));tips.Controls.Add(Muted("阅读区提供综合、玩家、系统、NPC、战斗五个入口；综合默认隐藏日常进展、物品刷屏和战斗记录。中文玩家消息及系统、NPC 原文直接显示，不占翻译队列。消息逐类接入，不代表原生完整历史或所有类别零漏读。Enter 仍打开官方输入框，频道、私聊对象和手动发送由游戏处理。"));
         tips.Controls.Add(Label("关闭后继续使用"));tips.Controls.Add(Muted("选择后台运行，双击托盘图标恢复窗口。真正退出会停止新的翻译与发言处理。"));
         var apiGuide=Expandable(body,"DeepSeek 密钥教程");
@@ -220,7 +261,7 @@ public sealed partial class App : Form {
         apiGuide.Controls.Add(Muted("API 使用按 DeepSeek 账号用量计费；密钥请勿分享。助手可选择仅本机加密记住。"));
         var apiPortal=new LinkLabel {Text="前往 DeepSeek API Keys ↗",AutoSize=true,LinkColor=Theme.Accent,ActiveLinkColor=Color.FromArgb(42,64,170),Margin=new Padding(0,6,0,4),AccessibleName="打开 DeepSeek API Keys"};apiPortal.Links.Add(0,apiPortal.Text.Length);apiPortal.LinkClicked+=delegate {OpenDeepSeekApi();};apiGuide.Controls.Add(apiPortal);
         var services=Expandable(body,"服务说明");services.Controls.Add(Muted("免费服务无需密钥；实际速度取决于网络、额度和排队，不会自动转为付费。"));foreach(string provider in TranslationServices.ProviderIds) {services.Controls.Add(Label(TranslationServices.ChoiceLabel(provider)));services.Controls.Add(Muted(TranslationServices.Description(provider)));}
-        detailsToggle=new SoftButton {Text="展开故障排查",MinimumSize=new Size(180,38)};body.Controls.Add(detailsToggle);
+        detailsToggle=Disclosure("故障排查");body.Controls.Add(detailsToggle);
         runtimeDetails=new SoftCard {Visible=false};var detailsBody=Table();runtimeDetails.Controls.Add(detailsBody);body.Controls.Add(runtimeDetails);BuildDraftRecovery(detailsBody);
         detailsBody.Controls.Add(Muted("运行详情供本机排查。导出诊断采用独立字段白名单，不读取正文、密钥或日志。"));status.Multiline=true;status.ReadOnly=true;status.ScrollBars=ScrollBars.Vertical;status.Dock=DockStyle.Top;status.Height=190;status.BackColor=Color.White;status.Font=new Font(Font.FontFamily,10);detailsBody.Controls.Add(status);
         var actions=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true};serviceTest.Text="测试所选服务";uninstall.Text="卸载插件";actions.Controls.Add(serviceTest);actions.Controls.Add(uninstall);diagnosticExport.Text="导出脱敏诊断";diagnosticExport.AccessibleName="导出仅含状态与计数的 JSON 诊断";actions.Controls.Add(diagnosticExport);detailsBody.Controls.Add(actions);
@@ -231,20 +272,22 @@ public sealed partial class App : Form {
     }
     void BuildAbout(TabPage page) {
         var body=Page(page);var project=Card(body,"LB_Allods_ChatBridge");
-        aboutVersion.Text="当前版本  "+Distribution.Version+" · 正式版";aboutVersion.AutoSize=true;aboutVersion.ForeColor=Theme.Accent;aboutVersion.Font=new Font(Font.FontFamily,11,FontStyle.Bold);aboutVersion.Margin=new Padding(0,0,0,10);project.Controls.Add(aboutVersion);
+        aboutVersion.Text="当前版本  "+Distribution.Version;aboutVersion.AutoSize=true;aboutVersion.ForeColor=Theme.Accent;aboutVersion.Font=new Font(Font.FontFamily,11,FontStyle.Bold);aboutVersion.Margin=new Padding(0,0,0,10);project.Controls.Add(aboutVersion);
         var purpose=Label("项目初衷");purpose.Font=new Font(Font.FontFamily,11,FontStyle.Bold);purpose.Margin=new Padding(0,2,0,4);project.Controls.Add(purpose);
         project.Controls.Add(Muted("希望中文玩家在巫师之怒中更方便地阅读外文聊天、参与队伍交流。让阅读和发言留在游戏内，EXE 负责后台翻译，减少来回切换。"));
         projectLink=ProjectLink(Distribution.ProjectUrl,Distribution.ProjectUrl,"打开项目 GitHub 主页");projectLink.Font=new Font(Font.FontFamily,10);projectLink.Margin=new Padding(0,6,0,8);project.Controls.Add(projectLink);
         var links=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true,Margin=Padding.Empty};
         links.Controls.Add(ProjectLink("版本下载与完整记录 ↗",Distribution.ProjectUrl+"/releases","打开已发布版本下载与更新记录"));links.Controls.Add(ProjectLink("反馈问题与建议 ↗",Distribution.ProjectUrl+"/issues","打开项目问题反馈"));project.Controls.Add(links);
         var changes=Card(body,"本次更新 · "+Distribution.Version);
-        changes.Controls.Add(Muted("补充俄语职业简称、组队交易、装备和活动术语，统一常见游戏说法。"));
-        changes.Controls.Add(Muted("补充副本指令和战斗短句，改善短消息的翻译。"));
-        changes.Controls.Add(Muted("本地词句仅匹配完整消息，对所有翻译服务生效；玩家名和物品链接中的片段不会被替换。"));
-        changes.Controls.Add(Muted("有歧义的词语只向 AI 翻译服务提供上下文提示，不作为固定本地译文。"));
+        changes.Controls.Add(Muted("游戏顶栏可直接发言、清屏和收起。按住 Alt 拖动中间的提示即可移动窗口。"));
+        changes.Controls.Add(Muted("助手首页单独显示翻译进度和当前配置。各页面右上角都能最小化到托盘。"));
+        changes.Controls.Add(Muted("完善私聊会话与独立草稿，消息旁可展开原文、复制和查看玩家操作。"));
+        changes.Controls.Add(Muted("增加未读分隔与本人提及提示，保留频道和物品原生颜色。"));
+        changes.Controls.Add(Muted("改善历史工具窗口在窄尺寸下的筛选和操作布局；译文仍填入官方聊天栏，由自己核对并发送。"));
         changes.Controls.Add(Muted("升级后请点击“开始翻译”更新两个插件，再重启游戏。"));
         aboutHistory=Expandable(body,"历史更新记录");
         string[] versions={
+            "1.5.5 · 游戏术语与短句",
             "1.5.4 · 实时阅读与草稿保护",
             "1.5.3 · 连接与服务状态同步",
             "1.5.2 · 独立刷新与图标稳定",
@@ -273,6 +316,7 @@ public sealed partial class App : Form {
             "0.9.5–0.9.10 · 阅读外观与帮助",
         };
         string[] notes={
+            "扩充俄语职业简称、副本指令、组队交易、装备与活动术语；完整词句本地精确命中，歧义词为 AI 提供上下文提示。",
             "新聊天先显示原文，译文返回后在原位置接管；小窗口提供紧凑导航与更多菜单，修复装备消息附近的漏句、重复和顺序异常，改善未读、搜索及复制，保护取消或断线后的中文草稿，减少重复排版。",
             "修复偶发的“连接未确认”与翻译服务显示不同步，改善长时间运行及暂停恢复后的消息接收。",
             "保持聊天窗口开启，译文独立刷新，减少物品图标和标题闪烁。",
@@ -515,24 +559,51 @@ public sealed partial class App : Form {
         if(homeState.Parent==null)return;legacyHint.Visible=SelectedRoot!=null&&File.Exists(Path.Combine(SelectedRoot,"data","Mods","Addons","ChatBridge","AddonDesc.(UIAddon).xdb"));legacyHint.Text="检测到旧 ChatBridge。请在游戏中停用它，避免同时显示两个设置窗口。";bool found=SelectedRoot!=null,installed=currentRoot!=null&&String.Equals(currentRoot,SelectedRoot,StringComparison.OrdinalIgnoreCase);
         bool showServiceAlert=serviceStatus!=null&&(serviceStatusRoot==null||currentRoot==null||String.Equals(serviceStatusRoot,currentRoot,StringComparison.OrdinalIgnoreCase));
         finderHint.Text=discovering?"正在查找游戏…":found?"已找到游戏，下次自动选中":"没有找到时，选择含 bin 和 data 的游戏文件夹";
-        start.Text=capture.Checked?"暂停翻译":InstalledRoot!=null?"开始翻译":"安装并开始翻译";
+        start.Symbol=capture.Checked?Glyph.Pause:Glyph.Play;
+        start.Text=capture.Checked?"暂停翻译":discovering?"正在查找…":!found?"选择游戏":InstalledRoot!=null?"开始翻译":"安装并开始翻译";
         bool synchronized=IsSynchronized(DateTime.UtcNow),deliveryPending=installed&&capture.Checked&&gameReady&&!synchronized;
         if(discovering) {homeState.Text="正在寻找游戏";homeDetail.Text="通常只需几秒，找到后会显示在游戏位置中。";}
         else if(deliveryPending) {homeState.Text=publicationWriteFailed?"游戏日志在线 · 译文同步受阻":"游戏日志在线 · 等待同步确认";homeDetail.Text=publicationWriteFailed?"游戏文件暂时无法更新，助手会自动重试。请检查文件占用和目录权限。":"已收到游戏日志，正在等待游戏确认近期发布的快照。";}
-        else if(showServiceAlert) {homeState.Text=installed&&synchronized?"助手已连接 · 翻译服务需处理":installed&&!capture.Checked?"翻译已暂停 · 服务需处理":"翻译服务需处理";homeDetail.Text="请查看下方服务提醒；可以重试或在服务设置中切换翻译服务。";}
+        else if(showServiceAlert) {homeState.Text=installed&&synchronized?"助手已连接 · 翻译服务需处理":installed&&!capture.Checked?"翻译已暂停 · 服务需处理":"翻译服务需处理";homeDetail.Text="查看下方服务提醒。暂停后可在服务设置中更换翻译服务。";}
         else if(lastFailure!=null) {homeState.Text="还差一步";homeDetail.Text=lastFailure;}
-        else if(!installed) {homeState.Text=!found?"先找到游戏":Provider=="deepseek"&&!DeepSeekSettings.ValidKey(key.Text.Trim())?"填好密钥就能开始":"准备好了";homeDetail.Text="点开始会自动安装插件。第一次请在游戏内勾选 “巫师之怒聊天翻译”和“巫师之怒翻译同步”两个模块。";}
+        else if(!installed) {homeState.Text=!found?"先找到游戏":Provider=="deepseek"&&!DeepSeekSettings.ValidKey(key.Text.Trim())?"填好密钥就能开始":"准备好了";homeDetail.Text=!found?"请选择包含 bin 和 data 的游戏文件夹。助手会记住这个位置。":Provider=="deepseek"&&!DeepSeekSettings.ValidKey(key.Text.Trim())?"在服务设置中填写 DeepSeek 密钥，也可以切换到免费服务。":"开始后将自动安装插件。首次进游戏时，请启用聊天翻译和翻译同步两个模块。";}
         else if(!capture.Checked) {homeState.Text="已暂停";homeDetail.Text="点开始即可继续。游戏内设置会在下一次自动刷新时生效。";}
         else if(!gameReady) {homeState.Text="等待游戏连接";homeDetail.Text=(migratedLegacy?"旧版已迁移。请重启游戏，启用 ":"请在游戏插件管理中启用 ")+"“巫师之怒聊天翻译”和“巫师之怒翻译同步”两个模块，并开启用户插件日志。";}
         else {homeState.Text=busy?"正在翻译…":"已连接 · 翻译运行中";homeDetail.Text=buffer.Count>0&&DateTime.UtcNow<next?TranslationServices.DisplayName(Provider)+" 正在排队，请求至少间隔 "+TranslationServices.MinimumIntervalSeconds(Provider)+" 秒；游戏每 "+refreshSeconds.Value+" 秒检查已有译文。":"使用 "+TranslationServices.DisplayName(Provider)+"；游戏每 "+refreshSeconds.Value+" 秒检查已有译文。在线翻译时间另计，阅读历史时继续同步并保留当前位置。";}
         homeState.ForeColor=showServiceAlert||deliveryPending?Color.FromArgb(142,84,17):lastFailure!=null?Color.FromArgb(166,64,54):installed&&synchronized?Color.FromArgb(38,131,103):Theme.Accent;
-        homeService.Text="翻译服务  ·  "+TranslationServices.DisplayName(Provider);homeGame.Text=found?"游戏位置  ·  "+SelectedRoot:"游戏位置  ·  自动查找中，也可在服务设置中手动选择";
+        homeService.Text=TranslationServices.DisplayName(Provider);
+        string path=found?SelectedRoot:discovering?"正在自动查找…":"尚未选择";
+        if(homeGame.Text!=path) {homeGame.Text=path;tips.SetToolTip(homeGame,path);tips.SetToolTip(candidates,path);}
         homeServiceAlert.Visible=showServiceAlert;
         if(showServiceAlert) {homeServiceAlert.Text="翻译服务提醒  ·  "+serviceStatus.Message;homeServiceAlert.ForeColor=Color.FromArgb(142,84,17);homeServiceAlert.BackColor=Color.FromArgb(255,244,222);}
-        numbers.Text="已翻译  "+buffer.Translated+"    排队  "+buffer.Count+(cacheHits>0?"    重复复用  "+cacheHits:"")+(buffer.Dropped>0?"    未排入  "+buffer.Dropped:"");if(lifetime!=null)lifetime.RefreshStatus(); // Geometry changes and opening a section reflow the text; plain heartbeat ticks do not.
+        numbers.UpdateCounts(buffer.Translated,buffer.Count,cacheHits,buffer.Dropped);if(lifetime!=null)lifetime.RefreshStatus(); // Geometry changes and opening a section reflow the text; plain heartbeat ticks do not.
     }
-    static void WrapLabels(Control parent) {foreach(Control control in parent.Controls) {if(control is Label||control is CheckBox) {var maximum=new Size(Math.Max(90,parent.ClientSize.Width-parent.Padding.Horizontal-control.Margin.Horizontal-8),0);if(control.MaximumSize!=maximum)control.MaximumSize=maximum;}if(control.HasChildren)WrapLabels(control);}}
+    static void WrapLabels(Control parent) {foreach(Control control in parent.Controls) {if(control.AutoSize&&(control is Label||control is CheckBox)) {var maximum=new Size(Math.Max(90,parent.ClientSize.Width-parent.Padding.Horizontal-control.Margin.Horizontal-8),0);if(control.MaximumSize!=maximum)control.MaximumSize=maximum;}if(control.HasChildren)WrapLabels(control);}}
     void ReflowReading() {if(reflowing||IsDisposed)return;reflowing=true;try {
+        if(shell.ColumnStyles.Count>0) {
+            float scale=1f;
+            if(IsHandleCreated)using(var g=CreateGraphics())scale=g.DpiX/96f;
+            bool small=ClientSize.Width<840*scale||ClientSize.Height<610*scale;
+            int side=(int)((small?161:188)*scale),edge=(int)((small?15:28)*scale);
+            int top=(int)((small?74:92)*scale);
+            if(shell.ColumnStyles[0].Width!=side)shell.ColumnStyles[0].Width=side;
+            if(shell.RowStyles[0].Height!=top)shell.RowStyles[0].Height=top;
+            shell.GetControlFromPosition(1,0).Margin=new Padding(edge,0,edge,0);
+            tabs.Margin=new Padding(edge,0,edge,0);
+            shell.PerformLayout();
+            int inset=(int)((small?15:27)*scale);
+            int portrait=Math.Max(inset,Math.Min((int)(312*scale),Math.Min((int)(hero.Width*.41),hero.Width-(int)((small?321:395)*scale))));
+            hero.Padding=new Padding(inset,inset,portrait,inset);
+            homeDetail.Margin=new Padding(0,0,0,(int)((small?10:20)*scale));
+            numbers.Height=(int)((small?68:86)*scale);
+            int spacing=(int)((small?9:14)*scale);
+            hero.Margin=statsCard.Margin=settingsSummary.Margin=new Padding(0,0,0,spacing);
+            statsCard.Padding=new Padding((int)((small?4:9)*scale));
+            int pad=(int)((small?10:19)*scale),padh=(int)((small?15:22)*scale);
+            settingsSummary.Padding=new Padding(padh,pad,padh,pad);
+            int rowPad=(int)((small?4:11)*scale);
+            foreach(var row in environmentRows)row.Margin=new Padding(0,rowPad,0,rowPad);
+        }
         WrapLabels(this);PerformLayout();
     }finally {reflowing=false;}}
     UiPreferences ReadPreferences() {
@@ -1693,6 +1764,7 @@ public sealed partial class App : Form {
             tabs.SelectedIndex=0;string directory=Path.GetDirectoryName(Path.GetFullPath(file)),stem=Path.GetFileNameWithoutExtension(file);CaptureImage(Path.Combine(directory,stem+"-installed.png"));
             string log=Path.Combine(temporary,"Personal","Logs","mods.txt");Directory.CreateDirectory(Path.GetDirectoryName(log));File.WriteAllText(log,"CBRETURN|CAPTURE_READY|oldRevision-1\n");Tick().GetAwaiter().GetResult();if(gameReady)throw new InvalidOperationException("Old game session reported ready.");
             File.AppendAllText(log,"CBRETURN|CAPTURE_READY|"+publishedRevision+"-1\n");Tick().GetAwaiter().GetResult();if(!gameReady)throw new InvalidOperationException("Current game session not detected.");
+            UpdateHome();CaptureImage(Path.Combine(directory,stem+"-ready.png"));
             CaptureSessionFixture(temporary);RecoveryPreferenceFixture(directory);RecoveryRowsFixture(temporary);
             File.AppendAllText(log,"CBRETURN|CHAT2|oldRevision-1|1|2||68656C6C6F\n");Tick().GetAwaiter().GetResult();if(buffer.Received!=0)throw new InvalidOperationException("Legacy in-memory addon entered current translation queue.");
             lastGameSeenUtc=DateTime.UtcNow.AddSeconds(-40);Tick().GetAwaiter().GetResult();if(gameReady)throw new InvalidOperationException("Stale connection did not expire.");
@@ -1756,7 +1828,7 @@ public sealed partial class App : Form {
             foreach(string provider in TranslationServices.ProviderIds) {SelectProvider(provider);Application.DoEvents();ShowServiceSettings();CaptureImage(Path.Combine(directory,stem+"-"+provider+".png"));}SelectProvider(TranslationServices.DefaultProvider);
             Size fullSize=Size;Size=new Size(640,560);tabs.SelectedIndex=0;ReflowReading();Application.DoEvents();CaptureImage(Path.Combine(directory,stem+"-compact.png"));
             Rectangle viewport=tabs.RectangleToScreen(tabs.ClientRectangle),startRect=start.RectangleToScreen(start.ClientRectangle),backgroundRect=background.RectangleToScreen(background.ClientRectangle),stateRect=homeState.RectangleToScreen(homeState.ClientRectangle);
-            if(!viewport.Contains(startRect)||!viewport.Contains(backgroundRect)||!viewport.Contains(stateRect)||startRect.IntersectsWith(backgroundRect))throw new InvalidOperationException("Compact home hid or overlapped connection status or primary actions.");
+            if(!viewport.Contains(startRect)||!background.Parent.RectangleToScreen(background.Parent.ClientRectangle).Contains(backgroundRect)||!RectangleToScreen(ClientRectangle).Contains(backgroundRect)||viewport.IntersectsWith(backgroundRect)||!viewport.Contains(stateRect)||startRect.IntersectsWith(backgroundRect))throw new InvalidOperationException("Compact home hid or overlapped connection status or primary actions.");
             Size=MinimumSize;tabs.SelectedIndex=3;ReflowReading();Application.DoEvents();CaptureImage(Path.Combine(directory,stem+"-about-compact.png"));
             for(int i=0;i<navigation.Length;i++) {if(!navigation[i].Parent.ClientRectangle.Contains(navigation[i].Bounds))throw new InvalidOperationException("Minimum window clipped navigation.");}
             if(projectLink.Width>projectLink.Parent.ClientSize.Width-projectLink.Parent.Padding.Horizontal)throw new InvalidOperationException("Minimum about window clipped project address.");
@@ -1771,6 +1843,7 @@ public sealed partial class App : Form {
             Console.WriteLine("PASS: read-only conversation status, background/cancel preserve timer/request/draft and local translation, tray restoration, confirmed exit cleanup, compact home, about/project links/version and collapsed history, CP936 draft receipts and game compose; free/DeepSeek UI, game font, ordered history, atomic retry, epochs/heartbeat/reconnect and uninstall selection; no live services or real game");
         }finally {if(!IsDisposed)Close();if(Path.GetFullPath(temporary).StartsWith(Path.GetFullPath(Path.GetTempPath()),StringComparison.OrdinalIgnoreCase)&&Path.GetFileName(temporary).StartsWith("lb-modern-ui-",StringComparison.Ordinal)&&Directory.Exists(temporary))Directory.Delete(temporary,true);}
     }
-    void CaptureImage(string file,bool atBottom=false) {tabs.SelectedTab.AutoScrollPosition=atBottom?new Point(0,tabs.SelectedTab.VerticalScroll.Maximum):Point.Empty;Application.DoEvents();Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(file)));using(var bitmap=new Bitmap(Width,Height)) {DrawToBitmap(bitmap,new Rectangle(Point.Empty,bitmap.Size));bitmap.Save(file,System.Drawing.Imaging.ImageFormat.Png);}}
+    void CaptureImage(string file,bool atBottom=false) {
+        tabs.SelectedTab.AutoScrollPosition=atBottom?new Point(0,tabs.SelectedTab.VerticalScroll.Maximum):Point.Empty;Application.DoEvents();Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(file)));using(var bitmap=new Bitmap(Width,Height)) {DrawToBitmap(bitmap,new Rectangle(Point.Empty,bitmap.Size));bitmap.Save(file,System.Drawing.Imaging.ImageFormat.Png);}}
 }
 }

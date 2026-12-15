@@ -1,6 +1,6 @@
 # 架构与关键约束
 
-适用基线：1.5.5 正式版，`43585c803cec68f530bedbb6ae7c411044a9b4aa` 为本轮起点，正式版源码以 `v1.5.5` 标签固定，详情见[当前版本记录](VERSION_1.5.5_2026-12-13.md)、[词库来源与边界](GLOSSARY_1.5.5_2026-12-13.md)和[历史实施记录](IN_GAME_IMPLEMENTATION_2026-12-10.md)。本文解释关键实现约束；接口常量和预算修改时须同步源码与测试。
+适用状态：1.6.0 游戏聊天窗候选，分支 `codex/gui-v1.6.0`，起点为 `v1.5.5` / `1645e0beb98aa17892cd8124e66ddc57ac28f07a`；尚未发布。最新正式版仍为 1.5.5。当前实现与证据见[1.6 版本记录](VERSION_1.6.0_2026-12-13.md)及[GUI 目标与验收矩阵](GUI_1.6_PLAN_2026-12-13.md)；继承的术语规则见[词库来源与边界](GLOSSARY_1.5.5_2026-12-13.md)，旧实现过程见[历史实施记录](IN_GAME_IMPLEMENTATION_2026-12-10.md)。接口常量和预算修改时须同步源码与测试，开发记录不能代替全量或真实游戏验收。
 
 ## 三部分协作
 
@@ -20,7 +20,7 @@ Bridge.lua：常驻阅读界面，原地更新内容与状态
 | 部分 | 源文件 | 负责什么 |
 | --- | --- | --- |
 | 电脑助手 | [Companion.cs](../../native/ChatBridgeReturn/Companion.cs)、[Program.cs](../../native/ChatBridgeReturn/Program.cs)、[AppLifetime.cs](../../native/ChatBridgeReturn/AppLifetime.cs) | 生命周期、安装入口、日志尾读、翻译、原子发布、回执 |
-| 持久主插件 | [Bridge.lua](../../native/ChatBridgeReturn/Bridge.lua)、[ChatCapture.lua](../../native/ChatBridgeReturn/ChatCapture.lua) | 原生 Form、采集 VM、阅读锚点、输入、提示与图标 |
+| 持久主插件 | [Bridge.lua](../../native/ChatBridgeReturn/Bridge.lua)、[ChatCapture.lua](../../native/ChatBridgeReturn/ChatCapture.lua)、[ChatConversations.lua](../../native/ChatBridgeReturn/ChatConversations.lua) | 原生 Form、采集 VM、阅读锚点、输入、提示与图标；有界临时会话与草稿 |
 | 无窗同步模块 | [DataFeed.lua](../../native/ChatBridgeReturn/DataFeed.lua) | 独立重载，向主插件投递已验证的快照 |
 | 安装／生成 | [Distribution.cs](../../native/ChatBridgeReturn/Distribution.cs)、[build_package.py](../../native/ChatBridgeReturn/build_package.py) | 白名单资源、双模块安装、备份恢复和发布包 |
 
@@ -72,6 +72,20 @@ Bridge.lua：常驻阅读界面，原地更新内容与状态
 
 对象实现见 [ChatObjects.cs](../../native/ChatBridgeReturn/ChatObjects.cs)，颜色表见 [NativeChatColors.json](../../native/ChatBridgeReturn/NativeChatColors.json)。
 
+## 1.6 会话、草稿与发送对象
+
+主模块描述符的加载顺序为 `Initial.lua → ChatConversations.lua → ChatCapture.lua → Bridge.lua`。构建器将会话模块纳入公开输入与 Lua 5.1 预检；它自己不调用游戏、持久存储、网络或发送 API。生产界面通过当前可靠登录身份、私聊方向和对方 name／shard 组织阅读会话，接入状态及证据见[1.6 记录](VERSION_1.6.0_2026-12-13.md)。
+
+- 会话名与服务器名各最多 100 个 CP936 字节，使用长度前缀组成身份；同名异服及未知服务器不自动合并。身份与当前登录 session 绑定，不能把“视觉上选中某人”当作官方频道或收件人已切换。
+- 模块最多维护 16 个私聊草稿槽，另有公共草稿；每稿最多 3000 个 CP936 字节，含公共稿总量最多 48 KiB，只允许俄／英目标语言。每次列表整理最多检查 704 行，保留最近 16 个对方，再补入最多 16 个不在近期记录中的非空草稿对象。`*` 表示有草稿，列表只取身份和使用次序；同源分段按 sourceId＋session 去重。
+- 槽满时只淘汰最旧空稿；所有槽都有正文则拒绝新会话。无效输入或预算不足保留原稿，不静默丢字。未提交的草稿仅保存在临时内存。点击翻译后，正文会通过 COMPOSE 日志交给助手，详见[隐私说明](PRIVACY.md)。
+- 切公共／私聊会话保存并恢复各自文字和语言，复用同一个原生 `WidgetEditLine`；回复上下文绑定所选消息的稳定身份。切换阅读会话不调用官方聊天开框、频道、收件人或发送接口。
+- 正在翻译或等待填入时拒绝切到其他会话，保留当前焦点与正文，并提供可见原因及取消入口。取消 A 后切 B，迟到的 A 回执不能填入 B；不能降低原生输入双空与双回读门槛。
+- `ChatCapture.lua` 提供 `CBReturnCurrentGameSession`。阅读器打开时按世界时间和游戏运行时长核对当前登录，首条聊天到达时保留已输入的公共稿。点击翻译也要在写 COMPOSE 之前复核身份。新 Lua 环境初次绑定时，同一登录且经 `compose.sync` 校验的待处理请求可继续。
+- 新登录、可靠身份丢失或身份更换时，清除公共与各对方草稿、选中会话、待处理请求身份，以及原生编辑框中的旧正文；未知身份不提供可选私聊对象。不能让旧登录回执恢复被清理正文。若原生编辑框未能清空或回读不符，保持隐藏和禁用，直至确认空值。
+
+纯模块回归为 [test_conversations.py](../../native/ChatBridgeReturn/test_conversations.py)，生产界面边界回归为 [test_conversation_ui.py](../../native/ChatBridgeReturn/test_conversation_ui.py)。另有[登录清理失败回归](../../native/ChatBridgeReturn/test_conversation_boundary.py)和[安装包双模块回传](../../native/ChatBridgeReturn/test_game_roundtrip.py)。
+
 ## 本地词库与 AI 上下文提示
 
 个人术语表按自身精确规则优先匹配；未命中再查内置完整词句，当前为 251 个本地键，对所有服务生效。内置键查询兼容俄语 е／ё 写法，只归一化用于匹配的副本；不改写原消息，不扩大个人表规则，也不改成对玩家名、物品链接或任意句子的子串替换。
@@ -96,7 +110,7 @@ AI 提示另有 231 组、263 种写法，按 Unicode 整词边界向 Pollinatio
 | 复制 | 明确点击；会话、消息引用、时间和去重校验；真正写入系统剪贴板后才确认 |
 | 中文发言 | 当前 pending ID、目标语言、助手发布代、游戏登录绑定、ready 状态和 draftRevision 精确关联；可见原生框与模型均为空，写入后双回读一致才确认 |
 
-中文输入上限 1500 字／3000 个 CP936 字节；草稿固定有效期 90 秒，游戏发言总等待上限 360 秒。取消、失联、换助手或登录后结束旧等待并保留中文，恢复连接后由玩家显式重试。独立助手草稿沿用自己的有效期与一次性消费，不被无关游戏请求冒领。**翻译只填入聊天框，玩家检查后手动发送。**回执发布失败仅重试发布，保持已完成副作用的一次性身份。
+中文输入上限 1500 字／3000 个 CP936 字节；草稿固定有效期 90 秒，游戏发言总等待上限 360 秒。取消、失联、换助手后结束旧等待并保留中文。更换登录或身份丢失时清理旧正文，恢复连接后由玩家显式重试。独立助手草稿沿用自己的有效期与一次性消费，不被无关游戏请求冒领。**翻译只填入聊天框，玩家检查后手动发送。**回执发布失败仅重试发布，保持已完成副作用的一次性身份。
 
 连接状态描述本机双向通道，服务提醒描述远端限流／额度／密钥／网络。两者分开；清旧提示不能顺带吞掉真正的故障。[相关事故](INCIDENTS.md#kb-006)。
 

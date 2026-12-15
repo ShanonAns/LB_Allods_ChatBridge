@@ -111,6 +111,9 @@ local function currentGameSession()
 end
 currentGameSession()
 persistCaptureState()
+-- Let the reader bind the current login before the first chat event. Otherwise
+-- an incoming message can look like a login change while the user is typing.
+Global("CBReturnCurrentGameSession",currentGameSession)
 local eventGameSession=nil
 local session=tostring(data.revision or "empty"):gsub("[^A-Za-z0-9]",""):sub(1,48)
 if session=="" then session="empty" end

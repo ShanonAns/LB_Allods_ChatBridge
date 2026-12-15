@@ -29,6 +29,14 @@ local function visibleClick(name)
   assert(w[name] and w[name]:IsVisibleEx(),'handoff action is not visibly reachable: '..name)
   reactions.button_click{widget=w[name]}
 end
+local function openSettings()
+  if not w.Settings:IsVisibleEx() then visibleClick('ReaderTools') end
+  visibleClick('Settings')
+end
+local function closeSettings()
+  if w.Settings:IsVisibleEx() then visibleClick('Settings')
+  else visibleClick('ReaderTools');visibleClick('ReaderClose') end
+end
 -- Q08: CP936 trail bytes are not independent ASCII letters, even after folding.
 do
   local a,b,c=row(1),row(2),row(3)
@@ -40,24 +48,33 @@ do
   click('ReaderSearch');w.ReaderInput:SetText('L');click('ReaderApply')
   assert(not r.matches(a) and not r.matches(b) and not r.matches(c),'ASCII L matched a CP936 trail byte')
 end
--- Q07: a body occluded by compose has no read acknowledgement; show succeeds first.
+-- Q07: compose only acknowledges a successfully rendered body above its dock.
 do
-  local history={};for i=1,40 do history[i]=row(i,'short') end
-  small(history);click('Compose')
-  CBReturnCaptureObserver{id='capture:41',channel=CHAT_TYPE_WHISPER,kind='whisper',direction='in'}
-  local v=row(41,'private',CHAT_TYPE_WHISPER,'whisper');v.zh=hex('private visible')
-  local updated=deep(history);updated[#updated+1]=v
-  deliverFeedSnapshot{rows=updated}
-  assert(unreadCount()==1,'occluded compose acknowledged private body')
-  local visible=0;for i=1,12 do if w['Line'..i].visible then visible=visible+1 end end
-  assert(visible==0,'short compose exposed a false readable sliver')
-  assert(w.ReaderUnread.visible and w.ReaderUnread.values.button_label==__NEW_MESSAGES__..'1','occluded published unread lost clickable badge')
-  click('Compose');assert(text():find('private visible',1,true) and unreadCount()==0,'visible private body was not acknowledged')
-  click('ReaderParty');click('Compose')
-  CBReturnCaptureObserver{id='capture:42',channel=CHAT_TYPE_WHISPER,kind='whisper',direction='in'}
-  updated[#updated+1]=row(42,'hidden private',CHAT_TYPE_WHISPER,'whisper');deliverFeedSnapshot{rows=updated}
-  click('Compose');assert(unreadCount()==1,'closing compose acknowledged a channel-filtered private body')
-  click('ReaderUnread');assert(unreadCount()==0,'unread action did not reveal filtered private body')
+  local sawHidden=false
+  for _,viewportHeight in ipairs({240,337}) do
+    local history={};for i=1,40 do history[i]=row(i,'short') end
+    small(history);converter.fullVirtualSizeY=viewportHeight;converter.realSizeY=viewportHeight;load();click('Compose')
+    CBReturnCaptureObserver{id='capture:41',channel=CHAT_TYPE_WHISPER,kind='whisper',direction='in'}
+    local v=row(41,'private',CHAT_TYPE_WHISPER,'whisper');v.zh=hex('private visible')
+    local updated=deep(history);updated[#updated+1]=v
+    deliverFeedSnapshot{rows=updated}
+    local shown=text():find('private visible',1,true)~=nil
+    if shown then
+      assert(unreadCount()==0,'successfully rendered private body was not acknowledged')
+      for i=1,12 do local line=w['Line'..i];if line.visible then assert(line.placement.posY+line.placement.sizeY<=w.ComposePanel.placement.posY,'compose acknowledged an overlapping body') end end
+    else
+      sawHidden=true;assert(unreadCount()==1,'occluded compose acknowledged private body')
+      assert(w.ReaderUnread.visible and w.ReaderUnread.values.button_label==__NEW_MESSAGES__..'1','occluded published unread lost clickable badge')
+    end
+    click('Compose');converter.fullVirtualSizeY=720;converter.realSizeY=720;load()
+    assert(text():find('private visible',1,true) and unreadCount()==0,'visible private body was not acknowledged')
+    click('ReaderParty');click('Compose')
+    CBReturnCaptureObserver{id='capture:42',channel=CHAT_TYPE_WHISPER,kind='whisper',direction='in'}
+    updated[#updated+1]=row(42,'hidden private',CHAT_TYPE_WHISPER,'whisper');deliverFeedSnapshot{rows=updated}
+    click('Compose');assert(unreadCount()==1,'closing compose acknowledged a channel-filtered private body')
+    click('ReaderUnread');assert(unreadCount()==0,'unread action did not reveal filtered private body')
+  end
+  assert(sawHidden,'short viewport fixture failed to exercise an occluded body')
 end
 -- Q09: actions re-resolve the current stable row; pending never claims a translation.
 do
@@ -114,7 +131,7 @@ end
 -- Q13/Q18: the native resize label/row geometry must not oscillate at a one-pixel seam.
 for _,axis in ipairs({'width','height'}) do
   fresh({row(1,'short')});local r=runtime();local start=deep(mainForm.placement)
-  assert(not r.tight and w.ResizeHandle:IsVisibleEx(),'breakpoint fixture did not start wide with a visible target')
+  assert(r.tight and w.ResizeHandle:IsVisibleEx(),'unified chat fixture did not start with a visible resize target')
   local id=w.ResizeHandle.dndId
   events.EVENT_DND_PICK_ATTEMPT{srcId=id,kbFlags=0,posX=100,posY=100}
   local function drag(value)
@@ -126,7 +143,7 @@ for _,axis in ipairs({'width','height'}) do
   local seam=axis=='width' and 540 or 400
   assert(drag(seam-1),'narrow layout was not reached')
   for i=1,3 do assert(drag(seam) and drag(seam-1),'Q13/Q18 layout oscillated at the native '..axis..' seam') end
-  assert(not drag(seam+20) and drag(seam-1),'layout lost a deliberate transition in either direction')
+  assert(drag(seam+20) and drag(seam-1),'unified chat layout changed at an obsolete breakpoint')
   events.EVENT_DND_DROP_ATTEMPT{srcId=id}
   assert(r.tight,'layout switched again on drop at the same size')
 end
@@ -137,9 +154,15 @@ do
   local words={};for index=1,24 do words[index]=string.format('p%02d',index) end
   history[1].zh=hex(table.concat(words,' '))
   local function covered(context)
+    local r=runtime();local message=r.dialog=='message'
     for index=1,12 do
       for _,prefix in ipairs({'Line','ReaderRow','MessageRule'}) do
-        assert(not w[prefix..index]:IsVisibleEx(),context..': covered card retained '..prefix..index)
+        local item=w[prefix..index]
+        if message and prefix~='ReaderRow' and item:IsVisibleEx() then
+          assert(r.messageSheetTop and r.messageSheetBottom and r.messageSheetBottom>r.messageSheetTop and
+            (item.placement.posY+item.placement.sizeY<=r.messageSheetTop or item.placement.posY>=r.messageSheetBottom),
+            'message sheet overlaps a retained reading line')
+        else assert(not item:IsVisibleEx(),context..': covered card retained '..prefix..index) end
       end
     end
     for _,name in ipairs({'Page','ScrollTop','ScrollBottom','ScrollBar'}) do
@@ -175,7 +198,7 @@ do
         end
         visibleClick('ReaderClose')
         local restored=state().anchors['all:all']
-        assert(firstText()==before and restored.id==anchor.id and restored.part==anchor.part,context..': closing the card moved the original message/part')
+        assert(firstText()==before and restored.id==anchor.id and restored.part==anchor.part,context..': closing moved first='..tostring(firstText())..' expected='..tostring(before)..' anchor='..tostring(restored.id)..':'..tostring(restored.part)..' expected='..tostring(anchor.id)..':'..tostring(anchor.part)..' page='..tostring(w.Page.values.value)..' was='..tostring(pageBefore))
         assert(w.Page.values.value==pageBefore,context..': closing the card changed the history page')
         assert(mainForm==owner and CBReturnData==dataOwner,context..': wheel replaced a native/data owner')
         for _,key in ipairs({'posX','posY','sizeX','sizeY'}) do assert(mainForm.placement[key]==geometry[key],context..': closing the card changed reader '..key) end
@@ -237,14 +260,16 @@ do
     local input=w.ComposeInput;local owner,dataOwner=mainForm,CBReturnData
     visibleClick('ReaderStatus');assert(w.ReaderInput:IsVisibleEx(),'explicit-exit fixture did not open status')
     visibleClick('Compose');assert(input:IsVisibleEx(),'explicit status exit did not open compose')
-    visibleClick('Compose');assert(not input:IsVisibleEx(),'explicit compose close retained its editor')
+    visibleClick('Compose');assert(input:IsVisibleEx(),'collapsing compose details hid the persistent editor')
+    assert(not w.ComposeTitle:IsVisibleEx() and not w.ComposeFooter:IsVisibleEx(),'compose details did not collapse independently of the editor')
     visibleClick('ReaderTools');visibleClick('ReaderClose')
-    assert(not input:IsVisibleEx() and not w.SettingsTitle:IsVisibleEx(),'old status return reopened a card after explicit navigation')
+    assert(input:IsVisibleEx() and not w.ComposeTitle:IsVisibleEx() and not w.SettingsTitle:IsVisibleEx(),
+      'old status return reopened details or hid the persistent editor after explicit navigation')
     assert(w.Line1:IsVisibleEx(),'closing More after explicit navigation did not restore the reader')
     assert(mainForm==owner and CBReturnData==dataOwner and w.ComposeInput==input,'explicit navigation replaced a persistent owner')
     if origin=='compose' then
-      visibleClick('Compose');assert(input:GetText()=='retained explicit-navigation draft','explicit navigation lost unsubmitted source')
-      visibleClick('Compose')
+      visibleClick('Compose');assert(input:IsVisibleEx() and input:GetText()=='retained explicit-navigation draft','explicit navigation lost the persistent editor or its unsubmitted source')
+      visibleClick('Compose');assert(input:IsVisibleEx() and not w.ComposeTitle:IsVisibleEx(),'collapsing reopened compose details hid the persistent editor')
     end
   end
 end
@@ -340,9 +365,11 @@ do
     warmed(context);bounded(320,sessions,context)
     print('EVIDENCE '..context..' warmScroll entryPieces='..calls)
     local fontBefore=tonumber(w.Line1.format:match("fontsize='([%d.]+)'"))
-    calls=0;visibleClick('Settings');visibleClick('FontUp');visibleClick('Settings')
+    calls=0;openSettings()
+    visibleClick('FontUp')
+    closeSettings()
     local fontAfter=tonumber(w.Line1.format:match("fontsize='([%d.]+)'"))
-    assert(fontAfter>fontBefore and calls>0,context..': real font change reused stale session layout')
+    assert(fontAfter>fontBefore and calls>0,context..': real font change reused stale session layout before='..tostring(fontBefore)..' after='..tostring(fontAfter)..' calls='..calls)
     warmed(context..' after font change');bounded(320,sessions,context..' after font change')
     local start=deep(mainForm.placement);local owner,dataOwner=mainForm,CBReturnData
     local handle=w.ResizeHandle;assert(handle:IsVisibleEx() and handle.dndId==78,context..': resize action is not reachable')

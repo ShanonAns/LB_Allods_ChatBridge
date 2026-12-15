@@ -69,6 +69,7 @@ common.GetAddonInfo=function(name) assert(name=="UserAddon/LB_Allods_ChatBridgeF
 common.StateReloadManagedAddon=function(name) assert(name=="UserAddon/LB_Allods_ChatBridgeFeed");reloads=reloads+1 end
 mainForm=__FORM__
 assert(loadfile(__DATA__))()
+assert(loadfile(__CONVERSATIONS__))()
 assert(loadfile(__CAPTURE__))()
 assert(loadfile(__BRIDGE__))()
 assert(mainForm.children.Line1.values.value:find(__CHINESE__,1,true))
@@ -83,7 +84,7 @@ reactions.button_click({widget=mainForm.children.Refresh})
 assert(reloads==1,"official scoped refresh not called")
 print("PASS: actual Lua renders generated Chinese; capture/auto off; official formless feed reload scope")
 '''
-    harness=harness.replace('__FORM__',fixture.widget_expression(old/'MainForm.(WidgetForm).xdb')).replace('__DATA__',fixture.literal((old/'Initial.lua').as_posix())).replace('__CAPTURE__',fixture.literal((old/'ChatCapture.lua').as_posix())).replace('__BRIDGE__',fixture.literal((old/'Bridge.lua').as_posix())).replace('__CHINESE__',fixture.lua_bytes('你好，朋友。'.encode('gbk')))
+    harness=harness.replace('__FORM__',fixture.widget_expression(old/'MainForm.(WidgetForm).xdb')).replace('__DATA__',fixture.literal((old/'Initial.lua').as_posix())).replace('__CONVERSATIONS__',fixture.literal((old/'ChatConversations.lua').as_posix())).replace('__CAPTURE__',fixture.literal((old/'ChatCapture.lua').as_posix())).replace('__BRIDGE__',fixture.literal((old/'Bridge.lua').as_posix())).replace('__CHINESE__',fixture.lua_bytes('你好，朋友。'.encode('gbk')))
     test=Path(t)/'test.lua';test.write_text(harness,encoding='ascii')
     subprocess.run([str(fixture.COMPILER),str(test)],check=True)
     enabled=harness[:harness.index('local before=#logs')]+'''
@@ -130,4 +131,6 @@ print("PASS: paused automatic mode retains reconnect polling without chat payloa
     assert any((path/'Feed.lua').exists() and not (path/'AddonDesc.(UIAddon).xdb').exists() for path in addons.glob('.LB_Allods_ChatBridgeFeed-removed-*')),'uninstall lost the archived feed or left it loadable'
     assert (other/'sentinel').read_text()=='UNTOUCHED'
     print('PASS: rollback restores prior plugin and preserves removed test files')
+import test_game_roundtrip
+test_game_roundtrip.main()
 print('Fixture results do not prove live-game rendering.')

@@ -15,11 +15,12 @@ namespace ChatBridgeReturn {
 // The executable carries its own clean addon templates. Adjacent files and
 // previous installations are never used as a source for a player's new setup.
 public static class Distribution {
-    public const string Version="1.5.5";
+    public const string Version="1.6.0";
     public const string ProjectUrl="https://github.com/ShanonAns/LB_Allods_ChatBridge";
     public const string ResourcePrefix="ChatBridgeReturn.Addon.";
     public const int MaximumAddonFiles=512;
-    static readonly string[] Required={"AddonDesc.(UIAddon).xdb","Initial.lua","ChatCapture.lua","Bridge.lua","MainForm.(WidgetForm).xdb","cbreturn-owned.txt"};
+    public const int MaximumAddonResourceBytes=393216;
+    static readonly string[] Required={"AddonDesc.(UIAddon).xdb","Initial.lua","ChatConversations.lua","ChatCapture.lua","Bridge.lua","MainForm.(WidgetForm).xdb","cbreturn-owned.txt"};
     static readonly Dictionary<string,string> FeedResources=new Dictionary<string,string>(StringComparer.Ordinal) {
         {"FeedAddonDesc.(UIAddon).xdb","AddonDesc.(UIAddon).xdb"},{"Feed.lua","Feed.lua"},{"FeedInitial.lua","Initial.lua"},
         {"FeedAddonName.txt","FeedAddonName.txt"},{"FeedAddonDescription.txt","FeedAddonDescription.txt"}
@@ -49,7 +50,7 @@ public static class Distribution {
                 byte[] block=new byte[4096];int read;
                 while((read=input.Read(block,0,block.Length))>0) {
                     output.Write(block,0,read);total+=read;
-                    if(output.Length>262144||total>2097152)throw new IOException("内置插件资源过大。");
+                    if(output.Length>MaximumAddonResourceBytes||total>2097152)throw new IOException("内置插件资源过大。");
                 }
                 result.Add(name,output.ToArray());
             }
@@ -97,6 +98,11 @@ public static class Distribution {
         string description=Encoding.UTF8.GetString(files["AddonDesc.(UIAddon).xdb"]);
         if(description.IndexOf("<version>"+Version+"</version>",StringComparison.Ordinal)<0)
             throw new Exception("Embedded descriptor version mismatch.");
+        var displayDocument=new XmlDocument {XmlResolver=null};displayDocument.LoadXml(description);
+        var scripts=displayDocument.SelectNodes("/UIAddon/ScriptFileRefs/Item");
+        string[] scriptOrder={"Initial.lua","ChatConversations.lua","ChatCapture.lua","Bridge.lua"};
+        if(scripts.Count!=scriptOrder.Length)throw new Exception("Display script load order is incomplete.");
+        for(int i=0;i<scriptOrder.Length;i++)if(scripts[i].Attributes["href"]==null||scripts[i].Attributes["href"].Value!=scriptOrder[i])throw new Exception("Display script load order differs.");
         Console.WriteLine("PASS: "+files.Count+" embedded addon resources, clean private-data-free defaults, version, ASCII Lua and XDB references; no sidecar or cache required. Embedded wizard artwork matches Win32 executable icon.");
     }
 }

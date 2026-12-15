@@ -118,7 +118,18 @@ end
 CBReturnData={revision='fixture',channelRevision=1,observedChannels={CHAT_TYPE_PARTY,CHAT_TYPE_RAID,CHAT_TYPE_ZONE,CHAT_TYPE_WHISPER,CHAT_TYPE_GUILD,CHAT_TYPE_SAY,CHAT_TYPE_CUSTOM_UNKNOWN,-23456},hiddenChannels={CHAT_TYPE_ZONE},rows={{channel=77,who='506C61796572',orig=__ORIGINAL_HEX__,zh=__CHINESE_HEX__}}}
 assert(loadfile(__BRIDGE__))()
 local function click(name)
-  reactions.button_click{widget=mainForm.children[name]}
+  local widgets=mainForm.children
+  local settingActions={FontDown=true,FontUp=true,ProviderNext=true,Original=true,Nickname=true,Timestamp=true,Channel=true,ThemeSelect=true,Restore=true,Refresh=true,Routine=true}
+  if settingActions[name] and not widgets[name].visible then click('Settings');assert(widgets[name].visible,'settings lost action '..name) end
+  local menuActions={Settings=true,Clear=true,Compact=true,ReaderSearch=true,ViewPlayers=true,ViewSystem=true,ViewNpc=true,ViewCombat=true}
+  if menuActions[name] and not widgets[name].visible then
+    local closingSettings=name=='Settings' and widgets.FontDown.visible
+    assert(widgets.ReaderTools.visible,'action has no More entry: '..name)
+    reactions.button_click{widget=widgets.ReaderTools}
+    assert(widgets[name].visible,'More did not reveal action: '..name)
+    if closingSettings then reactions.button_click{widget=widgets.ReaderClose};assert(not widgets.FontDown.visible,'More did not close settings');return end
+  end
+  reactions.button_click{widget=widgets[name]}
 end
 local function filterLogs()
   local result={};for _,value in ipairs(logs) do if value:find('CBRETURN|FILTER2|',1,true) then result[#result+1]=value end end
@@ -153,7 +164,7 @@ local function assertHeader()
   local tight=w.ReaderStatus.visible
   assert(tight or w.Title.values.value==__TITLE__,'display title lost the localized name or packaged version')
   local previous=tight and {} or {w.Title}
-  local names=tight and {'ReaderStatus','ReaderUnread','Compose','ReaderTools'} or {'ReaderUnread','Clear','Compose','Settings','Compact'}
+  local names=tight and {'ReaderStatus','ReaderUnread','Compose','BrandSubtitle','Clear','ReaderTools','Compact'} or {'ReaderUnread','Clear','Compose','Settings','Compact'}
   for _,name in ipairs(names) do
     local item=w[name];local p=item.placement
     assert(item.visible and p.posY+p.sizeY<=w.ViewAll.placement.posY,'header action is not above the category tabs: '..name)
@@ -205,7 +216,7 @@ local function collectLines()
     for i=1,12 do local line=w['Line'..i];if line.visible then current[#current+1]=displayed(line) end end
     local start=tonumber((w.Page.values.value or ''):match('(%d+)%s*/%s*%d+%s*$')) or 1
     local overlap=previousStart and math.max(0,math.min(#previous,#current,previousStart+#previous-start)) or 0
-    for i=overlap+1,#current do result[#result+1]=current[i] end
+    for i=overlap+1,#current do if current[i]~=__UNREAD_DIVIDER__ then result[#result+1]=current[i] end end
     local before=w.Page.values.value
     scrollPage(1)
     previous,previousStart=current,start
@@ -219,14 +230,16 @@ end
 local function collect() return table.concat(collectLines()):gsub('\n','') end
 assert(collect()=='Player: '..__CHINESE__..' ('..__ORIGINAL__..')','inline translation/original lost, duplicated or split at a CP936 byte')
 assert(w.Line1.format:find("<span color=",1,true) and w.Line1.format:find("parsing='no'",1,true),'safe inline valued-text formatting missing')
-assert(w.Clear.visible,'clear action is missing from the main header')
-click('ReaderTools');assert(not w.Clear.visible and w.ReaderChannels.visible,'More retained the header clear action or lost custom channels');click('ReaderClose')
+assert(w.Clear.visible and w.Compact.visible and w.ReaderTools.visible,'main header lost direct actions')
+assert(w.BrandSubtitle.visible and w.BrandSubtitle.values.value:find('Alt',1,true),'missing Alt-drag reminder')
+assert(w.Clear.variant==w.Compose.variant+7 and w.Compact.variant==w.Clear.variant,'secondary controls lost flat skins')
+click('ReaderTools');assert(w.Clear.visible and w.Settings.visible and w.ReaderChannels.visible,'More lost Clear/settings/custom channels');click('ReaderClose')
 assertHeader()
 assert(not w.SettingsPanel.visible and not w.FontLabel.visible,'settings card or labels leaked into reading mode')
 local collapsed=copy(mainForm.placement)
 local collapsedLine=copy(w.Line1.placement)
 click('Settings');assert(w.FontDown.visible and w.FontUp.visible and w.SettingsTitle.visible and w.SettingsPanel.visible,'settings did not expand')
-assert(w.Settings.values.button_label:sub(1,4)==__EXPANDED__,'expanded settings marker lost after skin selection')
+assert(w.SettingsTitle.visible and not w.ReaderClose.visible,'settings view lost its title or kept the More modal')
 assertSelected({'Original'},'Original');assertSelected({'Nickname'},'Nickname')
 assert(w.FontValue.values.value=='22','font value does not show the current size')
 assertSelected({'Timestamp'},nil);assertSelected({'Channel'},'Channel')
@@ -259,12 +272,14 @@ end
 for i=1,12 do assert(not w['Line'..i].visible,'reader text shows through theme dropdown') end
 assert(not w.Page.visible and not w.ReaderUnread.visible and not w.ScrollTop.visible and not w.ScrollBottom.visible,'reader navigation shows through theme dropdown')
 click('ThemeSelect');assert(not w.ThemeMenuPanel.visible,'theme selector did not close its dropdown')
-assert(w.Line1.visible,'closing theme menu did not restore reading text')
+assert(not w.Line1.visible and w.SettingsTitle.visible,'closing theme menu did not restore the settings card')
 local function selectTheme(name)
   assert(not w[name].visible,'theme options should start collapsed')
   click('ThemeSelect');assert(w[name].visible,'theme option not selectable')
   click(name)
   for _,option in ipairs(themeButtons) do assert(not w[option].visible,'selected theme did not close dropdown') end
+  -- Inspect the actual reading colors after the full settings card closes.
+  click('Settings');click('ScrollTop');click('Settings')
 end
 CBReturnData.revision='acknowledged';CBReturnData.channelRevision=3;CBReturnData.hiddenChannels={3027}
 assert(loadfile(__BRIDGE__))()
@@ -291,19 +306,19 @@ saved.showTimestamp=false
 loadfile(__BRIDGE__)()
 CBReturnData.rows[1].capturedAtMs=1760000000000;deliverFeedSnapshot{rows=CBReturnData.rows}
 click('Timestamp');click('Settings');click('ScrollTop');assert(saved.showTimestamp==true and w.Line1.values.value:match('^%[%d%d:%d%d%] %[#77%] '),'timestamp toggle or formatted prefix failed');click('Settings')
-click('Channel');assert(saved.showChannel==false and not w.Line1.values.value:find('[#77]',1,true),'channel prefix did not hide independently')
+click('Channel');click('Settings');click('ScrollTop');assert(saved.showChannel==false and w.Line1.visible and not w.Line1.values.value:find('[#77]',1,true),'channel prefix did not hide independently');click('Settings')
 click('Channel');click('Timestamp');assert(saved.showChannel==true and saved.showTimestamp==false,'display toggles did not restore their defaults')
 click('Settings');click('FontUp');assert(saved.fontSize==24,'font increase failed');assert(w.FontValue.values.value=='24','font value did not update')
 for _=1,20 do click('FontUp') end
 assert(saved.fontSize==30 and w.FontValue.values.value=='30','font upper bound failed');click('FontUp');assert(saved.fontSize==30,'font exceeded upper bound')
-assert(w.Line1.format:find("fontsize='30'",1,true))
+click('Settings');assert(w.Line1.visible and w.Line1.format:find("fontsize='30'",1,true));click('Settings')
 click('Original');assert(saved.showOriginal==false,'translation-only toggle failed');assertSelected({'Original'},nil)
 assert(collect()=='Player: '..__CHINESE__,'translation-only pagination damaged text')
 click('Original');assert(saved.showOriginal==true,'inline original toggle failed');assertSelected({'Original'},'Original')
 assert(collect()=='Player: '..__CHINESE__..' ('..__ORIGINAL__..')','full inline original/translation pagination damaged text')
 click('Nickname');assert(saved.showNickname==false and collect()==__CHINESE__..' ('..__ORIGINAL__..')','nickname visibility choice failed');assertSelected({'Nickname'},nil)
-click('ScrollTop')
-assert(w.Line1.values.value:find('[#77] ',1,true),'hiding player nickname also hid originating channel')
+click('Settings');click('ScrollTop')
+assert(w.Line1.visible and w.Line1.values.value:find('[#77] ',1,true),'hiding player nickname also hid originating channel');click('Settings')
 click('Nickname');assert(saved.showNickname==true and collect()=='Player: '..__CHINESE__..' ('..__ORIGINAL__..')','nickname visibility did not restore');assertSelected({'Nickname'},'Nickname')
 for _=1,4 do click('FontDown') end
 assert(saved.fontSize==22 and w.FontValue.values.value=='22')
@@ -329,13 +344,17 @@ local function assertTheme(selected,settingsVisible)
     for _,suffix in ipairs({'ReaderPanel','SettingsPanel','ComposePanel','ComposeInputPanel'}) do
       local panel=w[theme[2]..suffix]
       assert(panel,'theme backdrop missing: '..theme[2]..suffix)
-      local visible=theme==selected and (suffix=='ReaderPanel' or (suffix=='SettingsPanel' and settingsVisible))
+      local visible=theme==selected and (suffix=='ReaderPanel' or (suffix=='SettingsPanel' and settingsVisible) or (not settingsVisible and (suffix=='ComposePanel' or suffix=='ComposeInputPanel')))
       assert(panel.visible==visible,'theme backdrop visibility differs: '..theme[2]..suffix)
     end
     assert(not w[theme[3]].visible,'collapsed theme choice visibility differs: '..theme[3])
     assert(w[theme[3]].variant==selected[5],'theme choice did not adopt selected skin: '..theme[3])
   end
-  for _,name in ipairs({'Compose','Clear','Settings','FontDown','FontUp','ProviderNext','Original','Nickname','Timestamp','Channel','ThemeSelect','Restore','Refresh'}) do
+  for _,name in ipairs({'Clear','Compact'}) do
+    assert(w[name].variant==selected[5]+7,'secondary action did not follow palette: '..name)
+  end
+  assert(w.ReaderStatus.variant==6 and w.ReaderUnread.variant==6,'badges need a dark background in every theme')
+  for _,name in ipairs({'Compose','Settings','FontDown','FontUp','ProviderNext','Original','Nickname','Timestamp','Channel','ThemeSelect','Restore','Refresh'}) do
     assert(w[name].variant==selected[5],'button retained previous theme skin: '..name)
   end
   if settingsVisible then assert(w.ThemeSelect.visible,'theme selector disappeared') end
@@ -382,17 +401,20 @@ click('ReaderRow1')
 assert(not w.ReaderPeer.visible,'anonymous message offered a person-message action')
 click('ReaderClose')
 local viewButtons={'ViewAll','ViewPlayers','ViewSystem','ViewNpc','ViewCombat'}
-assertSelected(viewButtons,'ViewAll')
-for i,name in ipairs(viewButtons) do
+assert(saved.view=='all' and w.ViewAll.visible,'combined tab lost comprehensive selection')
+for i,name in ipairs({'ViewAll','ReaderParty','ReaderGuild','ReaderWhisper'}) do
   local p=w[name].placement
   assert(w[name].visible and p.posY>=statusBottom(),'reading filter overlaps a status row: '..name)
-  if i>1 then local q=w[viewButtons[i-1]].placement;assert(p.posX>=q.posX+q.sizeX,'reading filters overlap') end
+  if i>1 then local q=w[({'ViewAll','ReaderParty','ReaderGuild','ReaderWhisper'})[i-1]].placement;assert(p.posX>=q.posX+q.sizeX,'reading filters overlap') end
   assert(p.posY+p.sizeY<=w.Line1.placement.posY,'reading filter overlaps messages')
 end
-click('ViewSystem');assert(saved.view=='system' and collect()=='WARNDAILYLOOTFRIENDERROR','system view did not expose routine categories chronologically')
-assertSelected(viewButtons,'ViewSystem')
+click('ReaderTools')
+for _,name in ipairs(viewButtons) do assert(w[name].visible,'More lost category '..name) end
+click('ReaderClose')
+click('ViewSystem');local systemRendered=collect();assert(saved.view=='system' and systemRendered=='WARNDAILYLOOTFRIENDERROR','system view did not expose routine categories chronologically: '..systemRendered)
+assert(saved.view=='system','system category selection was not saved')
 assert(w.Line1.classValues.channel_style=='LogColorOrange','warning lost its native orange classification')
-assert(w.Line5.classValues.channel_style=='LogColorRed','error lost its native red classification')
+local foundError=false;for i=1,12 do local line=w['Line'..i];if line.visible and bodyValue(line)=='ERROR' then foundError=true;assert(line.classValues.channel_style=='LogColorRed','error lost its native red classification') end end;assert(foundError,'error body is unavailable')
 click('ViewNpc');assert(collect()=='BBBCCCSHOUT','NPC say/private/shout was not preserved or echoed as its own original')
 click('ViewCombat');assert(collect()=='HITSTAR','combat and astral records are unavailable in their dedicated view')
 click('ViewPlayers');assert(collect()=='AAAUNKNOWN','unknown signed player channel was misclassified')
@@ -661,9 +683,9 @@ click('Clear')
 assert(bodyValue(w.Line1)==__WAITING__ and not w.Line2.visible,'clear did not hide current rows immediately')
 assert(#saved.clearedIds==2 and #CBReturnData.rows==2,'clear changed source history or did not save row IDs')
 assert(saved.clearedIds[1]=='new' and saved.clearedIds[2]=='old','clear stored something other than stable IDs')
-assertSelected({'Clear'},'Clear',__ACTION__)
-events.EVENT_SECOND_TIMER();assertSelected({'Clear'},'Clear',__ACTION__)
-events.EVENT_SECOND_TIMER();assertSelected({'Clear'},nil,__ACTION__)
+assert(w.Clear.values.button_label==__CLEARED__,'missing compact Clear confirmation')
+events.EVENT_SECOND_TIMER();assert(w.Clear.values.button_label==__CLEARED__)
+events.EVENT_SECOND_TIMER();assert(w.Clear.values.button_label==__CLEAR_CAPTION__,'Clear caption not restored')
 assert(bodyValue(w.Line1)==__WAITING__,'cleared rows returned when confirmation expired')
 assert(loadfile(__BRIDGE__))()
 assert(bodyValue(w.Line1)==__WAITING__ and not w.Line2.visible,'cleared rows returned after self reload')
@@ -755,7 +777,10 @@ converter.fullVirtualSizeX=1600;converter.fullVirtualSizeY=900
 events.EVENT_POS_CONVERTER_CHANGED()
 assert(mainForm.placement.posX+mainForm.placement.sizeX<=1600 and mainForm.placement.posY+mainForm.placement.sizeY<=900,'UI scale changed position off-screen')
 saveFails=true;click('Settings');click('FontUp')
-assert(w.Status.format:find('0xFFFFB45C',1,true),'save failure not visible')
+assert(w.ReaderStatus:IsVisibleEx() and w.ReaderStatus.textAttributes.color=='0xFFFFB45C','save failure not visible')
+click('ReaderStatus')
+assert(w.ReaderInput:IsVisibleEx() and w.ReaderInput:GetText():find(string.char(0xC9,0xE8,0xD6,0xC3,0xB1,0xA3,0xB4,0xE6,0xCA,0xA7,0xB0,0xDC),1,true),'missing save error details')
+click('ReaderClose')
 local failure=false
 for _,entry in ipairs(logs) do if entry:find('DISPLAY_SAVE_FAILED',1,true) then failure=true end end
 assert(failure,'save failure not logged')
@@ -1118,8 +1143,13 @@ end
 local function has(value) return status():find(value,1,true)~=nil end
 local function expect(value) assert(has(value),'missing status text: '..hex(value)..' in '..hex(status())) end
 local function absent(value) assert(not has(value),'unexpected status text: '..hex(value)..' in '..hex(status())) end
+local function statusColor()
+  local w=mainForm.children
+  if w.ReaderStatus:IsVisibleEx() then return w.ReaderStatus.textAttributes.color:match('^0xFF(%x%x%x%x%x%x)$') end
+  return (w.Status.format or ''):match("color='0xFF(%x%x%x%x%x%x)'")
+end
 local function red()
-  local color=(mainForm.children.Status.format or ''):match("color='0xFF(%x%x%x%x%x%x)'")
+  local color=statusColor()
   assert(color,'status has no explicit color')
   local r,g,b=tonumber(color:sub(1,2),16),tonumber(color:sub(3,4),16),tonumber(color:sub(5,6),16)
   assert(r>=200 and r-g>=40 and r-b>=40,'inactive/unconfirmed status is not red: '..color)
@@ -1131,7 +1161,7 @@ end
 local function inactive(value) expect(value);absent(__STATUS_ACTIVE__);red() end
 local function serviceNotice(value)
   expect(value);absent(__STATUS_ACTIVE__);absent(__STATUS_UNCONFIRMED__);absent(__STATUS_WAIT_CONNECTION__)
-  assert((mainForm.children.Status.format or ''):find("color='0xFFFFB45C'",1,true),'translation service issue was colored as a broken helper connection')
+  assert(statusColor()==(mainForm.children.ReaderStatus:IsVisibleEx() and 'FFD391' or 'FFB45C'),'translation service issue was colored as a broken helper connection')
 end
 local function fresh(options)
   options=options or {};sequence=sequence+1;clockMs=1796083200000;avatarSections={}
@@ -1266,6 +1296,8 @@ do
     local input,expectedInput
     if context=='settings' then click('Settings')
     elseif context=='search' then
+      if not mainForm.children.ReaderSearch:IsVisibleEx() then click('ReaderTools') end
+      assert(mainForm.children.ReaderSearch:IsVisibleEx(),'search unreachable from navigation')
       click('ReaderSearch');input=mainForm.children.ReaderInput;expectedInput='unsubmitted search';input:SetText(expectedInput)
     elseif context=='compose' then
       click('Compose');input=mainForm.children.ComposeInput;expectedInput='unsubmitted draft';input:SetText(expectedInput);reactions.compose_changed()
@@ -1277,7 +1309,11 @@ do
       if context=='typing' and reactions.reader_input_changed then reactions.reader_input_changed() end
       if context=='compose' then reactions.compose_changed() end
       tick(1,1000)
-      active()
+      -- Never open a modal over the search editline or an active drag.
+      local entry=mainForm.children.ReaderStatus
+      if entry:IsVisibleEx() then
+        assert(entry.values.button_label==__STATUS_COMPACT_ONLINE__ and statusColor()=='79D9AE','lost live status during '..context)
+      else active() end
       assert(mainForm==owner and CBReturnData==dataOwner,'feed replaced a native/data owner during '..context)
       if input then
         assert(input.visible and input:GetText()==expectedInput,'feed changed an unsubmitted '..context..' input')
@@ -1294,7 +1330,7 @@ end
 -- A stopped translator remains stopped, even when a settings panel is open.
 fresh{fields={auto=true,capture=false}};click('Settings')
 inactive(__STATUS_NOT_STARTED__);absent(__STATUS_INTERACTION_PAUSED__)
-local stoppedColor=(mainForm.children.Status.format or ''):match("color='0xFF(%x%x%x%x%x%x)'")
+local stoppedColor=statusColor()
 assert(stoppedColor~='FFB45C','a known stopped state was colored as a synchronization delay')
 -- If an engine accepts the reload call but does not perform one, clear the
 -- busy latch and retry once; later attempts require a manual refresh.
@@ -1638,7 +1674,7 @@ for _,width in ipairs({420,490,700,875}) do
   end
   local bottom=statusBounds()
   tick();bottom=statusBounds();active()
-  for _,name in ipairs({'ViewAll','ReaderAllChannels'}) do assert(w[name].placement.posY>=bottom-1,'status overlaps navigation: '..name) end
+  for _,name in ipairs({'ViewAll','ReaderAllChannels'}) do if w[name]:IsVisibleEx() then assert(w[name].placement.posY>=bottom-1,'status overlaps navigation: '..name) end end
   for index=1,12 do local line=w['Line'..index];if line.visible then assert(line.placement.posY>=bottom-1,'status overlaps chat rows') end end
   click('Settings');bottom=statusBounds()
   assert(w.SettingsPanel.placement.posY>=bottom-1,'status overlaps settings')
@@ -2015,12 +2051,14 @@ do
   local values=w.Line1.classValues
   for second=1,3 do events.EVENT_SECOND_TIMER() end
   local oldest=string.char(0xD7,0xEE,0xBE,0xC3);local seconds=string.char(0xC3,0xEB)
-  local statusText={}
-  for index=1,8 do local item=w[index==1 and 'Status' or ('Status'..index)];if item.visible then statusText[#statusText+1]=item.values.value or '' end end
-  assert(table.concat(statusText):find(oldest..'20'..seconds,1,true),'queue timer froze while equipment tooltip was open')
   assert(#tooltips==calls and tooltips[#tooltips].show and #created==createdBefore and w.Line1.classValues==values,'status update rebuilt or hid active equipment tooltip')
   assert(reloads==reloadsBefore+1,'active tooltip blocked independent feed polling')
   hover(link,false)
+  -- Read the last timed update through the visible control before another tick.
+  assert(w.ReaderStatus:IsVisibleEx(),'missing compact queue status')
+  button('ReaderStatus')
+  assert(w.ReaderInput:IsVisibleEx() and w.ReaderInput:GetText():find(oldest..'20'..seconds,1,true),'queue timer froze while equipment tooltip was open')
+  button('ReaderClose')
 end
 assert(common.CreateValuedObject==nativeCreate and common.CallTooltip==nativeTooltip,'equipment fixture leaked native UI overrides')
 assert(itemLib.IsItem==nativeIsItem and itemLib.GetValuedObject==nativeObject and mission.GetWorldTimeMs==nativeWorld and mission.GetPlayTimeMs==nativePlay,'equipment fixture leaked native identity overrides')
@@ -2066,7 +2104,7 @@ switchAvatar('fixture-avatar');reload()
 -- Failed writes stay in the role scope and retain its last durable preference.
 local failures=saveFailureCount();saveFails=true;click('Settings');click('FontDown')
 assert(saved.fontSize==30 and saveFailureCount()==failures+1,'throwing avatar save replaced durable appearance or was not reported')
-assert(mainForm.children.Status.format:find('0xFFFFB45C',1,true),'avatar save failure not visible')
+assert(mainForm.children.ReaderStatus:IsVisibleEx() and mainForm.children.ReaderStatus.textAttributes.color=='0xFFFFB45C','avatar save failure not visible')
 saveFails=false;reload();failures=saveFailureCount();avatarWriteFalse=true;click('Settings');click('FontDown')
 assert(saved.fontSize==30 and saveFailureCount()==failures+1,'explicit false avatar save reported success or changed durable settings')
 avatarWriteFalse=false;reload()
@@ -2464,12 +2502,15 @@ def main():
                   '__WAITING__': fixture.lua_bytes('暂无此类消息'.encode('gbk')),
                   '__SELECTED__': fixture.literal('[+] '),
                   '__ACTION__': fixture.literal('[x] '),
+                  '__CLEARED__': fixture.lua_bytes('已清'.encode('gbk')),
+                  '__CLEAR_CAPTION__': fixture.lua_bytes('清屏'.encode('gbk')),
                   '__CURRENT_MYMEMORY__': fixture.lua_bytes('当前翻译：MyMemory'.encode('gbk')),
                   '__EXPANDED__': fixture.literal('[-] '),
                   '__ROUTINE_LABEL__': fixture.lua_bytes('综合显示日常'.encode('gbk')),
                   '__PEER_LABEL__': fixture.lua_bytes('查看此人消息'.encode('gbk')),
                   '__SAVED_LABEL__': fixture.lua_bytes('修改自动保存'.encode('gbk')),
                   '__UNREAD_PREFIX__': fixture.lua_bytes('新消息：'.encode('gbk')),
+                  '__UNREAD_DIVIDER__': fixture.lua_bytes('—新消息—'.encode('gbk')),
                   '__NATIVE_COLOR_CASES__': native_color_cases()}
         for key, value in values.items():
             text = text.replace(key, value)
@@ -2532,6 +2573,16 @@ def main():
             status_text = status_text.replace(key, fixture.lua_bytes(value.encode('gbk')))
         for key, value in values.items():
             status_text = status_text.replace(key, value)
+        # Exercise the complete inline regression too, including the legacy
+        # color, wrapping, timer and geometry assertions on visible widgets.
+        fallback = directory / 'Bridge-inline.lua'
+        source = (addon / 'Bridge.lua').read_bytes()
+        assert source.count(b'tightLayout=true') == 1
+        fallback.write_bytes(source.replace(b'tightLayout=true', b'tightLayout=false'))
+        inline_test = directory / 'display_status_inline.lua'
+        inline_test.write_text(status_text.split('-- Compact status stays', 1)[0].replace(
+            values['__BRIDGE__'], fixture.literal(fallback.as_posix())), encoding='ascii')
+        subprocess.run([str(fixture.COMPILER), str(inline_test)], check=True)
         status_test = directory / 'display_status.lua'
         status_test.write_text(status_text, encoding='ascii')
         subprocess.run([str(fixture.COMPILER), str(status_test)], check=True)

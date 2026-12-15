@@ -73,7 +73,11 @@ local function newForm()
   end
 end
 local function reload(freshVm)
-  if freshVm then CBReturnComposeMemory=nil end
+  if freshVm then
+    CBReturnComposeMemory=nil
+    assert(loadfile(__CONVERSATIONS__))()
+    assert(loadfile(__CAPTURE__))()
+  end
   newForm();assert(loadfile(__BRIDGE__))()
 end
 local function click(name) reactions.button_click{widget=mainForm.children[name]} end
@@ -91,7 +95,7 @@ end
 CBReturnData={revision='active_revision',capture=true,assistantConnected=true,publishedAtMs=fixtureNow,gamePublishedAtMs=fixtureNow,gameClockConfirmed=true,auto=true,refreshSeconds=3,rows={}}
 reload(true)
 local baseHeight=mainForm.placement.sizeY
-assert(mainForm.children.Compose.visible and not mainForm.children.ComposePanel.visible and not mainForm.children.ComposeInput.visible,'composer not collapsed by default')
+assert(mainForm.children.Compose.visible and mainForm.children.ComposePanel.visible and mainForm.children.ComposeInput.visible and not mainForm.children.ComposeTitle.visible,'bottom composer is not mounted in compact mode by default')
 assert(mainForm.children.Compose.variantResets,'composition fixture did not apply static variant labels')
 assert(mainForm.children.Compose.values.button_label==__COMPOSE_CLOSED__,'collapsed composer label lost after skin selection')
 click('Compose')
@@ -214,7 +218,7 @@ assert(requestCount()==before,'paused addon emitted a translation request')
 CBReturnData.capture=true;reload(false);text(__CHINESE__);click('ComposeTranslate');ticks(360)
 assert(not mainForm.children.ComposeCancel.visible and mainForm.children.ComposeInput.enabled and store.LB_Allods_ChatBridgeCompose.pendingId==nil and requestCount()==before+1,'timeout failed to release the editor or automatically retried')
 click('Compose')
-assert(not mainForm.children.ComposePanel.visible and mainForm.placement.sizeY==baseHeight,'collapsed composer consumed default reading space')
+assert(mainForm.children.ComposePanel.visible and mainForm.children.ComposeInput.visible and not mainForm.children.ComposeTitle.visible and mainForm.placement.sizeY==baseHeight,'collapsing details removed the dock or changed the default reader size')
 assert(mainForm.children.Compose.values.button_label==__COMPOSE_CLOSED__,'closing composer did not restore its label')
 assert(fills==2 and sends==0,'compose controls unexpectedly filled or sent game chat beyond the two explicit EXE drafts')
 -- Q03/Q04: ordered, newer packets do not prove ownership after cancelling A/B.
@@ -292,7 +296,12 @@ CBReturnData.draftRevision=nil;CBReturnData.composeDraftRevision=nil;fixturePlay
 text(__SECOND__);click('ComposeTranslate');assert(store.LB_Allods_ChatBridgeCompose.pendingId)
 fixturePlay=99;ticks(0);reload(false)
 assert(not store.LB_Allods_ChatBridgeCompose.pendingId,'same-epoch play rollback retained old pending')
+text(__CHINESE__);local beforeLoss=requestCount()
 mission.GetWorldTimeMs=nil;mission.GetPlayTimeMs=nil
+-- Identity can disappear after typing but before the next timer tick.
+click('ComposeTranslate')
+assert(requestCount()==beforeLoss and mainForm.children.ComposeInput:GetText()=='' and not store.LB_Allods_ChatBridgeCompose.pendingId,
+  'stale draft reached the helper after the login clock was lost')
 text(__SECOND__);click('ComposeTranslate');assert(store.LB_Allods_ChatBridgeCompose.pendingId,'current VM could not explicitly submit without optional game clocks')
 reload(true);assert(not store.LB_Allods_ChatBridgeCompose.pendingId and mainForm.children.ComposeInput.enabled,'unknown-login fresh VM retained a fill-capable pending')
 assert(fills==3 and sends==0,'stale/restart/log failure path filled or sent chat')
@@ -327,6 +336,8 @@ def main():
         prefix = test_display.HARNESS.split("CBReturnData={revision='fixture'", 1)[0]
         values = {
             '__FORM__': test_display.widget_expression(addon / 'MainForm.(WidgetForm).xdb'),
+            '__CONVERSATIONS__': fixture.literal((addon / 'ChatConversations.lua').as_posix()),
+            '__CAPTURE__': fixture.literal((addon / 'ChatCapture.lua').as_posix()),
             '__BRIDGE__': fixture.literal((addon / 'Bridge.lua').as_posix()),
             '__CHINESE__': fixture.lua_bytes('大家好，队伍在哪里？'.encode('gbk')),
             '__CHINESE_HEX__': fixture.literal('大家好，队伍在哪里？'.encode('gbk').hex().upper()),
@@ -339,8 +350,8 @@ def main():
             '__ONE_CHINESE__': fixture.lua_bytes('中'.encode('gbk')),
             '__TRANSLATE__': fixture.lua_bytes('翻译并填入'.encode('gbk')),
             '__PROCESSING__': fixture.lua_bytes('翻译处理中'.encode('gbk')),
-            '__COMPOSE_OPEN__': fixture.lua_bytes('收起发言'.encode('gbk')),
-            '__COMPOSE_CLOSED__': fixture.lua_bytes('中文发言'.encode('gbk')),
+            '__COMPOSE_OPEN__': fixture.lua_bytes('关闭'.encode('gbk')),
+            '__COMPOSE_CLOSED__': fixture.lua_bytes('发言'.encode('gbk')),
             '__WAITING_FILL__': fixture.lua_bytes('等待填入'.encode('gbk')),
         }
         text = prefix + HARNESS

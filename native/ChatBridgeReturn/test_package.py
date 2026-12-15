@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 
 HERE = Path(__file__).resolve().parent
 MAXIMUM_ADDON_FILES = 512
+MAXIMUM_ADDON_RESOURCE_BYTES = 393216
 
 
 def verify_game_tiled_layouts(addon):
@@ -88,9 +89,11 @@ def verify_theme_resources(addon):
     files = {path.name for path in addon.iterdir() if path.is_file()}
     distribution = (HERE / 'Distribution.cs').read_text(encoding='utf-8-sig')
     runtime_limit = re.findall(r'public const int MaximumAddonFiles\s*=\s*(\d+)\s*;', distribution)
+    runtime_resource_limit = re.findall(r'public const int MaximumAddonResourceBytes\s*=\s*(\d+)\s*;', distribution)
     assert runtime_limit == [str(MAXIMUM_ADDON_FILES)], 'package and runtime resource-count bounds differ'
+    assert runtime_resource_limit == [str(MAXIMUM_ADDON_RESOURCE_BYTES)], 'package and runtime single-resource bounds differ'
     assert 8 <= len(files) <= MAXIMUM_ADDON_FILES, 'generated resources exceed embedded bounds'
-    assert all((addon / name).stat().st_size <= 262144 for name in files), 'individual resource exceeds embedded bound'
+    assert all((addon / name).stat().st_size <= MAXIMUM_ADDON_RESOURCE_BYTES for name in files), 'individual resource exceeds embedded bound'
     assert sum((addon / name).stat().st_size for name in files) <= 2097152, 'total resources exceed embedded bound'
     form = ET.parse(addon / 'MainForm.(WidgetForm).xdb').getroot()
     child_refs = [node.get('href') for node in form.findall('Children/Item')]
@@ -244,7 +247,7 @@ def verify_theme_resources(addon):
     flat_tabs = {
         'ViewAll', 'ViewPlayers', 'ViewSystem', 'ViewNpc', 'ViewCombat',
         'ReaderAllChannels', 'ReaderParty', 'ReaderGuild', 'ReaderWhisper',
-        'ReaderSearch', 'ReaderTools',
+        'ReaderSearch', 'ReaderTools', 'Clear', 'Compact',
     }
     assert build_package.FLAT_TABS == flat_tabs, 'flat navigation entry set changed'
     for name in build_package.BUTTONS:

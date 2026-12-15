@@ -168,7 +168,7 @@ local function assertHeaderBounds(context)
   assert((w.Title.values.value or ''):find('v'..__ADDON_VERSION__,1,true),context..': title lost its version')
   for _,name in ipairs({'ReaderStatus','ReaderUnread','Clear','Compose','Settings','Compact','ReaderTools'}) do
     local item=w[name]
-    local headerAction=w.ReaderStatus.visible and name~='Clear' and name~='Settings' and name~='Compact' or not w.ReaderStatus.visible and name~='ReaderTools'
+    local headerAction=w.ReaderStatus.visible and name~='Settings' or not w.ReaderStatus.visible and name~='ReaderTools'
     if item.visible and headerAction then
       within(name);visible[#visible+1]=name
       local p=item.placement;local font=tonumber((item.textAttributes or {}).fontsize)
@@ -176,6 +176,20 @@ local function assertHeaderBounds(context)
       assert(p.sizeX>=24 and p.sizeY>=24 and p.sizeY>=font,context..': final scale shrank header action height: '..name)
       assert(p.sizeX+1>=textUnits(item.values.button_label or '')*font+8,context..': final scale clips header action caption: '..name)
       bottom=math.max(bottom,p.posY+p.sizeY)
+    end
+  end
+  if w.ReaderStatus.visible then
+    local drag,hint=w.DragHandle.placement,w.BrandSubtitle.placement
+    assert(w.BrandSubtitle.visible and w.BrandSubtitle.values.value:find('Alt',1,true),context..': missing move reminder')
+    assert(drag.sizeX>=44 and drag.sizeY>=28 and hint.posX>=drag.posX and hint.posX+hint.sizeX<=drag.posX+drag.sizeX and hint.posY>=drag.posY and hint.posY+hint.sizeY<=drag.posY+drag.sizeY,context..': reminder outside drag target')
+    for _,name in ipairs({'ReaderStatus','ReaderUnread','Compose','Clear','ReaderTools','Compact'}) do separate('DragHandle',name) end
+    if w.ViewAll.visible and not w.ReaderClose.visible then
+      local previous=0
+      for _,name in ipairs({'ReaderStatus','ReaderUnread','Compose','DragHandle','Clear','ReaderTools','Compact'}) do
+        local p=w[name].placement
+        assert(w[name]:IsVisibleEx() and p.posX>=previous and p.posY==w.Compose.placement.posY and p.sizeY==w.Compose.placement.sizeY,context..': broken header order/visibility '..name)
+        previous=p.posX+p.sizeX
+      end
     end
   end
   for index,name in ipairs(visible) do
@@ -300,6 +314,11 @@ local function assertReadingBounds()
   else
     local status=mainForm.children.ReaderStatus
     assert(status:IsVisibleEx() and tonumber((status.textAttributes or {}).fontsize)>=15,'resized compact status lost its readable entry')
+  end
+  if tight and mainForm.children.ViewAll.visible then
+    local move=mainForm.children.DragHandle.placement
+    assert(move.sizeX>=24 and move.sizeY>=24,'compact move target cannot be gripped')
+    separate('DragHandle','ReaderStatus');separate('DragHandle','ReaderTools')
   end
   local footer=p.sizeY
   for index=1,12 do
@@ -485,15 +504,20 @@ for _,action in ipairs({'ViewPlayers','ViewSystem','ViewNpc','ViewCombat','Reade
     approx(w[name].placement.posY,w.ViewAll.placement.posY,'compact navigation left its single row',0)
     if index>1 then separate(name,nav[index-1]) end
   end
-  for _,name in ipairs({'ViewPlayers','ViewSystem','ViewNpc','ViewCombat','ReaderAllChannels','ReaderSearch','Settings','Clear','Compact'}) do
+  for _,name in ipairs({'ViewPlayers','ViewSystem','ViewNpc','ViewCombat','ReaderAllChannels','ReaderSearch','Settings'}) do
     assert(not w[name]:IsVisibleEx(),'420x337 retained a displaced surface action: '..name)
   end
-  assertVisibleButtons('420x337 reading')
+  assertHeaderBounds('420x337 reading')
+  local direct=action=='Clear' or action=='Compact'
+  if not direct then
   click('ReaderTools')
   for _,name in ipairs({'ViewAll','ViewPlayers','ViewSystem','ViewNpc','ViewCombat','ReaderSearch','Settings','Clear','Compact','ReaderChannels','ReaderLock','ReaderSession','ReaderHelp','ReaderClose'}) do
     assert(w[name]:IsVisibleEx(),'More lost a reachable compact action: '..name)
   end
   assertReadingCovered('420x337 More');assertVisibleButtons('420x337 More')
+  else
+    assert(w[action]:IsVisibleEx() and not w.ReaderClose:IsVisibleEx(),'direct action unavailable '..action)
+  end
   local rowCount=#CBReturnData.rows
   click(action)
   if action=='ReaderSearch' then
@@ -504,10 +528,10 @@ for _,action in ipairs({'ViewPlayers','ViewSystem','ViewNpc','ViewCombat','Reade
     assertVisibleButtons('420x337 focused search');click('ReaderClose');assert(input.focus==false,'search close retained editor focus')
   elseif action=='Settings' then assertSettingsReadability('420x337 settings');click('Settings')
   elseif action=='Compact' then
-    assert(w.Compact:IsVisibleEx() and not w.ReaderTools:IsVisibleEx(),'More collapse lost its visible restore action')
+    assert(w.Compact:IsVisibleEx() and not w.ReaderTools:IsVisibleEx(),'header collapse lost its visible restore action')
     click('Compact')
   elseif action=='Clear' then
-    assert(#saved.clearedIds==rowCount,'More Clear did not clear the current view')
+    assert(#saved.clearedIds==rowCount,'header Clear did not clear the current view')
   else
     local expected={ViewPlayers='players',ViewSystem='system',ViewNpc='npc',ViewCombat='combat'}
     assert(saved.view==expected[action],'More category did not select its requested view: '..action)
@@ -690,12 +714,12 @@ end
 local function composerBounds(expected)
   assertResizeAffordance();assertHeaderBounds('composer')
   local w=mainForm.children
-  if w.ReaderStatus:IsVisibleEx() then assertReadingCovered('composer') end
+  -- 1.6 keeps the reader above the composer whenever the viewport fits it.
   local card=w.ComposePanel.placement
   for _,item in ipairs({'ComposeTitle','ComposeInput','ComposeRu','ComposeEn','ComposeTranslate','ComposeCancel','ComposeState','ComposeFooter'}) do within(item,card) end
   assert(card.posY>=w.Status.placement.posY+w.Status.placement.sizeY,'bottom composer covers header')
   assert(card.posY+card.sizeY<=mainForm.placement.sizeY,'bottom composer leaves frame')
-  approx(mainForm.placement.sizeY-card.posY-card.sizeY,8*(w.ComposeInput.placement.sizeY/36),'composer not bottom anchored',2)
+  approx(mainForm.placement.sizeY-card.posY-card.sizeY,6,'composer not bottom anchored',2)
   separate('ComposeInput','ComposeTranslate');separate('ComposeTranslate','ComposeCancel')
   separate('ComposeState','ComposeTranslate');separate('ComposeState','ComposeCancel');separate('ComposeState','ComposeFooter')
   assert(w.ComposeState.placement.posX==w.ComposeInput.placement.posX and w.ComposeState.placement.sizeX==w.ComposeInput.placement.sizeX,'service reason is not full width')
@@ -1269,7 +1293,7 @@ do
         assert(fontSize('Line1')==expectedFont(baseFont,width),context..': wrong chat font')
         local w=mainForm.children
         if w.ReaderStatus:IsVisibleEx() then
-          click('ReaderTools');assert(w.Clear:IsVisibleEx(),context..': More lost its Clear action');click('ReaderClose')
+          assertHeaderBounds(context..' direct header')
           click('ReaderStatus');assert(w.ReaderInput:IsVisibleEx() and w.ReaderInput:GetText():find('v'..__ADDON_VERSION__,1,true),context..': status detail lost its version');click('ReaderClose')
         else
           assert(w.Clear:IsVisibleEx(),context..': clear action is missing from the header')

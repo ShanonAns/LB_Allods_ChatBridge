@@ -30,7 +30,9 @@ python -X utf8 -u native/ChatBridgeReturn/run_tests.py --suite feed provider ico
 
 不要用 Python `-O` 或 `PYTHONOPTIMIZE`，这些夹具依靠断言。测试运行器拒绝顶层优化、清理子进程优化环境，并为超时终止子进程树。离线测试注入服务响应／剪贴板写入器，不用真实 Key、玩家日志或真实游戏目录做 fixture。
 
-当前共有 17 套：`lua51 runner cache diagnostics core draft compose display icons feed resize provider capture reader return package ui`。这是套件数量，非断言总数或耗时；以 `--list` 实际输出为准。`reader` 会同时执行 [交接阅读回归](../../native/ChatBridgeReturn/test_reader_handoff.py) 与 [本地原文预览回归](../../native/ChatBridgeReturn/test_preview.py)，覆盖 Q07–Q15、Q18 的新增场景；无需另记成两套来抬高通过数量。
+当前共有 17 套：`lua51 runner cache diagnostics core draft compose display icons feed resize provider capture reader return package ui`。这是套件数量，非断言总数或耗时；以 `--list` 实际输出为准。`reader` 包含[交接阅读回归](../../native/ChatBridgeReturn/test_reader_handoff.py)、[本地原文预览回归](../../native/ChatBridgeReturn/test_preview.py)和[会话状态回归](../../native/ChatBridgeReturn/test_conversations.py)。1.6 的 `reader` 还执行[聊天界面](../../native/ChatBridgeReturn/test_chat_ui.py)、[会话界面](../../native/ChatBridgeReturn/test_conversation_ui.py)和[登录边界](../../native/ChatBridgeReturn/test_conversation_boundary.py)回归。
+
+`return` 包含[双模块回传](../../native/ChatBridgeReturn/test_game_roundtrip.py)。它将待交付的 EXE 安装到临时模拟目录，加载其中的 Lua 和 XDB，由游戏事件夹具生成 CHAT6。临时编译的小程序引用同一 EXE 的采集解析器、队列、内置词库、消息合并和发布方法，两个独立 Feed 环境分别导入待译与已译快照。断言译文在原窗口只出现一次，保留来源、顺序、频道和原有草稿。夹具直接交接 CHAT6，不启动真实游戏或远端翻译。
 
 ## 改什么，至少检查什么
 
@@ -43,7 +45,7 @@ python -X utf8 -u native/ChatBridgeReturn/run_tests.py --suite feed provider ico
 | 采集、协议、数量、颜色 | `capture core return reader`；CHAT 解析、编码、去重、预算、事件方向与字段来源 |
 | 未读、筛选、搜索、复制 | `reader display resize core ui`；锚点、清屏范围、未显示不误读、原文字段与剪贴板回执 |
 | 术语与短句 | `core package`；本地完整词句、AI 整词提示、歧义上下文、е／ё内置归一化、个人表优先及名字／物品片段保护 |
-| 中文发言 | `compose draft return core ui`；字符／字节、取消超时、模型和可见控件双回读 |
+| 中文发言／会话草稿 | `compose draft return reader core ui`；字符／字节、公共与 A／B／同名异服隔离、pending 拒切、取消后迟到回执、登录清理、配置无正文、模型和可见控件双回读 |
 | 安装／版本／分发 | `package core ui`；双模块同版、未知目录哨兵、备份恢复、干净嵌入、ZIP 单 EXE |
 | 缓存／诊断／运行器 | 对应 `cache diagnostics runner`，以及受影响的下游套件 |
 
@@ -60,13 +62,19 @@ python -X utf8 -u native/ChatBridgeReturn/run_tests.py --suite feed provider ico
 
 这些既是离线 fixture 清单，也是游戏内复核清单。通过合成几何检查仍不能代替原生渲染和鼠标命中。
 
+1.6 的新增路径按 [G01–G12 矩阵](GUI_1.6_PLAN_2026-12-13.md)逐项记录，不能以沿用主题、已有筛选或一个显示套件代替逐条原文、阅读分界、本人提及、底部编辑和私聊草稿的独立证据。`ChatConversations.lua` 必须在 Bridge 前加载，并出现在公开构建输入、生成资源及 Lua 5.1 预检清单中；同时核验从 EXE 实际安装到临时目录的脚本顺序。
+
+EXE 历史工具应运行实际 WinForms `ReaderWindowFixture`，保留原有客户区、至少三条可见结果和工具栏对齐断言，并递归检查嵌套子控件边界。至少覆盖 **880×650、620×450、740×520、1100×720、620×650、880×450**，最后回到 880×650，保留常规与最小尺寸截图。当前局部探针已证明旧 620×450 筛选栏有 1px 内部越界，新布局通过上述尺寸；历史 880 偶发问题未复现，不能据此宣称根因已定位。本轮还核对了时间列完整显示，统一 `ui` 套件已通过。
+
+会话界面回归应核验：一个持久原生编辑框、公共／A／B 与同名异服草稿隔离、当前登录私聊列表、按具体消息回复、等待中拒切、取消后 B 不接收迟到 A、未知／新登录清理全部临时正文与 pending。验证未提交的草稿不写入配置或日志，会话切换不调用官方开框、写入、发送或路由接口；这不等于真实 IME 或官方发送验收。
+
 ## 打包与版本管理
 
 构建入口为 [build_package.py](../../native/ChatBridgeReturn/build_package.py)。它从公开输入白名单生成干净临时插件资源，先做参考 Lua 5.1 预检与 C# 编译，完成 ZIP 后再发布；ZIP 只包含同名 EXE。不要从已经安装的游戏目录反向打包。
 
 版本同步核对：构建常量、EXE 关于页／文件版本、两个模块名称与介绍、内置资源、README、包名和更新记录。若两个候选源码仍用同一版本号，必须保留不同目录、提交与 SHA256，不以文件名证明身份。
 
-候选构建与正式发布产物分别冻结；源码提交、Git 标签、GitHub Release 和附件各自核对。**当前 1.5.5 为俄语术语与短句正式版，真实游戏验收仍待完成。** 本轮基线为 `43585c803cec68f530bedbb6ae7c411044a9b4aa`，版号、正式版产物及离线验收状态见[1.5.5 记录](VERSION_1.5.5_2026-12-13.md)，词库筛选依据见[词库记录](GLOSSARY_1.5.5_2026-12-13.md)。本轮独立冻结目录为 `build/LB_Allods_ChatBridge-v1.5.5-release-20261213/`；[1.5.4 记录](VERSION_1.5.4_2026-12-11.md)及其冻结包保持原样。
+开发构建与正式发布产物分别冻结；源码提交、Git 标签、GitHub Release 和附件各自核对。**1.6.0 游戏内聊天窗发布版已完整构建，17 套自动化测试通过，实机待测。发布标记为 `v1.6.0`，1.5.5 保留用于回退。** 1.6 从 `v1.5.5` / `1645e0beb98aa17892cd8124e66ddc57ac28f07a` 开始，当前证据、待测项和产物状态见[1.6 记录](VERSION_1.6.0_2026-12-13.md)。本轮发布冻结目录为 `build/LB_Allods_ChatBridge-v1.6.0-release-20261215/`；此前本地候选目录保持原样。历史 [1.5.5 记录](VERSION_1.5.5_2026-12-13.md)、[词库记录](GLOSSARY_1.5.5_2026-12-13.md)、`build/LB_Allods_ChatBridge-v1.5.5-release-20261213/` 冻结目录与 [1.5.4 记录](VERSION_1.5.4_2026-12-11.md)及其冻结包保持原样；它们的真实游戏验收状态也不由本轮离线测试补齐。
 
 玩家更新记录用简短完整句写“更新了什么”；同类 bug 可合并，但保留有用的旧版本阶段。原因、实验、测试与未解决边界放知识库，不把开发对话塞进“关于”。
 

@@ -31,14 +31,17 @@ local function row(id,text,channel,kind)
     who=hex('Alice'),orig=hex(text or ('original-'..id)),zh=hex('translated-'..id),
     kind=kind or 'player',direction='in',shard=hex('ShardA'),translationState='ready'}
 end
-local channelShortcuts={ReaderChannels=true}
+local channelShortcuts={ReaderChannels=true,ReaderSearch=true,ViewPlayers=true,ViewSystem=true,ViewNpc=true,ViewCombat=true,Settings=true,Clear=true,Compact=true}
 local function click(name)
   assert(w[name],name)
+  if name=='ReaderAllChannels' and not w[name].visible then return click('ViewPlayers') end
   -- Custom channels remain in More; common filters are directly reachable.
   if channelShortcuts[name] and not w[name].visible then
-    assert(w.ReaderTools.visible and not w.ReaderClose.visible,'hidden channel shortcut has no reachable More entry: '..name)
+    local closingSettings=name=='Settings' and w.FontDown.visible
+    assert(w.ReaderTools.visible,'hidden channel shortcut has no reachable More entry: '..name)
     reactions.button_click{widget=w.ReaderTools}
     assert(w[name].visible,'More did not reveal channel shortcut: '..name)
+    if closingSettings then reactions.button_click{widget=w.ReaderClose};assert(not w.FontDown.visible,'More did not close settings');return end
   end
   reactions.button_click{widget=w[name]}
 end
@@ -141,13 +144,13 @@ assert(firstText():find('translated-50',1,true),'trimmed anchor jumped to latest
 click('ScrollBottom')
 userMods.SetAvatarConfigSection=function() error('fixture storage unavailable') end
 reactions.reader_wheel_up();local reloadBefore=reloads
-local anchorText,anchorPage,readerOwner,dataOwner=firstText(),(w.Page.values.value or ''):match('(%d+)%s*/%s*%d+%s*$'),mainForm,CBReturnData
+local anchorText,anchorBefore,readerOwner,dataOwner=firstText(),deep(state().anchors['all:all']),mainForm,CBReturnData
 local snapshotRows=deep(CBReturnData.rows);snapshotRows[#snapshotRows+1]=row(81)
 local originalFeedReload=common.StateReloadManagedAddon
 common.StateReloadManagedAddon=function(name) originalFeedReload(name);deliverFeedSnapshot{rows=snapshotRows} end
 ticks(4)
 assert(reloads==reloadBefore+2,'failed reader save stopped independent Feed polling')
-assert(mainForm==readerOwner and CBReturnData==dataOwner and firstText()==anchorText and (w.Page.values.value or ''):match('(%d+)%s*/%s*%d+%s*$')==anchorPage,
+assert(mainForm==readerOwner and CBReturnData==dataOwner and firstText()==anchorText and state().anchors['all:all'].id==anchorBefore.id and state().anchors['all:all'].part==anchorBefore.part,
   'Feed replaced the reader or moved its in-memory anchor after a save failure')
 assert(CBReturnData.rows[#CBReturnData.rows].id=='msg-81','failed anchor save prevented the newest snapshot from committing')
 common.StateReloadManagedAddon=originalFeedReload
@@ -393,15 +396,15 @@ click('ReaderWhisper')
 click('ReaderUnread');assert(state().filter=='whisper' and avatarConfigs.LB_Allods_ChatBridgeDisplay.view=='players' and state().anchors['players:whisper'].latest,'zero-count latest action changed the current channel filter')
 assert(text():find('Alice',1,true) and text():find('Bob',1,true) and text():find('->',1,true),'private direction/counterpart lost')
 assert(not text():find('translated-3',1,true),'private tab leaked normal player messages')
-assert(w.ReaderAllChannels.visible and w.ReaderParty.visible and w.ReaderGuild.visible and w.ReaderWhisper.visible and w.ReaderUnread.visible,'common channel filters or top new-message action are in the wrong place')
-click('ReaderTools');assert(not w.ReaderAllChannels.visible and not w.ReaderParty.visible and not w.ReaderGuild.visible and not w.ReaderWhisper.visible and w.ReaderChannels.visible and not w.Clear.visible and not w.ReaderAll,'More did not keep only infrequent actions')
+assert(w.ViewAll.visible and not w.ReaderAllChannels.visible and w.ReaderParty.visible and w.ReaderGuild.visible and w.ReaderWhisper.visible and w.ReaderUnread.visible,'common channel filters or top new-message action are in the wrong place')
+click('ReaderTools');assert(not w.ReaderAllChannels.visible and not w.ReaderParty.visible and not w.ReaderGuild.visible and not w.ReaderWhisper.visible and w.ReaderChannels.visible and w.Clear.visible and w.Settings.visible and w.ReaderSearch.visible and not w.ReaderAll,'More did not retain the displaced category/settings actions')
 click('ReaderClose');click('ReaderParty');assert(text():find('translated-3',1,true) and not text():find('translated-4',1,true),'party shortcut did not select the party view')
 click('ReaderGuild');assert(text():find('translated-4',1,true) and not text():find('translated-3',1,true),'guild shortcut did not select the guild view')
 for _,name in ipairs({'ReaderWhisper','ReaderParty','ReaderGuild'}) do
   click(name);click('ReaderAllChannels')
   assert(state().filter=='all' and avatarConfigs.LB_Allods_ChatBridgeDisplay.view=='players','All channels did not restore the complete player view from '..name)
   for id=1,4 do assert(text():find('translated-'..id,1,true),'All channels did not restore retained channel row '..id) end
-  flatSelected('ReaderAllChannels',true,'ActiveChannelTab')
+  assert(w.ViewAll.visible and not w.ReaderAllChannels.visible,'all-channel return did not restore the combined tab')
 end
 click('ViewPlayers')
 click('ReaderChannels');w.ReaderInput:SetText(tostring(CHAT_TYPE_PARTY)..','..tostring(CHAT_TYPE_GUILD));click('ReaderApply')
@@ -614,17 +617,17 @@ click('ReaderInvite');assert(#socialCalls==3,'outgoing unknown counterpart shard
 -- Background opacity belongs to settings and never fades text. More keeps
 -- only reading tools, with unlocking reachable after the frame is locked.
 fresh({row(1)});assert(not w.ReaderOpacity.visible,'background control leaked onto the reader')
-click('ReaderTools');assert(not w.ReaderOpacity.visible and not w.ReaderAll and w.ReaderChannels.visible and not w.Clear.visible and not w.ReaderAllChannels.visible and not w.ReaderParty.visible and not w.ReaderGuild.visible and not w.ReaderWhisper.visible,'More did not contain only less-used controls')
+click('ReaderTools');assert(not w.ReaderOpacity.visible and not w.ReaderAll and w.ReaderChannels.visible and w.Clear.visible and w.Settings.visible and not w.ReaderAllChannels.visible and not w.ReaderParty.visible and not w.ReaderGuild.visible and not w.ReaderWhisper.visible,'More did not contain only less-used controls')
 click('ReaderClose');click('Settings');assert(w.ReaderOpacity.visible,'background control is absent from settings')
 click('ReaderOpacity');assert(math.abs(w.ReaderPanel.fade-.8)<.001 and w.Line1.fade==nil,'opacity faded text or ignored background')
 assert(w.ReaderOpacity.visible and w.SettingsTitle.visible,'background setting closed its settings card')
 click('Settings');assert(not w.ReaderOpacity.visible,'closing settings left background control visible');click('ReaderTools')
-click('ReaderLock');assert(w.DragHandle.transparentInput and w.ResizeHandle.transparentInput,'lock did not disable movement targets')
+click('ReaderLock');assert(w.BrandSubtitle.visible and w.BrandSubtitle.values.value:find(__LOCKED_HINT__,1,true),'lock did not update move reminder');assert(w.DragHandle.transparentInput and w.ResizeHandle.transparentInput,'lock did not disable movement targets')
 click('ReaderClose');assert(w.ReaderTools.visible,'locked window cannot reach unlock control')
 local x,y=mainForm.placement.posX,mainForm.placement.posY
 events.EVENT_DND_PICK_ATTEMPT{srcId=77,kbFlags=KBF_ALT,posX=0,posY=0};events.EVENT_DND_DRAG_TO{srcId=77,posX=200,posY=100}
 assert(mainForm.placement.posX==x and mainForm.placement.posY==y,'locked title accepted drag')
-click('ReaderTools');click('ReaderLock');assert(not w.DragHandle.transparentInput and not w.ResizeHandle.transparentInput,'unlock did not restore movement targets')
+click('ReaderTools');click('ReaderLock');assert(w.BrandSubtitle.visible and w.BrandSubtitle.values.value:find('Alt',1,true),'unlock did not restore move reminder');assert(not w.DragHandle.transparentInput and not w.ResizeHandle.transparentInput,'unlock did not restore movement targets')
 click('ReaderClose');load();assert(state().locked==false and math.abs(state().opacity-.8)<.001,'appearance state did not survive VM reload')
 -- Session separators require actual capture game-session keys, not generation.
 do
@@ -811,7 +814,7 @@ end
 local function channelBounds()
   modalBounds()
   assert(w.ViewAll.visible and not w.ReaderOpacity.visible,'main reader lost categories or leaked background control')
-  assert(uiFont('Title')>=16 and uiFont('Status')>=14,'narrow reader header/status text is too small')
+  assert(uiFont('Title')>=16 and tonumber(w.ReaderStatus.textAttributes.fontsize)>=15,'narrow reader header/status text is too small')
   local tight=w.ReaderStatus.visible
   local categoryBottom=w.ViewAll.placement.posY+w.ViewAll.placement.sizeY
   local tools=tight and {'ViewAll','ReaderParty','ReaderGuild','ReaderWhisper'} or {'ReaderAllChannels','ReaderParty','ReaderGuild','ReaderWhisper','ReaderSearch','ReaderTools'};local toolY,toolBottom=nil,0
@@ -875,6 +878,7 @@ def main():
         text = text.replace('__SESSION_EMPTY__', fixture.lua_bytes('本次会话尚无消息'.encode('gbk')))
         text = text.replace('__SESSION_CLOCK__', fixture.lua_bytes('游戏时钟不可用'.encode('gbk')))
         text = text.replace('__SAVE_FAILED__', fixture.lua_bytes('保存失败'.encode('gbk')))
+        text = text.replace('__LOCKED_HINT__', fixture.lua_bytes('已锁定'.encode('gbk')))
         text = text.replace('__NEW_BADGE__', fixture.lua_bytes('新消息：0'.encode('gbk')))
         text = text.replace('__EXPAND__', fixture.lua_bytes('展开'.encode('gbk')))
         text = text.replace('__NEW_MESSAGES__', fixture.lua_bytes('新消息：'.encode('gbk')))
@@ -904,6 +908,14 @@ def main():
         test_reader_handoff.run(addon, directory)
         import test_preview
         test_preview.main()
+        import test_conversations
+        test_conversations.main()
+        import test_conversation_ui
+        test_conversation_ui.run(addon, directory)
+        import test_conversation_boundary
+        test_conversation_boundary.run(addon, directory)
+        import test_chat_ui
+        test_chat_ui.run(addon, directory)
 
 
 if __name__ == '__main__':

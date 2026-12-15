@@ -72,6 +72,19 @@ local function requests()
   end
   return result
 end
+local function warningVisible()
+  if not w.ReaderStatus:IsVisibleEx() then return w.ServiceAlert:IsVisibleEx() end
+  assert(not w.ServiceAlert:IsVisibleEx(),'compact navigation duplicated the service warning')
+  return w.ReaderStatus.values.button_label==__SERVICE_ENTRY__ and w.ReaderStatus.textAttributes.color=='0xFFFFD391'
+end
+local function warningDetails()
+  assert(warningVisible(),'no visible warning entry')
+  if not w.ReaderStatus:IsVisibleEx() then return w.ServiceAlert.values.value or '' end
+  click('ReaderStatus')
+  assert(w.ReaderInput:IsVisibleEx() and w.ReaderClose:IsVisibleEx(),'status details not reachable')
+  local detail=w.ReaderInput:GetText();click('ReaderClose')
+  return detail
+end
 local function requestNext(expected,confirmed)
   local names={mymemory='MyMemory',google='Google',free='Pollinations AI',deepseek='DeepSeek'}
   settings();currentCaption(names[confirmed])
@@ -79,7 +92,7 @@ local function requestNext(expected,confirmed)
   local revision=pending(expected,confirmed);local sent=requests()
   assert(#sent>0 and sent[#sent].revision==revision and sent[#sent].provider==expected and sent[#sent].requestId==displayState().providerRequestId,'service request did not match its durable pending selection/ID')
   assert(type(displayState().providerRequestElapsed)=='number','service request did not persist its fallback elapsed time')
-  assert(not w.SettingsTitle.visible and not w.ReaderInput.visible and not w.ReaderClose.visible and not w.ComposeInput.visible,'service request left a hidden editor open')
+  assert(not w.SettingsTitle.visible and not w.ReaderInput.visible and not w.ReaderClose.visible and w.ComposeInput:IsVisibleEx() and not w.ComposeInput.focus and not w.ReaderInput.focus,'service request left an editor focused or hid the dock')
   return revision
 end
 local function acknowledge(revision,provider,requestId)
@@ -99,7 +112,7 @@ for _,notice in ipairs({'timeout','failed'}) do
   providerFresh({provider='google',startupNotice=notice})
   cleared('google')
   assert(displayState().providerNotice==nil,'fresh healthy startup kept an orphan '..notice..' provider warning')
-  assert(not w.ServiceAlert.visible,'fresh healthy startup still displays its orphan provider warning')
+  assert(not warningVisible(),'fresh healthy startup still displays its orphan provider warning')
   assert(#requests()==0,'startup notice recovery resubmitted a provider request')
 end
 
@@ -119,7 +132,7 @@ for _,scenario in ipairs({
 }) do
   providerFresh({provider='google',startupNotice='timeout',noClock=scenario.noClock,status=scenario.status})
   cleared('google')
-  assert(displayState().providerNotice=='timeout' and w.ServiceAlert.visible,
+  assert(displayState().providerNotice=='timeout' and warningVisible(),
     scenario.name..' startup falsely retired its provider warning')
   assert(#requests()==0,scenario.name..' startup resubmitted a provider request')
 end
@@ -129,8 +142,8 @@ end
 for _,serviceState in ipairs({'warning','error'}) do
   providerFresh({provider='google',startupNotice='timeout',
     status={serviceState=serviceState,serviceMessageGbk=__REJECTION_HEX__}})
-  assert(displayState().providerNotice=='timeout' and w.ServiceAlert.visible
-    and (w.ServiceAlert.values.value or ''):find(__REJECTION__,1,true),
+  assert(displayState().providerNotice=='timeout' and warningVisible()
+    and (warningDetails()):find(__REJECTION__,1,true),
     'startup recovery erased a real '..serviceState..' from the helper')
 end
 
@@ -141,16 +154,24 @@ providerFresh({provider='google',status={assistantConnected=true,serviceState='r
 local healthyFilterY,healthyLineY=w.ViewAll.placement.posY,w.Line1.placement.posY
 for _,notice in ipairs({'timeout','failed'}) do
   providerFresh({provider='google',startupNotice=notice,noticeRequestRevision='notice-only-'..notice})
-  assert(displayState().providerNotice==notice and w.ServiceAlert.visible,
+  assert(displayState().providerNotice==notice and warningVisible(),
     'same-snapshot healthy render erased a newly recorded '..notice..' warning')
-  assert(w.ViewAll.placement.posY>healthyFilterY and w.Line1.placement.posY>healthyLineY,
-    'provider warning fixture did not reserve its alert height')
+  if w.ReaderStatus:IsVisibleEx() then
+    assert(w.ViewAll.placement.posY==healthyFilterY and w.Line1.placement.posY==healthyLineY,
+      'compact warning moved the reading area')
+    providerTicks(1)
+    assert(warningVisible(),'timer overwrote a provider warning before its receipt')
+    assert(warningDetails():find(notice=='timeout' and __SWITCH__ or __FAILED__,1,true),'compact warning details were lost')
+  else
+    assert(w.ViewAll.placement.posY>healthyFilterY and w.Line1.placement.posY>healthyLineY,
+      'expanded provider warning did not reserve its alert height')
+  end
   local owner,title,dataOwner=mainForm,w.Title,CBReturnData
   local beforeRequests=#requests()
   deliverFeedSnapshot{publishedAtMs=clockMs}
   assert(displayState().providerNotice==nil and displayState().providerNoticeContext==nil,
     'new healthy same-provider heartbeat retained its '..notice..' context')
-  assert(not w.ServiceAlert.visible and w.ViewAll.placement.posY==healthyFilterY and w.Line1.placement.posY==healthyLineY,
+  assert(not warningVisible() and w.ViewAll.placement.posY==healthyFilterY and w.Line1.placement.posY==healthyLineY,
     'notice-only heartbeat failed to repaint the alert or reclaim its reserved layout')
   assert(mainForm==owner and w.Title==title and CBReturnData==dataOwner and #requests()==beforeRequests,
     'notice-only recovery rebuilt its native owner/title/data or sent a provider request')
@@ -170,7 +191,7 @@ deliverFeedSnapshot{publishedAtMs=clockMs}
 assert(displayState().providerNotice==nil and displayState().providerNoticeContext==nil,
   'compact healthy heartbeat retained its old provider notice')
 assert(mainForm==compactOwner and w.Title==compactTitle and displayState().compact==true
-  and w.Title.values.value==__NEW_MESSAGES__..'0' and not w.ServiceAlert.visible,
+  and w.Title.values.value==__NEW_MESSAGES__..'0' and not warningVisible(),
   'compact notice-only recovery did not repaint the warning title in place')
 
 -- Corrupt historical preference values are treated as legacy/orphan notices.
@@ -189,7 +210,7 @@ for _,context in ipairs({false,42,'invalid',{},
   assert(displayState().providerNotice=='failed','malformed context suppressed a paused provider warning')
   deliverFeedSnapshot{publishedAtMs=clockMs,capture=true}
   assert(displayState().providerNotice==nil and displayState().providerNoticeContext==nil
-    and not w.ServiceAlert.visible and #requests()==0,
+    and not warningVisible() and #requests()==0,
     'malformed stored context was not safely recovered as an orphan warning')
 end
 
@@ -276,11 +297,11 @@ click('ReaderClose')
 
 -- A rejected target acknowledges the request with the original provider and
 -- a visible, safe warning. Missing DeepSeek credentials must not switch it.
-providerFresh({provider='free'})
+providerFresh({provider='free',status={assistantConnected=true}})
 revision=requestNext('deepseek','free')
 CBReturnData.serviceState='warning';CBReturnData.serviceMessageGbk=__REJECTION_HEX__
 acknowledge(revision,'free');cleared('free')
-assert(w.ServiceAlert.visible and (w.ServiceAlert.values.value or ''):find(__REJECTION__,1,true),'rejected provider acknowledgement lost its visible service warning')
+assert(warningVisible() and (warningDetails()):find(__REJECTION__,1,true),'rejected provider acknowledgement lost its visible service warning')
 settings();currentCaption('Pollinations AI');assert(w.ProviderNext.enabled==true,'rejected provider request left the selection locked')
 click('Settings');load()
 revision=requestNext('mymemory','free')
@@ -335,8 +356,8 @@ for iteration=1,29 do
 end
 providerTicks(4);load();cleared('mymemory')
 assert(displayState().providerNotice=='timeout','provider timeout warning was not preserved across a managed reload')
-local timeoutText=w.ServiceAlert.values.value or ''
-assert(w.ServiceAlert.visible and timeoutText:find(__SWITCH__,1,true) and timeoutText:find(__UNCONFIRMED__,1,true) and timeoutText:find(__HELPER_STATE__,1,true) and timeoutText:find('MyMemory',1,true) and not timeoutText:find(__CONNECTION_BAD__,1,true),'expired provider request did not show a switch-timeout warning')
+local timeoutText=warningDetails()
+assert(warningVisible() and timeoutText:find(__SWITCH__,1,true) and timeoutText:find(__UNCONFIRMED__,1,true) and timeoutText:find(__HELPER_STATE__,1,true) and timeoutText:find('MyMemory',1,true) and not timeoutText:find(__CONNECTION_BAD__,1,true),'expired provider request did not show a switch-timeout warning')
 settings();currentCaption('MyMemory');assert(w.ProviderNext.enabled==true,'expired provider request remained locked')
 click('ProviderNext');pending('free','mymemory')
 assert(displayState().providerNotice==nil and displayState().providerNoticeContext==nil,'retrying a provider change retained the previous timeout notice/context')
@@ -354,7 +375,7 @@ assert(displayState().providerNotice=='timeout' and type(timeoutContext)=='table
 CBReturnData.capture=true;CBReturnData.assistantConnected=true
 CBReturnData.serviceState='ready';CBReturnData.publishedAtMs=clockMs
 load();cleared('google')
-assert(displayState().providerNotice=='timeout' and w.ServiceAlert.visible,
+assert(displayState().providerNotice=='timeout' and warningVisible(),
   'same-snapshot healthy render erased its just-timed-out provider notice')
 CBReturnData.capture=false;load()
 before=reloads;click('Refresh');load()
@@ -362,10 +383,10 @@ assert(reloads==before+1 and displayState().providerNotice=='timeout'
   and displayState().providerNoticeContext.requestRevision==revision
   and displayState().providerNoticeContext.snapshotRevision==failedSnapshot,
   'paused manual feed/VM reload lost the timeout notice context')
-assert(w.ServiceAlert.visible,'paused manual feed/VM reload hid the timeout notice')
+assert(warningVisible(),'paused manual feed/VM reload hid the timeout notice')
 deliverFeedSnapshot{publishedAtMs=clockMs,capture=true,assistantConnected=true,serviceState='ready'}
 assert(displayState().providerNotice==nil and displayState().providerNoticeContext==nil
-  and not w.ServiceAlert.visible,'new healthy snapshot did not recover a timed-out request')
+  and not warningVisible(),'new healthy snapshot did not recover a timed-out request')
 
 -- A failed log submission has the same safe context behavior as timeout.
 -- Retrying must clear both fields before recording the new active request.
@@ -399,9 +420,9 @@ for _,serviceState in ipairs({'warning','error'}) do
   assert(displayState().providerNotice=='timeout' and displayState().providerNoticeContext.requestRevision==lateRevision,
     'wrong late acknowledgement cleared a paused timeout warning')
   acknowledge(lateRevision,'google');cleared('google')
-  local alert=w.ServiceAlert.values.value or ''
+  local alert=warningDetails()
   assert(displayState().providerNotice==nil and displayState().providerNoticeContext==nil
-    and w.ServiceAlert.visible and alert:find(__REJECTION__,1,true) and not alert:find(__UNCONFIRMED__,1,true),
+    and warningVisible() and alert:find(__REJECTION__,1,true) and not alert:find(__UNCONFIRMED__,1,true),
     'exact late paused receipt failed to clear only its provider notice and preserve the real '..serviceState)
   assert(#requests()==0,'late acknowledgement recovery resubmitted a provider request')
 end
@@ -415,7 +436,7 @@ for _,scenario in ipairs({
   local status=scenario.status or {};status.capture=false;status.providerAckRevision='late-untrusted'
   providerFresh({provider='google',startupNotice='timeout',noticeRequestRevision='late-untrusted',
     status=status,noClock=scenario.noClock})
-  assert(displayState().providerNotice=='timeout' and w.ServiceAlert.visible,
+  assert(displayState().providerNotice=='timeout' and warningVisible(),
     scenario.name..' exact late receipt falsely retired its provider notice')
 end
 
@@ -449,8 +470,8 @@ for iteration=1,29 do
   previousElapsed=elapsed
 end
 providerTicks(4);load();cleared('mymemory')
-timeoutText=w.ServiceAlert.values.value or ''
-assert(displayState().providerNotice=='timeout' and w.ServiceAlert.visible and timeoutText:find(__SWITCH__,1,true) and timeoutText:find(__UNCONFIRMED__,1,true) and timeoutText:find(__HELPER_STATE__,1,true) and timeoutText:find('MyMemory',1,true) and not timeoutText:find(__CONNECTION_BAD__,1,true),'clockless provider request remained permanently pending or lost its warning')
+timeoutText=warningDetails()
+assert(displayState().providerNotice=='timeout' and warningVisible() and timeoutText:find(__SWITCH__,1,true) and timeoutText:find(__UNCONFIRMED__,1,true) and timeoutText:find(__HELPER_STATE__,1,true) and timeoutText:find('MyMemory',1,true) and not timeoutText:find(__CONNECTION_BAD__,1,true),'clockless provider request remained permanently pending or lost its warning')
 
 print('PASS: legacy timeout/failed startup recovery on fresh same-provider helper receipts, safe lease/connection gates, context validation, and in-place expanded/compact notice-only repaint.')
 print('PASS: persisted timeout/submission-failure contexts, same-snapshot protection, paused manual reload, newer healthy recovery and exact fresh late receipts retaining real service errors/warnings.')
@@ -478,6 +499,8 @@ def run_lua_fixture():
             '__UNCONFIRMED__': fixture.lua_bytes('尚未确认'.encode('gbk')),
             '__HELPER_STATE__': fixture.lua_bytes('助手状态'.encode('gbk')),
             '__CONNECTION_BAD__': fixture.lua_bytes('连接不良'.encode('gbk')),
+            '__SERVICE_ENTRY__': fixture.lua_bytes(bytes.fromhex('B7FECEF1CCE1D0D1')),
+            '__FAILED__': fixture.lua_bytes(bytes.fromhex('CEDEB7A8CCE1BDBB')),
             '__SERVICE_WARNING__': fixture.lua_bytes(bytes.fromhex('B7ADD2EBB7FECEF1CCE1D0D1')),
             '__NEW_MESSAGES__': fixture.lua_bytes('新消息：'.encode('gbk')),
             '__DRAFT__': fixture.lua_bytes('准备出发，请等待队友。'.encode('gbk')),
@@ -488,6 +511,13 @@ def run_lua_fixture():
         path = directory / 'provider.lua'
         path.write_text(script, encoding='ascii')
         subprocess.run([str(fixture.COMPILER), str(path)], check=True)
+        source = (addon / 'Bridge.lua').read_bytes()
+        assert source.count(b'tightLayout=true') == 1
+        fallback = directory / 'Bridge-inline.lua'
+        fallback.write_bytes(source.replace(b'tightLayout=true', b'tightLayout=false'))
+        inline_test = directory / 'provider-inline.lua'
+        inline_test.write_text(script.replace(values['__BRIDGE__'], fixture.literal(fallback.as_posix())), encoding='ascii')
+        subprocess.run([str(fixture.COMPILER), str(inline_test)], check=True)
 
 
 def main():

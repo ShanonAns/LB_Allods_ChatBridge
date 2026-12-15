@@ -27,7 +27,7 @@ class Lua51PreflightTests(unittest.TestCase):
 
     def addon(self, directory, broken=None):
         directory.mkdir(parents=True)
-        for name in ('Initial.lua', 'ChatCapture.lua', 'Bridge.lua', 'FeedInitial.lua', 'Feed.lua'):
+        for name in ('Initial.lua', 'ChatConversations.lua', 'ChatCapture.lua', 'Bridge.lua', 'FeedInitial.lua', 'Feed.lua'):
             # A successful preflight must compile this without executing it.
             text = self.locals_source(201) if name == broken else 'error("COMPILE_ONLY_DO_NOT_EXECUTE")\n'
             (directory / name).write_text(text, encoding='ascii')
@@ -46,7 +46,7 @@ class Lua51PreflightTests(unittest.TestCase):
     def test_compile_only_never_executes_the_addon(self):
         addon = self.addon(self.root / 'compile-only')
         self.assertEqual(build_package.preflight_addon_lua(addon),
-                         ('Initial.lua', 'ChatCapture.lua', 'Bridge.lua'))
+                         ('Initial.lua', 'ChatConversations.lua', 'ChatCapture.lua', 'Bridge.lua'))
 
     def test_later_lua_syntax_is_not_accepted(self):
         path = self.source('LaterLua.lua', 'goto done\n::done::\n')
@@ -54,7 +54,7 @@ class Lua51PreflightTests(unittest.TestCase):
             lua51_preflight.compile_lua51([path])
 
     def test_each_generated_script_is_checked(self):
-        for name in ('Initial.lua', 'ChatCapture.lua', 'Bridge.lua', 'FeedInitial.lua', 'Feed.lua'):
+        for name in ('Initial.lua', 'ChatConversations.lua', 'ChatCapture.lua', 'Bridge.lua', 'FeedInitial.lua', 'Feed.lua'):
             with self.subTest(script=name):
                 addon = self.addon(self.root / name, broken=name)
                 with self.assertRaisesRegex(lua51_preflight.Lua51PreflightError,
@@ -177,7 +177,7 @@ class Lua51PreflightTests(unittest.TestCase):
     def test_current_generated_addon_passes_reference_lua_51(self):
         addon = build_package.generate_addon(self.root / 'generated')
         self.assertEqual(build_package.preflight_addon_lua(addon),
-                         ('Initial.lua', 'ChatCapture.lua', 'Bridge.lua'))
+                         ('Initial.lua', 'ChatConversations.lua', 'ChatCapture.lua', 'Bridge.lua'))
 
 
 if __name__ == '__main__':

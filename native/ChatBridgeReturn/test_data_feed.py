@@ -130,7 +130,11 @@ class FeedVm:
         self.runtime.execute(FEED_HOST.encode('ascii'))
         if not frames:
             self.runtime.execute(b'advEvent=nil')
-        self.runtime.globals()[b'CBReturnData'] = lua_table(self.runtime, payload)
+        if isinstance(payload, Path):
+            # Only generated Initial.lua snapshots from our isolated installer fixture.
+            self.runtime.execute(payload.read_bytes())
+        else:
+            self.runtime.globals()[b'CBReturnData'] = lua_table(self.runtime, payload)
         if invalid:
             self.runtime.execute(invalid)
         self.runtime.execute((Path(addon) / 'Feed.lua').read_bytes())
@@ -200,7 +204,7 @@ def verify_generation_and_producer(addon):
     assert descriptor.findtext('userAddonInfo/version') == build_package.VERSION
     assert (addon / 'FeedInitial.lua').read_bytes() == (addon / 'Initial.lua').read_bytes()
     assert compile_lua51([addon / 'FeedInitial.lua', addon / 'Feed.lua']) == ('FeedInitial.lua', 'Feed.lua')
-    assert build_package.preflight_addon_lua(addon) == ('Initial.lua', 'ChatCapture.lua', 'Bridge.lua'), 'preflight changed its primary contract'
+    assert build_package.preflight_addon_lua(addon) == ('Initial.lua', 'ChatConversations.lua', 'ChatCapture.lua', 'Bridge.lua'), 'preflight omitted a primary script'
     assert HERE / 'DataFeed.lua' in build_package.build_dependencies(), 'build fingerprint omitted the actual feed source'
 
     for count in (0, 1, 16, 17, 640):
@@ -317,6 +321,7 @@ CBReturnData={revision='primaryInitial',capture=true,auto=true,assistantConnecte
   publishedAtMs=nowMs,gameClockConfirmed=true,gamePublishedAtMs=nowMs,
   channelRevision=0,settingsRevision=0,observedChannels={},hiddenChannels={},rows={firstRow}}
 local originalData=CBReturnData
+assert(loadfile(__CONVERSATIONS__))()
 assert(loadfile(__CAPTURE__))()
 assert(loadfile(__BRIDGE__))()
 frames()
@@ -367,13 +372,26 @@ __identity=function() return CBReturnData==originalData and mainForm==originalMa
 __setFeedState=function(value) feedState=value end
 __now=function() return nowMs end
 __rendered=function() return renderedLine(w.Line1) end
+__visibleChat=function()
+  local lines={}
+  for i=1,12 do
+    local line=w['Line'..i]
+    if line and line.visible then lines[#lines+1]=renderedLine(line) end
+  end
+  return table.concat(lines,'\n')
+end
 __statusView=function()
   local values={}
   for index=1,8 do
     local item=w[index==1 and 'Status' or ('Status'..index)]
     if item.visible then values[#values+1]=item.values.value or '' end
   end
-  return {text=table.concat(values,' '),format=w.Status.format or ''}
+  if w.ReaderStatus.visible then return {text=w.ReaderStatus.values.button_label or '',format=(w.ReaderStatus.textAttributes or {}).color or '',compact=true} end
+  return {text=table.concat(values,' '),format=w.Status.format or '',compact=false}
+end
+__useFullStatus=function()
+  for i=1,120 do local name,value=debug.getupvalue(reactions.button_click,i);if name=='reader' then value.features.tightLayout=false;break end end
+  reactions.button_click{widget=w.Compact};reactions.button_click{widget=w.Compact}
 end
 local healthyStatusFormat=w.Status.SetFormat
 __failStatusFormat=function()
@@ -394,7 +412,16 @@ __tooltipView=function()
   return {shown=tooltips[#tooltips] and tooltips[#tooltips].show==true,calls=#tooltips,
     sameLink=heldTooltip~=nil and visibleLinks()[1]~=nil and heldTooltip.object==visibleLinks()[1].object}
 end
-__click=function(name) reactions.button_click{widget=w[name]} end
+__click=function(name)
+  local menuActions={Settings=true,Clear=true,Compact=true,ReaderSearch=true,ViewPlayers=true,ViewSystem=true,ViewNpc=true,ViewCombat=true}
+  if menuActions[name] and not w[name].visible then
+    local closingSettings=name=='Settings' and w.FontDown.visible
+    assert(w.ReaderTools.visible,'Feed fixture action has no More entry: '..name)
+    reactions.button_click{widget=w.ReaderTools};assert(w[name].visible,'More lost action '..name)
+    if closingSettings then reactions.button_click{widget=w.ReaderClose};return end
+  end
+  reactions.button_click{widget=w[name]}
+end
 __composeInput=function(value)
   w.ComposeInput:SetText(value);reactions.compose_changed{widget=w.ComposeInput}
 end
@@ -440,14 +467,17 @@ __pairAcrossFeed=function(richFirst)
   for i=before+1,#logs do if logs[i]:match('^CBRETURN|CHAT6|') then count=count+1 end end
   return count
 end
-__capture=function()
+__captureLine=function(body)
   local before=#logs
-  events.EVENT_CHAT_MESSAGE{sender='Persistent',msg='capture stays in the primary VM',chatType=CHAT_TYPE_PARTY}
+  events.EVENT_CHAT_MESSAGE{sender='Persistent',msg=body,chatType=CHAT_TYPE_PARTY}
   CBReturnFlushCapture()
-  local count=0
-  for index=before+1,#logs do if logs[index]:find('CBRETURN|CHAT6|',1,true)==1 then count=count+1 end end
-  return count
+  local count,line=0,nil
+  for index=before+1,#logs do
+    if logs[index]:find('CBRETURN|CHAT6|',1,true)==1 then count=count+1;line=logs[index] end
+  end
+  return count,line
 end
+__capture=function() return (__captureLine('capture stays in the primary VM')) end
 checkpoint()
 """
 
@@ -469,6 +499,7 @@ class TwoAddonHost:
         text += MAIN_ADAPTER
         text = text.replace('__FORM__', fixture.widget_expression(self.addon / 'MainForm.(WidgetForm).xdb', load_labels=True))
         text = text.replace('__BRIDGE__', fixture.literal((self.addon / 'Bridge.lua').as_posix()))
+        text = text.replace('__CONVERSATIONS__', fixture.literal((self.addon / 'ChatConversations.lua').as_posix()))
         text = text.replace('__CAPTURE__', fixture.literal((self.addon / 'ChatCapture.lua').as_posix()))
         self.main.execute(text.encode('ascii'))
         self.published = self.snapshot()
@@ -793,7 +824,7 @@ def verify_control_receipts(addon):
 def verify_independent_polling(addon):
     def confirmed(host):
         view = host.view('__statusView')
-        assert b'0xFF72D5A4' in view[b'format'], 'fresh independently-polled status stopped confirming the helper'
+        assert (b'0xFF79D9AE' if view[b'compact'] else b'0xFF72D5A4') in view[b'format'], 'fresh independently-polled status stopped confirming the helper'
         assert '连接未确认'.encode('gbk') not in view[b'text']
 
     host = TwoAddonHost(addon)
@@ -822,6 +853,7 @@ def verify_independent_polling(addon):
     payload.update({b'queueState': b'processing', b'queueCount': 2,
                     b'processingStartedAtMs': host.call('__now') - 5000,
                     b'oldestWaitSeconds': 17})
+    host.call('__useFullStatus')
     host.commit(payload, b'fault-ui-baseline')
     host.call('__checkpoint')
     host.call('__failStatusFormat')
@@ -870,6 +902,7 @@ def verify_independent_polling(addon):
     host.call('__click', b'Settings')
     host.call('__click', b'ProviderNext')
     request = host.view('__providerView')[b'record'][b'providerRequestRevision']
+    # ProviderNext already closes settings and returns to the message links.
     host.call('__startTooltip')
     before = host.view('__tooltipView')
     baseline_text = host.call('__rendered')
@@ -898,7 +931,7 @@ def verify_independent_polling(addon):
         assert host.feed_reloads == before + 1
         host.finish_feed()
     view = host.view('__statusView')
-    assert '连接未确认'.encode('gbk') in view[b'text'] and b'0xFFFF8787' in view[b'format'], 're-reading an unchanged publication falsely kept a dead helper connected'
+    assert ('未确认' if view[b'compact'] else '连接未确认').encode('gbk') in view[b'text'] and (b'0xFFFF6666' if view[b'compact'] else b'0xFFFF8787') in view[b'format'], 're-reading an unchanged publication falsely kept a dead helper connected'
     assert host.call('__identity')
     print('PASS: successful feed reloads with no new helper publication still expire after the real receipt lease and remain red')
 
