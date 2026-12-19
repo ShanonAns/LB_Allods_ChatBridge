@@ -38,7 +38,7 @@ end
 userMods.SetAvatarConfigSection=function(name,value)
   if saveFails then error('fixture save failure') end
   if name=='LB_Allods_ChatBridgeDisplay' then
-    local allowed={fontSize=true,showOriginal=true,showNickname=true,showTimestamp=true,showChannel=true,theme=true,displayVersion=true,
+    local allowed={fontSize=true,showOriginal=true,showNickname=true,showTimestamp=true,showChannel=true,showInput=true,theme=true,skin=true,displayVersion=true,
       partX=true,partY=true,remoteRevision=true,inlineVersion=true,clearedIds=true,
       windowWidth=true,windowHeight=true,view=true,viewVersion=true,showRoutine=true,compact=true,provider=true,providerCycleCursor=true,providerRequested=true,providerRequestRevision=true,providerRequestId=true,providerRequestStartedAtMs=true,providerNotice=true,providerNoticeContext=true}
     for key in pairs(value) do assert(allowed[key],'private or unknown resize setting: '..key) end
@@ -378,7 +378,7 @@ local function assertSettingsReadability(message)
   assert(w.SettingsPanel.visible,message..': settings card is hidden')
   if w.ReaderStatus:IsVisibleEx() then assertReadingCovered(message) end
   local labels={'SettingsTitle','SettingsHint','FontLabel','FontValue','DisplayLabel','ThemeLabel','SettingsFooter'}
-  local actions={'FontDown','FontUp','ProviderNext','Original','Nickname','Timestamp','Channel','ThemeSelect','ReaderOpacity','Routine','Restore','Refresh'}
+  local actions={'ShowInput','FontDown','FontUp','ProviderNext','Original','Nickname','Timestamp','Channel','ThemeSelect','ReaderOpacity','Routine','Restore','Refresh'}
   local visible={}
   for _,name in ipairs(labels) do
     local item=w[name]
@@ -483,7 +483,7 @@ local function collect()
   error('resized pagination did not terminate')
 end
 local function fresh(width,height,realScale)
-  saved={theme='native',displayVersion=5};store={};avatarSections={};logs={};reloads=0;CBReturnComposeMemory=nil
+  saved={theme='native',displayVersion=5,showInput=true};store={};avatarSections={};logs={};reloads=0;CBReturnComposeMemory=nil
   converter={fullVirtualSizeX=width or 1920,fullVirtualSizeY=height or 1080,
     realSizeX=(width or 1920)*(realScale or 1),realSizeY=(height or 1080)*(realScale or 1)}
   CBReturnData={revision='resize_fixture',channelRevision=1,observedChannels={CHAT_TYPE_PARTY,CHAT_TYPE_RAID,CHAT_TYPE_ZONE,CHAT_TYPE_WHISPER,CHAT_TYPE_GUILD,CHAT_TYPE_SAY,CHAT_TYPE_CUSTOM_UNKNOWN,-23456},hiddenChannels={CHAT_TYPE_ZONE},capture=true,auto=false,rowOrder='oldest-first',rows={{id='a',who='',orig='',zh='68656C6C6F'}}}
@@ -553,7 +553,7 @@ for _,height in ipairs({240,300}) do
       local readingHeight=saved and saved.windowHeight
       click('Settings');assertSettingsReadability('short settings '..height)
       assert(mainForm.children.ReaderOpacity.visible,'short settings hid background opacity')
-      for _,name in ipairs({'FontDown','FontUp','ProviderNext','Original','Nickname','Timestamp','Channel','ThemeSelect','Routine','Restore','Refresh'}) do
+      for _,name in ipairs({'ShowInput','FontDown','FontUp','ProviderNext','Original','Nickname','Timestamp','Channel','ThemeSelect','Routine','Restore','Refresh'}) do
         assert(mainForm.children[name].visible,'short settings hid action '..name)
       end
       click('ThemeSelect');assert(mainForm.children.ThemeMenuPanel.visible,'short theme picker did not open')
@@ -640,6 +640,23 @@ for _,realScale in ipairs({1,1.5,2}) do
     assertReadingBounds();assertOnscreen('compact restore')
   end
 end
+-- One burst must not reflow on every pointer event. Drop commits the last
+-- requested width even if the throttle suppressed its preview.
+do
+  fresh()
+  local oldClock=common.GetLocalDateTimeMs
+  common.GetLocalDateTimeMs=function() return 1796083200000 end
+  pickResize(100,120)
+  local width=mainForm.placement.sizeX
+  local scale=converter.realSizeX/converter.fullVirtualSizeX
+  events.EVENT_DND_DRAG_TO{srcId=78,posX=100-20*scale,posY=120}
+  assert(mainForm.placement.sizeX==width-20,'first resize preview was delayed')
+  events.EVENT_DND_DRAG_TO{srcId=78,posX=100-60*scale,posY=120}
+  assert(mainForm.placement.sizeX==width-20,'rapid resize reflowed twice')
+  events.EVENT_DND_DROP_ATTEMPT{srcId=78}
+  assert(mainForm.placement.sizeX==width-60 and saved.windowWidth==width-60,'throttled drop lost final size')
+  common.GetLocalDateTimeMs=oldClock
+end
 fresh();resize(490,320)
 
 -- Cancel reverts the visible dimensions, font and persisted preferences.
@@ -693,12 +710,12 @@ for _,name in ipairs({'Settings','Compose'}) do
   click(name);assertOnscreen(name..' open');assertResizeAffordance()
   local w=mainForm.children
   if name=='Settings' then
-    for _,item in ipairs({'SettingsTitle','SettingsHint','FontLabel','FontValue','DisplayLabel','ThemeLabel','SettingsFooter','FontDown','FontUp','Original','Nickname','Timestamp','Channel','ThemeSelect','ReaderOpacity','Restore','Refresh'}) do within(item,w.SettingsPanel.placement) end
+    for _,item in ipairs({'ShowInput','SettingsTitle','SettingsHint','FontLabel','FontValue','DisplayLabel','ThemeLabel','SettingsFooter','FontDown','FontUp','Original','Nickname','Timestamp','Channel','ThemeSelect','ReaderOpacity','Restore','Refresh'}) do within(item,w.SettingsPanel.placement) end
     assert(w.ReaderOpacity.visible,'resized settings lost the background opacity control')
     assert(fontSize('SettingsTitle')>=18 and fontSize('SettingsHint')>=14 and fontSize('SettingsFooter')>=14,'resized settings text is too small')
     separate('FontDown','FontValue');separate('FontValue','FontUp');separate('Original','Nickname');separate('Timestamp','Channel')
     separate('ThemeSelect','Restore');separate('Restore','Refresh')
-    for _,item in ipairs({'FontDown','FontValue','FontUp','Original','Nickname','Timestamp','Channel','ThemeSelect','Routine','Restore','Refresh','SettingsFooter'}) do separate('ReaderOpacity',item) end
+    for _,item in ipairs({'ShowInput','FontDown','FontValue','FontUp','Original','Nickname','Timestamp','Channel','ThemeSelect','Routine','Restore','Refresh','SettingsFooter'}) do separate('ReaderOpacity',item) end
   else
     for _,item in ipairs({'ComposeTitle','ComposeInput','ComposeRu','ComposeEn','ComposeTranslate','ComposeCancel','ComposeFooter','ComposeState'}) do within(item,w.ComposePanel.placement) end
     assert(w.ComposeInput.placement.sizeY>20,'scaled composer input unusable')
@@ -989,11 +1006,11 @@ for _,viewport in ipairs({{600,320,1},{600,320,2},{480,300,1}}) do
   for _,name in ipairs({'Settings','Compose'}) do
     click(name);assertOnscreen('small '..name);assertResizeAffordance()
     local panel=mainForm.children[name=='Settings' and 'SettingsPanel' or 'ComposePanel'].placement
-    local controls=name=='Settings' and {'FontDown','FontValue','FontUp','Original','Nickname','Timestamp','Channel','ThemeSelect','ReaderOpacity','Restore','Refresh'} or {'ComposeInput','ComposeRu','ComposeEn','ComposeTranslate','ComposeState','ComposeFooter'}
+    local controls=name=='Settings' and {'ShowInput','FontDown','FontValue','FontUp','Original','Nickname','Timestamp','Channel','ThemeSelect','ReaderOpacity','Restore','Refresh'} or {'ComposeInput','ComposeRu','ComposeEn','ComposeTranslate','ComposeState','ComposeFooter'}
     for _,item in ipairs(controls) do within(item,panel) end
     if name=='Settings' then
       assert(mainForm.children.ReaderOpacity.visible,'small settings hid background opacity')
-      for _,item in ipairs({'FontDown','FontValue','FontUp','Original','Nickname','Timestamp','Channel','ThemeSelect','Routine','Restore','Refresh','SettingsFooter'}) do separate('ReaderOpacity',item) end
+      for _,item in ipairs({'ShowInput','FontDown','FontValue','FontUp','Original','Nickname','Timestamp','Channel','ThemeSelect','Routine','Restore','Refresh','SettingsFooter'}) do separate('ReaderOpacity',item) end
       click('ThemeSelect');assertOnscreen('small theme dropdown')
       local menu=mainForm.children.ThemeMenuPanel
       assert(menu.visible,'small-screen theme dropdown did not open')
@@ -1071,6 +1088,7 @@ resize(490,180)
 saved.clearedIds={'preserved'};saved.remoteRevision=123;reload()
 click('Settings');click('Restore');click('Settings')
 assert(saved.windowWidth==nil and saved.windowHeight==nil and saved.fontSize==22,'restore retained custom size/font')
+assert(saved.showInput==false and not mainForm.children.ComposeInput.visible,'restore did not return to monitor mode')
 assert(saved.clearedIds[1]=='preserved' and saved.remoteRevision==123,'restore discarded clear markers/remote revision')
 approx(mainForm.placement.sizeX,700,'default width after restore');assert(fontSize('Line1')==22,'default font after restore')
 

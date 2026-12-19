@@ -93,9 +93,54 @@ local function lastRequest()
   for i=#logs,1,-1 do if logs[i]:find('CBRETURN|COMPOSE|',1,true)==1 then return logs[i] end end
 end
 CBReturnData={revision='active_revision',capture=true,assistantConnected=true,publishedAtMs=fixtureNow,gamePublishedAtMs=fixtureNow,gameClockConfirmed=true,auto=true,refreshSeconds=3,rows={}}
+-- Monitor mode defaults to a hidden native editor, including legacy or
+-- malformed preferences. Explicit actions may expose it without opting in.
+saved=nil
+reload(true)
+assert(not mainForm.children.ComposePanel.visible and not mainForm.children.ComposeInput.visible,'new role did not default to monitor mode')
+for _,invalid in ipairs({'false',1,{}}) do
+  saved={showInput=invalid};reload(false)
+  assert(saved.showInput==false and not mainForm.children.ComposeInput.visible,'nonboolean input preference enabled the editor')
+end
+click('Compose');text(__CHINESE__)
+local owner=mainForm.children.ComposeInput
+owner:SetFocus(true)
+assert(owner.visible and saved.showInput==false,'temporary Compose changed the persistent input preference')
+click('Compose')
+assert(not owner.visible and not owner.focus and owner:GetText()==__CHINESE__ and CBReturnComposeMemory.text==__CHINESE__,'closing temporary input lost its draft or retained keyboard focus')
+assert(requestCount()==0 and fills==0 and sends==0,'visibility changes submitted or sent a draft')
+saved.windowWidth=700;saved.windowHeight=500;reload(false)
+local hiddenFooter=mainForm.children.Page.placement.posY
+click('Settings');click('ShowInput')
+assert(saved.showInput==true and mainForm.children.ShowInput.values.button_label:sub(1,4)=='[+] ','input toggle did not persist or show its selected state')
+click('Settings')
+assert(mainForm.children.ComposeInput.visible and mainForm.children.ComposeInput:GetText()==__CHINESE__,'enabling input lost the existing draft')
+assert(mainForm.children.Page.placement.posY<hiddenFooter,'enabling input did not reserve space below history')
+reload(false)
+assert(saved.showInput==true and mainForm.children.ComposeInput.visible and mainForm.children.ComposeInput:GetText()==__CHINESE__,'enabled input preference or temporary draft was lost on reload')
+owner=mainForm.children.ComposeInput;owner:SetFocus(true)
+click('Settings');click('ShowInput');click('Settings')
+assert(saved.showInput==false and not owner.visible and not owner.focus and owner:GetText()==__CHINESE__,'disabling input lost a draft or left an invisible focused editor')
+assert(mainForm.children.Page.placement.posY==hiddenFooter,'monitor mode retained empty composer reservation')
+reload(false)
+assert(saved.showInput==false and not mainForm.children.ComposeInput.visible and mainForm.children.ComposeInput:GetText()==__CHINESE__,'disabled input preference or source was lost on reload')
+-- A hidden pending request keeps its identity and is reachable through the
+-- explicit temporary editor, without retransmission or opt-in changes.
+click('Compose');click('ComposeTranslate')
+local hiddenPending=store.LB_Allods_ChatBridgeCompose.pendingId
+assert(hiddenPending and requestCount()==1,'temporary editor could not submit its explicit request')
+click('Compose')
+assert(not mainForm.children.ComposeInput.visible and store.LB_Allods_ChatBridgeCompose.pendingId==hiddenPending,'hiding editor cancelled or replaced a pending request')
+click('Compose')
+assert(mainForm.children.ComposeInput.visible and not mainForm.children.ComposeInput.enabled and store.LB_Allods_ChatBridgeCompose.pendingId==hiddenPending and requestCount()==1 and saved.showInput==false,'reopening hidden pending request changed identity, retransmitted or enabled the preference')
+click('ComposeCancel');click('Compose')
+assert(not mainForm.children.ComposeInput.visible and not store.LB_Allods_ChatBridgeCompose.pendingId and fills==0 and sends==0,'temporary pending editor did not return safely to monitor mode')
+-- Preserve the established always-on geometry checks as an explicit opt-in.
+saved.showInput=true;saved.theme='native';saved.windowWidth=nil;saved.windowHeight=nil
+store.LB_Allods_ChatBridgeCompose=nil;logs={}
 reload(true)
 local baseHeight=mainForm.placement.sizeY
-assert(mainForm.children.Compose.visible and mainForm.children.ComposePanel.visible and mainForm.children.ComposeInput.visible and not mainForm.children.ComposeTitle.visible,'bottom composer is not mounted in compact mode by default')
+assert(mainForm.children.Compose.visible and mainForm.children.ComposePanel.visible and mainForm.children.ComposeInput.visible and not mainForm.children.ComposeTitle.visible,'opted-in bottom composer is not mounted in compact mode')
 assert(mainForm.children.Compose.variantResets,'composition fixture did not apply static variant labels')
 assert(mainForm.children.Compose.values.button_label==__COMPOSE_CLOSED__,'collapsed composer label lost after skin selection')
 click('Compose')
@@ -305,6 +350,7 @@ assert(requestCount()==beforeLoss and mainForm.children.ComposeInput:GetText()==
 text(__SECOND__);click('ComposeTranslate');assert(store.LB_Allods_ChatBridgeCompose.pendingId,'current VM could not explicitly submit without optional game clocks')
 reload(true);assert(not store.LB_Allods_ChatBridgeCompose.pendingId and mainForm.children.ComposeInput.enabled,'unknown-login fresh VM retained a fill-capable pending')
 assert(fills==3 and sends==0,'stale/restart/log failure path filled or sent chat')
+print('PASS: default/legacy monitor mode, boolean validation, visibility preference reload, reclaimed history height, transient draft/focus preservation, temporary Compose and pending identity without retransmission or native sends')
 print('PASS: Q03-Q06 ordered cancel A/B late fill=0, live fill=1, sends=0; stale connection remains editable; helper replacement releases pending, explicit retry only; log false is failure')
 print('PASS: independent live feed polls preserve editor identity/focus and unsubmitted source without translation, fill or send; collapsed native editor, safe CP936 1500/3000 limits, explicit RU/EN request, active revision, durable 128-bit counter/readback, no Enter send, duplicate suppression, fresh-VM source restore, stale reply isolation, cancel/late-draft suppression with precise association and independent EXE drafts, denied config, counter carry/exhaustion, pause and timeout without automatic resend')
 '''
@@ -329,7 +375,7 @@ def main():
         assert edit.findtext('ReactionChanged') == 'compose_changed'
         for tag in ('Cursor1Layer', 'Cursor2Layer', 'selectionLayer', 'BackLayer'):
             assert (addon / edit.find(tag).attrib['href']).is_file()
-        for name in ('Compose', 'ComposeRu', 'ComposeEn', 'ComposeTranslate', 'ComposeCancel'):
+        for name in ('Compose', 'ComposeRu', 'ComposeEn', 'ComposeTranslate', 'ComposeCancel', 'ShowInput'):
             button = ET.parse(addon / (name + '.(WidgetButton).xdb')).getroot()
             for state in ('StateNormal', 'StatePushed'):
                 assert button.find('Variants/Item/' + state + '/LayerMain') is not None

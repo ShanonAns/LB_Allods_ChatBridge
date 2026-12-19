@@ -157,6 +157,10 @@ widget=function(name,children,variantLabels,textTag,metadata)
   function w:CreateWidgetByDesc(value) return widget(value) end
   function w:AddChild(child) self.children[child.name]=child;child.parent=self;child:Layout() end
   function w:SetPlacementPlain(value)
+    if self.name=='__Button' and (value.sizeY or value.posY) then
+      self.forbiddenPlacement=true
+      error('Change placementY for this widget is prohibited')
+    end
     -- The SDK accepts full or partial WidgetPlacement tables. An unchanged
     -- resource sizing value may round-trip from GetPlacementPlain; it is not
     -- a runtime mode change. Validate first, then ignore these read-only keys.

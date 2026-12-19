@@ -2,9 +2,29 @@
 -- DND signatures and event payloads follow the game's ModdingDocuments.
 local ADDON_VERSION="__ADDON_VERSION__"
 local data = CBReturnData or {revision="empty",rows={},capture=false,auto=false,channelRevision=0,observedChannels={},hiddenChannels={}}
-local function bytes(hex)
-  if type(hex)~="string" or #hex>16000 or #hex%2~=0 or hex:find("[^%x]") then return "" end
-  return (hex:gsub("%x%x",function(c) return string.char(tonumber(c,16)) end))
+-- Reuse decoded CP936 across layouts. Bound both retained text and key count
+-- even when a long session keeps replacing the entire history.
+local bytes
+do
+  local decoded,keys={},{}
+  local head,count,used=1,0,0
+  local limit=4096
+  local function decodePair(pair) return string.char(tonumber(pair,16)) end
+  bytes=function(hex)
+    if type(hex)~="string" or #hex==0 or #hex>16000 or #hex%2~=0 then return "" end
+    local hit=decoded[hex]
+    if hit then return hit end
+    if hex:find("[^%x]") then return "" end
+    local value=hex:gsub("%x%x",decodePair)
+    while count>=limit or used+#hex>524288 do
+      local oldest=keys[head]
+      decoded[oldest]=nil;keys[head]=nil;used=used-#oldest
+      head=head%limit+1;count=count-1
+    end
+    keys[(head+count-1)%limit+1]=hex
+    decoded[hex]=value;used=used+#hex;count=count+1
+    return value
+  end
 end
 local function ws(s) return userMods.ToWString(s) end
 -- Drafts use the same CP936 contract as reader text. GBK includes Cyrillic;
@@ -40,7 +60,7 @@ function preferenceConfig.write(section,value)
 end
 -- Twice the 80-row history window; IDs only, never private message text.
 local MAX_CLEARED_IDS=math.max(160,math.min(640,(tonumber(data.historyLimit) or 80)*2))
-local settings={fontSize=22,showOriginal=true,showNickname=true,showTimestamp=false,showChannel=true,theme="graphite",displayVersion=5,inlineVersion=1,clearedIds={},partX=0.02,partY=0.12,remoteRevision=0,highlightRevision=0,highlightEnabled=false,highlightKeywords={},highlightColor="gold",view="all",showRoutine=false,viewVersion=1,compact=false,provider="mymemory"}
+local settings={fontSize=22,showOriginal=true,showNickname=true,showTimestamp=false,showChannel=true,showInput=false,theme="graphite",skin="obsidian",displayVersion=5,inlineVersion=1,clearedIds={},partX=0.02,partY=0.12,remoteRevision=0,highlightRevision=0,highlightEnabled=false,highlightKeywords={},highlightColor="gold",view="all",showRoutine=false,viewVersion=1,compact=false,provider="mymemory"}
 local providerIds={"mymemory","google","free","deepseek"}
 local providerNames={mymemory="MyMemory",google="Google",free="Pollinations AI",deepseek="DeepSeek"}
 local function validProvider(value) return type(value)=="string" and providerNames[value]~=nil end
@@ -104,6 +124,13 @@ local themeOrder={
 }
 local themeButtons={}
 for _,theme in ipairs(themeOrder) do themeButtons[theme.button]=theme.key end
+themeOrder.skins={
+  {key="obsidian",title="D0C7BDE7EAD7CAAF"},
+  {key="gilded",title="C8F8C5B5CCD8F6CCBDF0"},
+  {key="hud",title="CEDEBDE7485544"},
+  {key="rail",title="D7F3B2E0B7D6C0B8"},
+}
+themeOrder.skinPanels={"SkinGildedPanel","SkinHudPanel","SkinObsidianBar","SkinGildedBar","SkinRailBar","SkinDividerH","SkinDividerV"}
 local themeUi={
   native={accent="0xFFE6D3A0",muted="0xFFB7B2A8",original="0xFFAAA79F"},
   warm={accent="0xFFFFC766",muted="0xFFE7B979",original="0xFFC7A579",buttonText="0xFF241E19"},
@@ -130,6 +157,7 @@ local function loadSettings(source)
   if type(source.showNickname)=="boolean" then settings.showNickname=source.showNickname end
   if type(source.showTimestamp)=="boolean" then settings.showTimestamp=source.showTimestamp end
   if type(source.showChannel)=="boolean" then settings.showChannel=source.showChannel end
+  if type(source.showInput)=="boolean" then settings.showInput=source.showInput end
   if type(source.compact)=="boolean" then settings.compact=source.compact end
   if validProvider(source.provider) then settings.provider=source.provider end
   if validProvider(source.providerCycleCursor) then settings.providerCycleCursor=source.providerCycleCursor end
@@ -154,6 +182,7 @@ local function loadSettings(source)
   if type(source.theme)=="string" and themeUi[source.theme] then
     settings.theme=source.theme=="native" and source.displayVersion~=5 and "graphite" or source.theme
   end
+  if source.skin=="obsidian" or source.skin=="gilded" or source.skin=="hud" or source.skin=="rail" then settings.skin=source.skin end
   if source.viewVersion==1 and readingKeys[source.view] then settings.view=source.view end
   if type(source.showRoutine)=="boolean" then settings.showRoutine=source.showRoutine end
   if type(source.clearedIds)=="table" then
@@ -206,7 +235,7 @@ if type(declareGlobal)=="function" then pcall(declareGlobal,"CBReturnItemIconMem
 local function composeId(value)
   return type(value)=="string" and #value==32 and not value:find("[^%x]")
 end
-local compose={open=false,docked=true,language="ru",counter={0,0,0,0},pendingId=nil,lastId=nil,cancelledId=nil,state=nil,elapsed=0,pendingSession=nil,acknowledged=false}
+local compose={open=false,language="ru",counter={0,0,0,0},pendingId=nil,lastId=nil,cancelledId=nil,state=nil,elapsed=0,pendingSession=nil,acknowledged=false}
 local composeConfigOk,composeSaved=pcall(userMods.GetGlobalConfigSection,COMPOSE_SECTION)
 if composeConfigOk and type(composeSaved)=="table" then
   compose.open=composeSaved.open==true
@@ -528,13 +557,13 @@ if readOk and saved==nil then
     local oldOk,old=pcall(userMods.GetGlobalConfigSection,section)
     if oldOk and type(old)=="table" then
       saved={}
-      for _,name in ipairs({"fontSize","showOriginal","showNickname","showTimestamp","showChannel","theme","displayVersion","inlineVersion","partX","partY","view","showRoutine","viewVersion","windowWidth","windowHeight"}) do saved[name]=old[name] end
+      for _,name in ipairs({"fontSize","showOriginal","showNickname","showTimestamp","showChannel","showInput","theme","displayVersion","inlineVersion","partX","partY","view","showRoutine","viewVersion","windowWidth","windowHeight"}) do saved[name]=old[name] end
       settingsMigrated=true;break
     end
   end
 end
 if readOk and type(saved)=="table" then
-  loadSettings(saved);settingsMigrated=settingsMigrated or saved.displayVersion~=5 or saved.inlineVersion~=1 or saved.showNickname==nil or saved.showTimestamp==nil or saved.showChannel==nil or saved.theme==nil or saved.viewVersion~=1 or not readingKeys[saved.view] or saved.showRoutine==nil or saved.showCombat~=nil
+  loadSettings(saved);settingsMigrated=settingsMigrated or saved.displayVersion~=5 or saved.inlineVersion~=1 or saved.showNickname==nil or saved.showTimestamp==nil or saved.showChannel==nil or type(saved.showInput)~="boolean" or saved.theme==nil or saved.viewVersion~=1 or not readingKeys[saved.view] or saved.showRoutine==nil or saved.showCombat~=nil
   if saved.density~=nil or saved.wide~=nil or saved.hiddenChannels~=nil or saved.pendingChannels~=nil then settingsMigrated=true end
 end
 -- An EXE preview changes the game font only on an explicit newer choice.
@@ -561,8 +590,8 @@ local function saveSettings()
   -- The game's display section is an allowlisted UI preference store.
   -- Highlight terms are published by the helper and must never leak here.
   local clean={
-    fontSize=settings.fontSize,showOriginal=settings.showOriginal,showNickname=settings.showNickname,showTimestamp=settings.showTimestamp,showChannel=settings.showChannel,
-    theme=settings.theme,displayVersion=settings.displayVersion,partX=settings.partX,partY=settings.partY,
+    fontSize=settings.fontSize,showOriginal=settings.showOriginal,showNickname=settings.showNickname,showTimestamp=settings.showTimestamp,showChannel=settings.showChannel,showInput=settings.showInput,
+    theme=settings.theme,skin=settings.skin,displayVersion=settings.displayVersion,partX=settings.partX,partY=settings.partY,
     compact=settings.compact,provider=settings.provider,providerCycleCursor=settings.providerCycleCursor,providerRequested=settings.providerRequested,
     providerRequestRevision=settings.providerRequestRevision,providerRequestId=settings.providerRequestId,providerRequestElapsed=settings.providerRequestElapsed,
     providerRequestStartedAtMs=settings.providerRequestStartedAtMs,providerNotice=settings.providerNotice,providerNoticeContext=settings.providerNoticeContext,
@@ -635,7 +664,7 @@ local function formatTimestamp(value)
   local ok,text=pcall(osLib.date,"%H:%M",math.floor(value/1000))
   return ok and type(text)=="string" and text or ""
 end
-local function syncScrollBar(trackHeight,totalRows,position)
+local function syncScrollBar(position)
   local bar=child("ScrollBar")
   if not bar then scrollSlider=nil;return end
   local ok,slider=pcall(function() return bar:GetChildUnchecked("__Slider",false) end)
@@ -643,19 +672,8 @@ local function syncScrollBar(trackHeight,totalRows,position)
   if not scrollSlider then return end
   scrollPosition=math.max(0,math.min(maxScrollOffset,position))
   scrollSyncing=true
-  pcall(function()
-    -- __Slider and __Button are native instances, not sibling form widgets.
-    -- The template stretches the track with its parent on both axes. Only
-    -- change the thumb size; leave its moving-axis position to the slider.
-    local thumb=scrollSlider:GetChildUnchecked("__Button",false)
-    if thumb then
-      local height=math.max(1,math.floor(trackHeight*layoutScale+0.5))
-      local minimum=math.min(math.max(1,math.floor(height/2)),math.max(1,math.floor(24*layoutScale+0.5)))
-      local fraction=math.min(1,pageRows/math.max(1,totalRows))
-      thumb:SetPlacementPlain{sizeY=math.min(height,math.max(minimum,math.floor(height*fraction+0.5)))}
-    end
-  end)
-  -- Optional thumb customization must not disable native scrolling.
+  -- Native slider owns both the height and Y position of its button.
+  -- Even a protected sizeY write increments the client error counter.
   pcall(scrollSlider.SetStepsCount,scrollSlider,math.max(0,maxScrollOffset))
   pcall(scrollSlider.SetPos,scrollSlider,scrollPosition)
   scrollSyncing=false
@@ -688,12 +706,21 @@ local function screen()
     and value.fullVirtualSizeY>0 and value.realSizeX>0 and value.realSizeY>0 then return value end
   return {fullVirtualSizeX=1920,fullVirtualSizeY=1080,realSizeX=1920,realSizeY=1080}
 end
-local function place(w,x,y,width,height)
-  if w then
+-- Child placements are absolute and owned by this form. The drag system
+-- can move the form itself, so always submit its placement.
+local place
+do
+  local previous=setmetatable({},{__mode="k"})
+  place=function(w,x,y,width,height)
+    if not w then return end
     local scale=w==mainForm and 1 or layoutScale
-    pcall(function() w:SetPlacementPlain{
-      posX=math.floor(x*scale+0.5),posY=math.floor(y*scale+0.5),
-      sizeX=math.max(1,math.floor(width*scale+0.5)),sizeY=math.max(1,math.floor(height*scale+0.5))} end)
+    local px,py=math.floor(x*scale+0.5),math.floor(y*scale+0.5)
+    local sx,sy=math.max(1,math.floor(width*scale+0.5)),math.max(1,math.floor(height*scale+0.5))
+    local old=previous[w]
+    if old and old.posX==px and old.posY==py and old.sizeX==sx and old.sizeY==sy then return end
+    local rect={posX=px,posY=py,sizeX=sx,sizeY=sy}
+    local ok,result=pcall(w.SetPlacementPlain,w,rect)
+    if w~=mainForm then previous[w]=ok and result~=false and rect or nil end
   end
 end
 local function scaledFont(size) return math.max(8,math.floor(size*layoutScale+0.5)) end
@@ -2148,14 +2175,14 @@ local function updateStatus(force)
   local inlineVisible=not settings.compact and not (reader and reader.tight)
   local changed=text~=lastStatusText or color~=lastStatusColor or font~=lastStatusFont
     or reader and reader.statusInlineVisible~=inlineVisible
-  local names={"Status","Status2","Status3","Status4","Status5","Status6","Status7","Status8"}
-  for index,name in ipairs(names) do
-    local widget=child(name)
-    local value=lines[index]
-    if value and value~="" then
-      if changed and inlineVisible then label(name,value,12,color) end
-      if widget then widget:Show(inlineVisible) end
-    elseif widget then widget:Show(false) end
+  if changed or force then
+    for index,name in ipairs({"Status","Status2","Status3","Status4","Status5","Status6","Status7","Status8"}) do
+      local widget=child(name)
+      local value=lines[index]
+      local visible=inlineVisible and value~=nil and value~=""
+      if visible then label(name,value,12,color) end
+      if widget then widget:Show(visible) end
+    end
   end
   if reader then
     reader.statusInlineVisible=inlineVisible
@@ -2275,7 +2302,8 @@ function reader.switchConversation(peer,reply)
   reader.replyContext=reply
   reader.peer=selected;reader.conversationPeer=selected~=nil;reader.filter=selected and "whisper" or "all"
   settings.view=selected and "players" or "all";settingsOpen=false;themeMenuOpen=false;settings.compact=false
-  compose.docked=true;reader.restore=false;page=nil;pageStart=nil;scrollOffset=0
+  if not settings.showInput then compose.open=true end
+  reader.restore=false;page=nil;pageStart=nil;scrollOffset=0
   reader.notice="";reader.save();saveCompose();saveSettings();render();return true
 end
 function reader.conversationList()
@@ -3317,6 +3345,28 @@ function reader.drawHeader(actualWidth,header,colors)
   local compactX=actualWidth-inset-cell
   local moreX=compactX-gap-more
   local clearX=moreX-gap-cell
+  if reader.hudActive then
+    local hudStatus=narrow and 50 or 62
+    local hudUnread=header.unreadVisible and math.min(unread,narrow and 44 or 56) or 0
+    local hudCell=narrow and 34 or 42
+    local hudSpeak=narrow and 34 or 44
+    local hudMore=math.max(hudCell,(reader.storageOk==false and 3 or 2)*flatFont+4)
+    compactX=actualWidth-inset-hudCell
+    moreX=compactX-gap-hudMore
+    clearX=moreX-gap-hudCell
+    local hudSpeakX=clearX-gap-hudSpeak
+    slot("ReaderStatus",inset,hudStatus)
+    slot("ReaderUnread",inset+hudStatus+gap,math.max(1,hudUnread))
+    slot("Compose",hudSpeakX,hudSpeak);slot("Clear",clearX,hudCell);slot("ReaderTools",moreX,hudMore);slot("Compact",compactX,hudCell)
+    button("Compose",bytes(compose.open and "B9D8B1D5" or "B7A2D1D4"),true)
+    button("Clear",bytes("C7E5C6C1"),not reader.dialog or reader.dialog=="tools")
+    local midLeft=inset+hudStatus+gap+(hudUnread>0 and hudUnread+gap or 0)
+    local midRight=hudSpeakX-gap
+    reader.hudMidX=midLeft/scale;reader.hudMidW=math.max(80/scale,(midRight-midLeft)/scale)
+    slot("DragHandle",inset,actualWidth-2*inset)
+    local sub=child("BrandSubtitle");if sub then sub:Show(false) end
+    return
+  end
   slot("ReaderStatus",inset,status);slot("ReaderUnread",unreadX,unread)
   slot("Compose",speakX,speak);slot("Clear",clearX,cell);slot("ReaderTools",moreX,more);slot("Compact",compactX,cell)
   button("Compose",bytes(compose.open and "B9D8B1D5" or "B7A2D1D4"),true)
@@ -3354,15 +3404,36 @@ function reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
   local moreX=width-12-utilityWidth
   local searchX=moreX-gap-utilityWidth
   if reader.tight then
-    toolY=40/layoutScale
-    local cell=(width-24/layoutScale-3*gap)/4
-    for index,name in ipairs(shortcuts) do
-      shortcutX[index]=12/layoutScale+(index-1)*(cell+gap);shortcutWidths[index]=cell
-      place(child(name),shortcutX[index],toolY,cell,rowHeight)
-      button(name,nil,visible and index~=1)
-    end
     local advanced=reader.query~="" or reader.peer~=nil or reader.filter=="custom" or reader.currentOnly or settings.view~="all" and settings.view~="players"
-    place(child("ViewAll"),shortcutX[1],toolY,cell,rowHeight);button("ViewAll",bytes(advanced and "CDCBB3F6C9B8D1A1" or "D7DBBACF"),visible)
+    if reader.hudActive and reader.hudMidX and reader.hudMidW then
+      toolY=4/layoutScale
+      local hudGap=3/layoutScale
+      local cell=math.max(24/layoutScale,(reader.hudMidW-3*hudGap)/4)
+      for index,name in ipairs(shortcuts) do
+        shortcutX[index]=reader.hudMidX+(index-1)*(cell+hudGap);shortcutWidths[index]=cell
+        place(child(name),shortcutX[index],toolY,cell,rowHeight)
+        button(name,nil,visible and index~=1)
+      end
+      place(child("ViewAll"),shortcutX[1],toolY,cell,rowHeight);button("ViewAll",bytes(advanced and "CDCBB3F6C9B8D1A1" or "D7DBBACF"),visible)
+    elseif reader.railActive then
+      local railX=10/layoutScale;local railW=60/layoutScale;local railH=28/layoutScale;local railStep=34/layoutScale
+      toolY=44/layoutScale
+      for index,name in ipairs(shortcuts) do
+        shortcutX[index]=railX;shortcutWidths[index]=railW
+        place(child(name),railX,toolY+(index-1)*railStep,railW,railH)
+        button(name,nil,visible and index~=1)
+      end
+      place(child("ViewAll"),railX,toolY,railW,railH);button("ViewAll",bytes(advanced and "CDCBB3F6C9B8D1A1" or "D7DBBACF"),visible)
+    else
+      toolY=40/layoutScale
+      local cell=(width-24/layoutScale-3*gap)/4
+      for index,name in ipairs(shortcuts) do
+        shortcutX[index]=12/layoutScale+(index-1)*(cell+gap);shortcutWidths[index]=cell
+        place(child(name),shortcutX[index],toolY,cell,rowHeight)
+        button(name,nil,visible and index~=1)
+      end
+      place(child("ViewAll"),shortcutX[1],toolY,cell,rowHeight);button("ViewAll",bytes(advanced and "CDCBB3F6C9B8D1A1" or "D7DBBACF"),visible)
+    end
     button("ReaderAllChannels",nil,false);button("ReaderSearch",nil,false)
     button("ReaderTools",bytes("B8FCB6E0"),not settings.compact)
   else
@@ -3379,9 +3450,14 @@ function reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
   end
   local selectedChannel=reader.filter=="whisper" and 4 or reader.filter=="guild" and 3 or reader.filter=="party" and 2 or 1
   local activeChannel=child("ActiveChannelTab")
-  place(activeChannel,shortcutX[selectedChannel]+8,toolY+rowHeight-2,shortcutWidths[selectedChannel]-16,2)
+  if reader.railActive then
+    place(activeChannel,7/layoutScale,44/layoutScale+(selectedChannel-1)*34/layoutScale+4/layoutScale,3/layoutScale,20/layoutScale)
+  else
+    place(activeChannel,shortcutX[selectedChannel]+8,toolY+rowHeight-2,shortcutWidths[selectedChannel]-16,2)
+  end
   if activeChannel then activeChannel:Show(visible) end
   for _,theme in ipairs(themeOrder) do local w=child(theme.prefix.."ReaderPanel");if w then pcall(function() w:SetFade(reader.opacity) end) end end
+  for _,name in ipairs({"SkinGildedPanel","SkinHudPanel"}) do local w=child(name);if w then pcall(function() w:SetFade(name=="SkinHudPanel" and math.min(reader.opacity,0.88) or reader.opacity) end) end end
   for _,name in ipairs({"DragHandle","ResizeHandle"}) do local w=child(name);if w then pcall(function() w:SetTransparentInput(reader.locked) end) end end
   local modalNames={"ReaderTitle","ReaderHint","ReaderInput","ReaderApply","ReaderClose","ReaderCopyOriginal","ReaderCopyTranslation","ReaderCopyBoth","ReaderCopyName","ReaderOriginal","ReaderReply","ReaderPeer","ReaderFriend","ReaderIgnore","ReaderInvite","ReaderLock","ReaderSession","ReaderHelp","ReaderReset","ReaderConversations","ReaderPublicDraft","ReaderConversationsPrev","ReaderConversationsNext","ReaderConversation1","ReaderConversation2","ReaderConversation3","ReaderConversation4","ReaderConversation5","ReaderConversation6"}
   for _,name in ipairs(modalNames) do local w=child(name);if w then w:Show(false) end end
@@ -3651,6 +3727,9 @@ render=function()
   local availableHeight=space.fullVirtualSizeY/layoutScale
   -- All frame sizes share the same two-row navigation.
   reader.tight=reader.features.tightLayout==true
+  reader.hudActive=settings.skin=="hud" and reader.tight and not settings.compact and not settingsOpen and not reader.dialog and actualWidth>=420
+  reader.railActive=settings.skin=="rail" and reader.tight and not settings.compact and not settingsOpen and not reader.dialog and actualWidth>=480
+  reader.hudMidX=nil;reader.hudMidW=nil
   -- Narrow reading spends less height on navigation, never on smaller text.
   local readingFont=math.max(settings.fontSize,scaledFont(settings.fontSize))
   local textLineHeight=math.max(settings.fontSize,itemIcons.lineStep(readingFont,space)/layoutScale)
@@ -3663,11 +3742,11 @@ render=function()
   local composeStatusHeight=math.max(20,composeStatusLines*(uiTextSize(12)+5))
   local composeFooterHeight=math.max(20,composeFooterLines*(uiTextSize(12)+5))
   local messageMenu=reader.dialog=="message"
-  local dockVisible=compose.docked and not settings.compact and not settingsOpen and not reader.dialog
+  local dockVisible=(settings.showInput or compose.open) and not settings.compact and not settingsOpen and not reader.dialog
   local compactContext=compose.contextNotice or compose.state and composeStatus:match("^[^\n]+")
     or reader.replyContext and reader.composeContext() or nil
   local composeCardHeight=compose.open and 146+composeStatusHeight+composeFooterHeight or 82/layoutScale
-  local reserveDock=dockVisible or messageMenu and compose.docked and not settings.compact and not settingsOpen
+  local reserveDock=dockVisible or messageMenu and settings.showInput and not settings.compact and not settingsOpen
   local composeReserve=reserveDock and composeCardHeight+12/layoutScale or 0
   local serviceText=providerControl.alert()
   local serviceLines,serviceCount="",0
@@ -3731,8 +3810,8 @@ render=function()
   local settingsLayout=settingsGeometry(width,serviceReserve,availableHeight,menuVisible)
   local menuBottom=settingsLayout.menuBottom
   local barRowHeight=math.max(30,30/layoutScale)
-  local filterReserve=settingsOpen and 0 or reader.tight and 36/layoutScale or 2*barRowHeight+(compactStatus and 14 or 22)/layoutScale-2
-  local contentY=settingsOpen and settingsLayout.contentY or reader.tight and 46/layoutScale+barRowHeight or 60+serviceReserve+filterReserve
+  local filterReserve=settingsOpen and 0 or (reader.hudActive or reader.railActive) and 0 or reader.tight and 36/layoutScale or 2*barRowHeight+(compactStatus and 14 or 22)/layoutScale-2
+  local contentY=settingsOpen and settingsLayout.contentY or (reader.hudActive or reader.railActive) and 40/layoutScale or reader.tight and 46/layoutScale+barRowHeight or 60+serviceReserve+filterReserve
   local requestedHeight=customSize and number(settings.windowHeight,300,160*layoutScale,space.fullVirtualSizeY)/layoutScale
     or availableHeight
   local minimumHeight=contentY+2*textLineHeight+footerReserve+composeReserve
@@ -3752,10 +3831,11 @@ render=function()
   -- another fraction of each row on lower device/interface scale ratios.
   -- Keep a small pixel margin at the right edge. All widths use the same
   -- font/coordinate conversion at every size; there is no narrow-only cutoff.
-  local columns=itemIcons.textColumns(width-54-actionWidth-6/layoutScale,readingFont/layoutScale)
+  local streamLeft=reader.railActive and 82/layoutScale or 12
+  local columns=itemIcons.textColumns(width-streamLeft-42-actionWidth-6/layoutScale,readingFont/layoutScale)
   local rows=reader.rows and reader.rows() or data.rows or {}
   reader.mentionName=reader.avatarName()
-  local generation=reader.signature({columns,readingFont,layoutScale,settings.showOriginal,settings.theme,settings.highlightEnabled,settings.highlightRevision,settings.highlightColor,reader.currentSession or "",reader.mentionName})
+  local generation=reader.signature({columns,readingFont,layoutScale,settings.showOriginal,settings.theme,settings.skin,settings.highlightEnabled,settings.highlightRevision,settings.highlightColor,reader.currentSession or "",reader.mentionName})
   if reader.layoutGeneration~=generation then reader.layoutCache={};reader.separatorCache={};reader.dividerPieces=nil;reader.layoutGeneration=generation end
   reader.layoutCache=reader.layoutCache or {}
   reader.separatorCache=reader.separatorCache or {}
@@ -3986,6 +4066,25 @@ render=function()
   for index,entry in ipairs(readingViews) do if settings.view==entry.key then activeViewIndex=index;break end end
   place(activeView,12+(activeViewIndex-1)*(filterWidth+4)+filterWidth*0.22,58+serviceReserve+barRowHeight-2,filterWidth*0.56,2)
   if activeView then activeView:Show(not settingsOpen and not reader.dialog and not settings.compact) end
+  -- Keep one editor ready even in display mode so an explicit reply can
+  -- exchange drafts before opening it. Hiding only releases keyboard focus.
+  local input=child("ComposeInput")
+  if input then
+    if not dockVisible then
+      local ok,visible=pcall(input.IsVisibleEx,input)
+      if ok and visible then pcall(input.SetFocus,input,false) end
+    end
+    if not composeInputReady then
+      reader.writingDraft=true
+      local expected=not reader.clearingConversationInput and type(memory.text)=="string" and memory.text or ""
+      local ok,result=pcall(function() input:SetText(ws(expected)) end)
+      composeInputReady=ok and result~=false and readComposeInput()==expected
+      if composeInputReady and reader.clearingConversationInput then
+        reader.clearingConversationInput=nil;compose.contextNotice=nil;compose.state=nil;memory.text=""
+      end
+      reader.writingDraft=false
+    end
+  end
   themedPanels("ComposePanel",8,composeY,width-16,composeCardHeight,dockVisible)
   themedPanels("ComposeInputPanel",28,composeY+42,width-56,36,dockVisible)
   for _,name in ipairs({"ComposeTitle","ComposeState","ComposeFooter","ComposeInput"}) do
@@ -3998,19 +4097,8 @@ render=function()
     place(child("ComposeRu"),width-274,composeY+6,116,30);place(child("ComposeEn"),width-150,composeY+6,122,30)
     button("ComposeRu",(compose.language=="ru" and "[x] " or "")..bytes("B6EDD3EF"),true)
     button("ComposeEn",(compose.language=="en" and "[x] " or "")..bytes("D3A2D3EF"),true)
-    local input=child("ComposeInput")
     if input then
       place(input,28,composeY+42,width-56,36)
-      if not composeInputReady then
-        reader.writingDraft=true
-        local expected=not reader.clearingConversationInput and type(memory.text)=="string" and memory.text or ""
-        local ok,result=pcall(function() input:SetText(ws(expected)) end)
-        composeInputReady=ok and result~=false and readComposeInput()==expected
-        if composeInputReady and reader.clearingConversationInput then
-          reader.clearingConversationInput=nil;compose.contextNotice=nil;compose.state=nil;memory.text=""
-        end
-        reader.writingDraft=false
-      end
       pcall(function() input:SetTextAttributes(false,ws(""),{[ws("fontsize")]=tostring(scaledFont(20)),[ws("fontname")]="AllodsSystem",[ws("color")]=colors.text or "0xFFF4F0E7"}) end)
       pcall(function() input:Enable(composeInputReady and not compose.pendingId);input:Show(composeInputReady) end)
     end
@@ -4052,7 +4140,7 @@ render=function()
       child("ComposeTitle"):Show(false);child("ComposeFooter"):Show(false)
     end
   end
-  local settingButtons={"FontDown","FontUp","FontNormal","FontLarge","FontHuge","Original","Nickname","Timestamp","Channel","ThemeSelect","Routine","Restore","Refresh","ReaderOpacity","ProviderNext"}
+  local settingButtons={"FontDown","FontUp","FontNormal","FontLarge","FontHuge","ShowInput","Original","Nickname","Timestamp","Channel","ThemeSelect","SkinSelect","Routine","Restore","Refresh","ReaderOpacity","ProviderNext"}
   for _,name in ipairs(settingButtons) do button(name,nil,settingsOpen) end
   for _,theme in ipairs(themeOrder) do button(theme.button,nil,false) end
   for _,name in ipairs({"SettingsTitle","SettingsHint","FontLabel","FontValue","DisplayLabel","ThemeLabel","SettingsFooter"}) do local w=child(name);if w then w:Show(settingsOpen) end end
@@ -4079,6 +4167,7 @@ render=function()
     choice("FontDown","-",false,fontX,fontY,fontButton,g.rowH)
     settingLabel("FontValue",tostring(settings.fontSize),fontX+fontStep,fontY+2*px,g.compact and 34*px or 54,g.labelH,15,colors.accent)
     choice("FontUp","+",false,fontX+(g.compact and 80*px or 132),fontY,fontButton,g.rowH)
+    choice("ShowInput",bytes("CFD4CABECAE4C8EBBFF2"),settings.showInput,width-28-160*px,fontY,160*px,g.rowH)
     choice("ProviderNext",providerControl.caption(),false,28,g.providerY,width-56,g.rowH)
     local providerButton=child("ProviderNext");if providerButton then pcall(function() providerButton:Enable(providerControl.request==nil) end) end
     settingLabel("DisplayLabel",bytes("EAC7B3C6CFD4CABE"),28,g.displayTitleY,width-56,18*px,12,colors.accent)
@@ -4097,11 +4186,15 @@ render=function()
     end
     local selectedTheme=themeOrder[1]
     for _,theme in ipairs(themeOrder) do if theme.key==settings.theme then selectedTheme=theme;break end end
+    local selectedSkin=themeOrder.skins[1]
+    for _,skin in ipairs(themeOrder.skins) do if skin.key==settings.skin then selectedSkin=skin;break end end
     local themeCaption=bytes(selectedTheme.title).."  "..bytes(themeMenuOpen and "A1F8" or "A88B")
+    local skinCaption=bytes("C6A4B7F43A20")..bytes(selectedSkin.title)
     settingLabel("ThemeLabel",bytes("C5E4C9ABD6F7CCE2"),28,g.themeTitleY,width-56,18*px,12,colors.accent)
-    local themeHalf=(width-56-g.gap)/2
-    choice("ThemeSelect",themeCaption,false,28,g.themeY,themeHalf,g.rowH)
-    choice("ReaderOpacity",bytes("B1B3BEB0")..math.floor(reader.opacity*100+0.5).."%",false,28+themeHalf+g.gap,g.themeY,themeHalf,g.rowH)
+    local themeThird=(width-56-2*g.gap)/3
+    choice("ThemeSelect",themeCaption,false,28,g.themeY,themeThird,g.rowH)
+    choice("SkinSelect",skinCaption,false,28+themeThird+g.gap,g.themeY,themeThird,g.rowH)
+    choice("ReaderOpacity",bytes("B1B3BEB0")..math.floor(reader.opacity*100+0.5).."%",false,28+2*(themeThird+g.gap),g.themeY,themeThird,g.rowH)
     local bottomWidth=(width-56-2*g.gap)/4
     choice("Routine",bytes("D7DBBACFCFD4CABEC8D5B3A3"),settings.showRoutine,28,g.bottomY,2*bottomWidth+g.gap,g.rowH)
     choice("Restore",bytes("BBD6B8B4C4ACC8CF"),false,28+2*bottomWidth+2*g.gap,g.bottomY,bottomWidth,g.rowH)
@@ -4109,7 +4202,7 @@ render=function()
     settingLabel("SettingsFooter",g.footer,28,g.footerY,width-56,g.footerH,11,reader.storageOk==false and "0xFFFFCF89" or colors.muted)
     if g.minimal then child("DisplayLabel"):Show(false);child("ThemeLabel"):Show(false) end
     if menuVisible then
-      for _,name in ipairs({"FontLabel","FontValue","FontDown","FontUp","ProviderNext","Original","Nickname","Timestamp","Channel","ReaderOpacity","Routine","Restore","Refresh","SettingsHint","DisplayLabel","ThemeLabel","SettingsFooter"}) do child(name):Show(false) end
+      for _,name in ipairs({"FontLabel","FontValue","FontDown","FontUp","ShowInput","ProviderNext","Original","Nickname","Timestamp","Channel","SkinSelect","ReaderOpacity","Routine","Restore","Refresh","SettingsHint","DisplayLabel","ThemeLabel","SettingsFooter"}) do child(name):Show(false) end
       if g.compact then place(child("ThemeSelect"),width-28-180*px,g.titleY,180*px,g.rowH) end
       local cell=(g.menuW-8*px-(g.menuCols-1)*g.menuGap)/g.menuCols
       for i,theme in ipairs(themeOrder) do
@@ -4123,10 +4216,10 @@ render=function()
     local piece=i<=pageRows and pieces[visibleStart+i-1] or nil
     reader.trackPreviewLine(i,not settingsOnly and not menuVisible and not settings.compact and piece or nil)
     local pieceHeight=piece and (textLineHeight*(piece.lines or 1)+rowGap) or rowHeight
-    place(child("Line"..i),12,lineY,width-54-actionWidth,pieceHeight-2)
+    place(child("Line"..i),streamLeft,lineY,width-streamLeft-42-actionWidth,pieceHeight-2)
     local rule=child("MessageRule"..i)
     if rule then
-      place(rule,22,lineY+pieceHeight-1,width-66-actionWidth,1.5)
+      place(rule,streamLeft+10,lineY+pieceHeight-1,width-streamLeft-54-actionWidth,1.5)
       local nextPiece=pieces[visibleStart+i]
       rule:Show(piece~=nil and piece.readerId~=nil and nextPiece~=nil and nextPiece.readerId~=nil
         and piece.readerId~=nextPiece.readerId
@@ -4158,7 +4251,8 @@ render=function()
   if resizeAvailable and not dockVisible then footerRight=width-gripSize-4-math.max(10,10/layoutScale) end
   local barTop=contentY+scrollArrowSize+2/layoutScale
   local barBottom=readerBottom-footerReserve-scrollArrowSize-4/layoutScale
-  local barHeight=math.max(1,barBottom-barTop)
+  -- Keep the 24-unit native button inside its track, even when hidden.
+  local barHeight=math.max(26/layoutScale,barBottom-barTop)
   place(child("ScrollBar"),width-30,barTop,18,barHeight)
   local scrollBar=child("ScrollBar");if scrollBar then scrollBar:Show(hasScroll) end
   place(child("ScrollTop"),width-32,contentY,22,scrollArrowSize);button("ScrollTop","^",hasScroll)
@@ -4171,15 +4265,15 @@ render=function()
     -- Share the existing page row. A new status must never change the number
     -- of reading rows or resize the player's window when details collapse.
     local pageWidth=(hasScroll and (5+#tostring(visibleStart)+#tostring(#pieces)) or 4)*uiTextSize(12)
-    local statusX=12+pageWidth+6/layoutScale
+    local statusX=streamLeft+pageWidth+6/layoutScale
     label("ComposeFooter",reader.fitCaption(compactContext,(footerRight-statusX)*layoutScale,uiFont(12)),12,"0xFFFFD391")
     place(child("ComposeFooter"),statusX,footerY,footerRight-statusX,footerHeight)
-    footerRight=12+pageWidth
+    footerRight=streamLeft+pageWidth
   end
-  place(child("Page"),12,footerY,footerRight-12,footerHeight)
+  place(child("Page"),streamLeft,footerY,footerRight-streamLeft,footerHeight)
   child("Page"):Show(showReaderFooter)
   scrollVisible=hasScroll
-  if not settings.compact then syncScrollBar(barHeight,#pieces,visibleStart-1) end
+  if not settings.compact then syncScrollBar(visibleStart-1) end
   themedPanels("ResizePanel",width-gripSize-4,height-gripSize-4,gripSize,gripSize,resizeAvailable)
   place(child("ResizeHandle"),width-gripSize-4,height-gripSize-4,gripSize,gripSize)
   local grip=child("ResizeHandle");if grip then grip:Show(resizeAvailable) end
@@ -4190,9 +4284,21 @@ render=function()
     for _,name in ipairs({"Title","BrandGlyph","BrandSubtitle","Status","Status2","Status3","Status4","Status5","Status6","Status7","Status8","ServiceAlert","Settings","ViewPlayers","ViewSystem","ViewNpc","ViewCombat","ActiveViewTab"}) do local w=child(name);if w then w:Show(false) end end
     themedPanels("HeaderPanel",8/layoutScale,2/layoutScale,width-16/layoutScale,34/layoutScale,true)
     themedPanels("BrandPanel",0,0,1,1,false)
-    themedPanels("FilterPanel",8/layoutScale,38/layoutScale,width-16/layoutScale,36/layoutScale,not settingsOpen and not reader.dialog)
+    themedPanels("FilterPanel",8/layoutScale,38/layoutScale,width-16/layoutScale,36/layoutScale,not settingsOpen and not reader.dialog and not reader.hudActive and not reader.railActive)
     reader.drawHeader(actualWidth,header,colors)
   else button("ReaderStatus",nil,false) end
+  local function showSkin(name,x,y,w,h,visible)
+    local panel=child(name)
+    if panel then place(panel,x,y,w,h);panel:Show(visible==true) end
+  end
+  local railH=math.max(120/layoutScale,readerBottom-44/layoutScale)
+  showSkin("SkinGildedPanel",0,0,width,height,settings.skin=="gilded" and not settings.compact)
+  showSkin("SkinHudPanel",0,0,width,height,settings.skin=="hud" and not settings.compact)
+  showSkin("SkinObsidianBar",8/layoutScale,38/layoutScale,width-16/layoutScale,34/layoutScale,settings.skin=="obsidian" and reader.tight and not settings.compact and not settingsOpen and not reader.dialog)
+  showSkin("SkinGildedBar",8/layoutScale,2/layoutScale,width-16/layoutScale,34/layoutScale,settings.skin=="gilded" and reader.tight and not settings.compact)
+  showSkin("SkinRailBar",6/layoutScale,38/layoutScale,68/layoutScale,railH,reader.railActive)
+  showSkin("SkinDividerH",10/layoutScale,(reader.hudActive or reader.railActive) and 36/layoutScale or 37/layoutScale,width-20/layoutScale,1/layoutScale,reader.tight and not settings.compact and not settingsOpen and not reader.dialog)
+  showSkin("SkinDividerV",76/layoutScale,38/layoutScale,1/layoutScale,railH,reader.railActive)
   reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
   mainForm:Show(true)
   if settings.compact then
@@ -4206,10 +4312,11 @@ render=function()
       "ViewAll","ViewPlayers","ViewSystem","ViewNpc","ViewCombat","ActiveViewTab","ActiveChannelTab",
       "ReaderCopyOriginal","ReaderCopyTranslation","ReaderCopyBoth","ReaderCopyName","ReaderOriginal","ReaderReply","ReaderPeer","ReaderFriend",
       "ReaderIgnore","ReaderInvite","ScrollTop","ScrollBottom","ScrollBar",
-      "ResizeHandle","ResizeGrip","FontDown","FontUp","ProviderNext","Original","Nickname","Timestamp","Channel",
-      "ReaderOpacity","Routine","Restore","Refresh","ThemeSelect","ThemeNative","ThemeWarm","ThemeIce",
+      "ResizeHandle","ResizeGrip","FontDown","FontUp","ShowInput","ProviderNext","Original","Nickname","Timestamp","Channel",
+      "ReaderOpacity","Routine","Restore","Refresh","ThemeSelect","SkinSelect","ThemeNative","ThemeWarm","ThemeIce",
       "ThemeForest","ThemeViolet","ThemeWine","ThemeGraphite"}
     for _,name in ipairs(hidden) do local w=child(name);if w then w:Show(false) end end
+    for _,name in ipairs(themeOrder.skinPanels) do local w=child(name);if w then w:Show(false) end end
     for index=1,DISPLAY_ROWS do
       local line=child("Line"..index);if line then line:Show(false) end
       local row=child("ReaderRow"..index);if row then row:Show(false) end
@@ -4434,8 +4541,12 @@ function feed.received(event)
     providerControl.refreshRetryPending=false;refreshElapsed=0
     if feed.ordered(data) then
       if data.publicationSession~=stage.meta.publicationSession then feed.retired[data.publicationSession]=true
-      elseif data.publicationSequence==stage.meta.publicationSequence then return end
+      elseif data.publicationSequence==stage.meta.publicationSequence then
+        feed.idle=data.capture==false and data.assistantConnected==false
+        return
+      end
     end
+    feed.idle=false
     feed.apply(stage.meta)
   else feed.stage=nil end
 end
@@ -4505,6 +4616,7 @@ function feed.stateChanged(event)
 end
 local function refresh(manual)
   if busy then return end
+  feed.idle=false
   if manual then providerControl.reloadAttempts=0;feed.retryAt=nil end
   providerControl.refreshRetryPending=false;providerControl.reloadElapsed=0;refreshElapsed=0
   itemIcons.safeCall("persist",itemIcons.persist)
@@ -4636,10 +4748,17 @@ local function click(p)
     if not sendProviderRequest(providerControl.request) then providerControl.clear("failed") end
     render();return
   end
-  if name=="Settings" then reader.selectRow(nil);reader.dialog=nil;reader.statusReturn=nil;settingsOpen=not settingsOpen;themeMenuOpen=false;compose.open=false;saveCompose();render();return end
+  if name=="Settings" then composeChanged();reader.selectRow(nil);reader.dialog=nil;reader.statusReturn=nil;settingsOpen=not settingsOpen;themeMenuOpen=false;compose.open=false;saveCompose();render();return end
   if name=="ThemeSelect" then
     if settingsOpen then themeMenuOpen=not themeMenuOpen;render() end
     return
+  end
+  if name=="SkinSelect" then
+    if not settingsOpen then return end
+    local currentIndex=1
+    for i,skin in ipairs(themeOrder.skins) do if skin.key==settings.skin then currentIndex=i;break end end
+    settings.skin=themeOrder.skins[(currentIndex%#themeOrder.skins)+1].key
+    themeMenuOpen=false;saveSettings();render();return
   end
   if themeButtons[name] then
     if not settingsOpen or not themeMenuOpen then return end
@@ -4665,6 +4784,7 @@ local function click(p)
   if name=="ScrollBottom" then scrollToOffset(0);return end
   if name=="FontDown" then settings.fontSize=fontPreset(settings.fontSize-2,22)
   elseif name=="FontUp" then settings.fontSize=fontPreset(settings.fontSize+2,22)
+  elseif name=="ShowInput" then settings.showInput=not settings.showInput
   elseif name=="Original" then settings.showOriginal=not settings.showOriginal
   elseif name=="Nickname" then settings.showNickname=not settings.showNickname
   elseif name=="Timestamp" then settings.showTimestamp=not settings.showTimestamp
@@ -4672,7 +4792,7 @@ local function click(p)
   elseif name=="Routine" then settings.showRoutine=not settings.showRoutine;pageStart=nil;scrollOffset=0
   elseif name=="Restore" then
     if not reader.leaveConversation() then return end
-    settings.fontSize=22;settings.showOriginal=true;settings.showNickname=true;settings.showTimestamp=false;settings.showChannel=true;settings.theme="graphite";settings.view="all";settings.showRoutine=false;reader.filter="all";reader.peer=nil;reader.query="";reader.save()
+    settings.fontSize=22;settings.showOriginal=true;settings.showNickname=true;settings.showTimestamp=false;settings.showChannel=true;settings.showInput=false;settings.theme="graphite";settings.skin="obsidian";settings.view="all";settings.showRoutine=false;reader.filter="all";reader.peer=nil;reader.query="";reader.save()
     settings.windowWidth=nil;settings.windowHeight=nil;settings.partX=0.02;settings.partY=0.12
   else return end
   if name=="Restore" then actionFeedback="Restore";actionFeedbackUntil=ticks+2 end
@@ -4705,6 +4825,11 @@ local function dragTo(p)
     settings.windowWidth=math.floor(number(start.sizeX+dx,start.sizeX,math.min(420,maxWidth),maxWidth)+0.5)
     local scale=number(settings.windowWidth/700,1,0.65,1.25)
     settings.windowHeight=math.floor(number(drag.baseHeight+dy,drag.baseHeight,math.min(160*scale,maxHeight),maxHeight)+0.5)
+    -- Record every size for drop, but bound live layout work during a burst.
+    if drag.lastWidth==settings.windowWidth and drag.lastHeight==settings.windowHeight then return end
+    local now=statusWallMs()
+    if now and drag.lastPaint and now>=drag.lastPaint and now-drag.lastPaint<50 then return end
+    drag.lastWidth,drag.lastHeight,drag.lastPaint=settings.windowWidth,settings.windowHeight,now
     render()
     return
   end
@@ -4822,7 +4947,13 @@ local function timer()
   -- through settings, typing, history, search, drag and equipment tooltips.
   local clipboardPending=reader.clipboard and reader.clipboard.state=="pending"
   local refreshDue=providerControl.refreshRetryPending or ((data.auto or providerControl.request~=nil or clipboardPending) and (providerControl.reloadAttempts or 0)<2)
-  if refreshDue and refreshElapsed>=refreshSeconds then
+  -- Back off only after a confirmed duplicate while the helper is offline.
+  -- Keep live traffic, replies, retries and manual refresh at normal speed.
+  local interval=refreshSeconds
+  if feed.idle and not (providerControl.refreshRetryPending or providerControl.request or clipboardPending or compose.pendingId) then
+    interval=math.max(interval,6)
+  end
+  if refreshDue and refreshElapsed>=interval then
     if compose.pendingId then feed.safeTick("COMPOSE_SAVE",saveCompose) end
     if clipboardPending then feed.safeTick("READER_SAVE",reader.save) end
     refresh()

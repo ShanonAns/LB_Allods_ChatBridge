@@ -51,7 +51,7 @@ local function load()
 end
 local function fresh(rows,options)
   options=options or {};configs={};avatarConfigs={};logs={};reloads=0;CBReturnComposeMemory=nil
-  avatarConfigs.LB_Allods_ChatBridgeDisplay={fontSize=22,showOriginal=false,showNickname=true,
+  avatarConfigs.LB_Allods_ChatBridgeDisplay={showInput=options.showInput~=false,fontSize=22,showOriginal=false,showNickname=true,
     theme='native',displayVersion=3,inlineVersion=1,clearedIds={},partX=.02,partY=.12,
     windowWidth=700,windowHeight=500}
   CBReturnData={revision='reader-fixture',capture=true,auto=options.auto==true,refreshSeconds=2,

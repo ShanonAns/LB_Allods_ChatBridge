@@ -21,6 +21,7 @@ SLICE_MIDDLE = 64
 REAL_SIZE = SLICE_EDGE*2+SLICE_MIDDLE
 SIZE = 128
 NAMES = ('ModernFrame', 'ModernButton', 'ModernFill')
+SKIN_ART_NAMES = ('GildedFrame', 'ObsidianFrame', 'HudSurface')
 
 
 def _inside(x, y, inset=0, radius=6):
@@ -36,12 +37,15 @@ def _pixels(name):
     pixels = []
     for y in range(SIZE):
         for x in range(SIZE):
-            outer = inner = 0
+            outer = inner = inner2 = inner3 = 0
             for sy in range(4):
                 for sx in range(4):
                     px, py = x+(sx+.5)/4, y+(sy+.5)/4
                     outer += _inside(px, py)
                     inner += _inside(px, py, 1, 5)
+                    if name == 'GildedFrame':
+                        inner2 += _inside(px, py, 2.6, 4.2)
+                        inner3 += _inside(px, py, 3.6, 3.4)
             if name == 'ModernFrame':
                 alpha, grey = round(255*(outer-inner)/16), 255
             elif name == 'ModernButton':
@@ -49,6 +53,34 @@ def _pixels(name):
                 # A bright fine rim and a quiet solid center accept Color tint
                 # without baking any particular theme into the texture.
                 grey = round((255*(outer-inner)+176*inner)/outer) if outer else 255
+            elif name == 'GildedFrame':
+                # Double gilded filigree border with subtle corner diamonds
+                # inside the 8px nine-slice corner region and transparent center.
+                rim_outer = outer - inner
+                rim_inner = inner2 - inner3
+                corner_accent = 0
+                if x < REAL_SIZE and y < REAL_SIZE:
+                    dx = min(x, REAL_SIZE - 1 - x)
+                    dy = min(y, REAL_SIZE - 1 - y)
+                    if 2 <= dx <= 6 and 2 <= dy <= 6 and abs(dx - dy) <= 1 and (dx + dy) <= 9:
+                        corner_accent = 14
+                cov = min(16, rim_outer + round(rim_inner * 0.65) + corner_accent)
+                alpha = round(255 * cov / 16)
+                # Warm gilded highlight at top, richer antique gold on inner rim.
+                if rim_outer >= rim_inner and rim_outer > 0:
+                    grey = 255 if y < SLICE_EDGE else 224
+                elif corner_accent > 0:
+                    grey = 248
+                else:
+                    grey = 186
+            elif name == 'ObsidianFrame':
+                # Crisp modern 1px rim with a soft top-edge specular highlight.
+                alpha = round(255*(outer-inner)/16)
+                grey = 255 if y < SLICE_EDGE else 196
+            elif name == 'HudSurface':
+                # Translucent smoked glass surface with gentle top-bar reinforcement.
+                alpha = round((212 if y < SLICE_EDGE else 178) * outer / 16)
+                grey = 255
             else:
                 alpha, grey = round(255*outer/16), 255
             pixels.append((grey, grey, grey, alpha))
@@ -121,10 +153,10 @@ def _decode(binary):
 
 
 def generate_modern_art(destination, write_bytes, write_text):
-    """Write nine resources via callbacks accepting (absolute Path, content)."""
+    """Write neutral 80px-in-128px DXT5 resources via callbacks accepting (Path, content)."""
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
-    for name in NAMES:
+    for name in NAMES + SKIN_ART_NAMES:
         binary_name = name+'.(UITexture).bin'
         binary = _encode(_pixels(name))
         write_bytes(destination/binary_name, binary)
@@ -145,7 +177,7 @@ def generate_modern_art(destination, write_bytes, write_text):
 def validate_modern_art(destination):
     """Decode, inspect alpha/contrast and resolve every generated XDB link."""
     destination = Path(destination)
-    for name in NAMES:
+    for name in NAMES + SKIN_ART_NAMES:
         binary = (destination/(name+'.(UITexture).bin')).read_bytes()
         texture = ET.parse(destination/(name+'.(UITexture).xdb')).getroot()
         assert texture.findtext('type') == 'DXT5'
@@ -161,14 +193,20 @@ def validate_modern_art(destination):
         assert sample(0, 0)[3] == 0, name+' lost its transparent rounded corner'
         assert all(sample(x, y)[3] == 0 for y in range(SIZE) for x in range(SIZE)
                    if x >= REAL_SIZE or y >= REAL_SIZE), name+' has visible power-of-two padding'
+        if name == 'HudSurface':
+            assert 100 <= sample(REAL_SIZE//2, REAL_SIZE//2)[3] <= 230, 'hud surface lost its translucent center'
+            assert sample(REAL_SIZE//2, 0)[3] > 0 and sample(REAL_SIZE-1, REAL_SIZE//2)[3] > 0, 'hud surface lost its visible edges'
+            assert any(0 < p[3] < 255 for p in pixels), name+' lost edge antialiasing'
+            continue
         assert sample(REAL_SIZE-1, REAL_SIZE//2)[3] == 255, name+' lost its right edge'
         assert sample(REAL_SIZE//2, REAL_SIZE-1)[3] == 255, name+' lost its bottom edge'
         assert sample(REAL_SIZE//2, 0)[3] == 255, name+' lost its visible top edge'
         assert any(0 < p[3] < 255 for p in pixels), name+' lost edge antialiasing'
-        if name == 'ModernFrame':
-            assert sample(REAL_SIZE//2, REAL_SIZE//2)[3] == sample(8, 8)[3] == 0, 'frame center is opaque'
-            assert sample(REAL_SIZE//2, 1)[3] == 0, 'frame rim exceeds one design pixel'
-            assert sample(REAL_SIZE//2, 0)[:3] == (255, 255, 255), 'frame tint base is not white'
+        if name in ('ModernFrame', 'ObsidianFrame', 'GildedFrame'):
+            assert sample(REAL_SIZE//2, REAL_SIZE//2)[3] == sample(8, 8)[3] == 0, name+' center is opaque'
+            if name == 'ModernFrame':
+                assert sample(REAL_SIZE//2, 1)[3] == 0, 'frame rim exceeds one design pixel'
+                assert sample(REAL_SIZE//2, 0)[:3] == (255, 255, 255), 'frame tint base is not white'
         else:
             assert sample(REAL_SIZE//2, REAL_SIZE//2)[3] == 255, name+' center is not solid'
             if name == 'ModernButton':

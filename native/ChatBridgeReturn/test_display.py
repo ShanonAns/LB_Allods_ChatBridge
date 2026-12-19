@@ -25,7 +25,8 @@ CHAT_TYPE_WORLD=3087;CHAT_TYPE_CROSS_WORLD=3089;CHAT_TYPE_GUILD_OFFICER=3091
 CHAT_TYPE_EMOTE=3093;CHAT_TYPE_NOTICE=3095
 CHAT_TYPE_CUSTOM_UNKNOWN=3099
 KBF_ALT=2
-local saved,saveFails={theme='native',displayVersion=5},false
+-- Legacy rendering scenarios explicitly exercise the optional dock.
+local saved,saveFails={theme='native',displayVersion=5,showInput=true},false
 local globalConfigs,globalReads,globalWrites,avatarDisplays,avatarSections={},{},{},{},{}
 local avatarKey='fixture-avatar'
 local avatarReadFails,avatarWriteFalse=false,false
@@ -119,7 +120,7 @@ CBReturnData={revision='fixture',channelRevision=1,observedChannels={CHAT_TYPE_P
 assert(loadfile(__BRIDGE__))()
 local function click(name)
   local widgets=mainForm.children
-  local settingActions={FontDown=true,FontUp=true,ProviderNext=true,Original=true,Nickname=true,Timestamp=true,Channel=true,ThemeSelect=true,Restore=true,Refresh=true,Routine=true}
+  local settingActions={ShowInput=true,FontDown=true,FontUp=true,ProviderNext=true,Original=true,Nickname=true,Timestamp=true,Channel=true,ThemeSelect=true,Restore=true,Refresh=true,Routine=true}
   if settingActions[name] and not widgets[name].visible then click('Settings');assert(widgets[name].visible,'settings lost action '..name) end
   local menuActions={Settings=true,Clear=true,Compact=true,ReaderSearch=true,ViewPlayers=true,ViewSystem=true,ViewNpc=true,ViewCombat=true}
   if menuActions[name] and not widgets[name].visible then
@@ -249,7 +250,7 @@ for _,name in ipairs(themeButtons) do assert(not w[name].visible,'closed dropdow
 assert(not w.ThemeMenuPanel.visible,'closed theme dropdown leaked its backdrop')
 assert(w.SettingsFooter.values.value:find(__SAVED_LABEL__,1,true),'save hint garbled')
 local card=w.SettingsPanel.placement
-local cardNames={'SettingsTitle','SettingsHint','FontLabel','FontValue','DisplayLabel','ThemeLabel','SettingsFooter','FontDown','FontUp','ProviderNext','Original','Nickname','Timestamp','Channel','ThemeSelect','Restore','Refresh'}
+local cardNames={'ShowInput','SettingsTitle','SettingsHint','FontLabel','FontValue','DisplayLabel','ThemeLabel','SettingsFooter','FontDown','FontUp','ProviderNext','Original','Nickname','Timestamp','Channel','ThemeSelect','Restore','Refresh'}
 for _,name in ipairs(cardNames) do
   local p=w[name].placement
   assert(p.posX>=card.posX and p.posY>=card.posY and p.posX+p.sizeX<=card.posX+card.sizeX and p.posY+p.sizeY<=card.posY+card.sizeY,'setting escapes its card: '..name)
@@ -263,6 +264,7 @@ for _,name in ipairs({'DensityLabel','DensitySpacious','DensityCompact','Channel
 end
 click('ThemeSelect')
 assert(w.ThemeMenuPanel.visible,'theme dropdown did not expand')
+assert(not w.ShowInput.visible,'input visibility control leaked through theme dropdown')
 assertSelected(themeButtons,'ThemeNative')
 for _,name in ipairs(themeButtons) do
   assert(w[name].visible,'expanded dropdown is missing option '..name)
@@ -354,7 +356,7 @@ local function assertTheme(selected,settingsVisible)
     assert(w[name].variant==selected[5]+7,'secondary action did not follow palette: '..name)
   end
   assert(w.ReaderStatus.variant==6 and w.ReaderUnread.variant==6,'badges need a dark background in every theme')
-  for _,name in ipairs({'Compose','Settings','FontDown','FontUp','ProviderNext','Original','Nickname','Timestamp','Channel','ThemeSelect','Restore','Refresh'}) do
+  for _,name in ipairs({'ShowInput','Compose','Settings','FontDown','FontUp','ProviderNext','Original','Nickname','Timestamp','Channel','ThemeSelect','Restore','Refresh'}) do
     assert(w[name].variant==selected[5],'button retained previous theme skin: '..name)
   end
   if settingsVisible then assert(w.ThemeSelect.visible,'theme selector disappeared') end
@@ -369,8 +371,34 @@ selectTheme('ThemeIce');assert(saved.theme=='ice' and w.Line1.format:find("heade
 selectTheme('ThemeNative');assert(saved.theme=='native' and w.Line1.classValues.channel_style=='LogColorBlue' and w.Title.format:find("color='0xFFE6D3A0'",1,true) and w.Line1.format:find("color='0xFFAAA79F'",1,true),'native channel colors were not restored')
 assert(loadfile(__BRIDGE__))();assert(saved.theme=='native' and saved.showNickname,'player appearance choices did not persist on reload');click('Settings')
 for key in pairs(saved) do
-  assert(key=='fontSize' or key=='showOriginal' or key=='showNickname' or key=='showTimestamp' or key=='showChannel' or key=='theme' or key=='displayVersion' or key=='partX' or key=='partY' or key=='remoteRevision' or key=='inlineVersion' or key=='clearedIds' or key=='windowWidth' or key=='windowHeight' or key=='view' or key=='viewVersion' or key=='showRoutine' or key=='compact' or key=='provider' or key=='providerCycleCursor' or key=='providerRequested' or key=='providerRequestRevision' or key=='providerRequestStartedAtMs' or key=='providerNotice' or key=='providerNoticeContext','unexpected private setting')
+  assert(key=='fontSize' or key=='showOriginal' or key=='showNickname' or key=='showTimestamp' or key=='showChannel' or key=='showInput' or key=='theme' or key=='skin' or key=='displayVersion' or key=='partX' or key=='partY' or key=='remoteRevision' or key=='inlineVersion' or key=='clearedIds' or key=='windowWidth' or key=='windowHeight' or key=='view' or key=='viewVersion' or key=='showRoutine' or key=='compact' or key=='provider' or key=='providerCycleCursor' or key=='providerRequested' or key=='providerRequestRevision' or key=='providerRequestStartedAtMs' or key=='providerNotice' or key=='providerNoticeContext','unexpected private setting')
 end
+-- All four player-switchable skins (obsidian / gilded / hud / rail) cycle from
+-- Settings, persist across reload, apply their own surfaces/layouts, and clean
+-- up cleanly in compact mode.
+assert(w.SkinSelect.visible,'skin selector missing from settings')
+click('Settings')
+local obsidianLineX,obsidianLineY=w.Line1.placement.posX,w.Line1.placement.posY
+local tightActive=w.ReaderStatus.visible
+assert(saved.skin=='obsidian' and (not tightActive or w.SkinObsidianBar.visible) and not w.SkinGildedPanel.visible and not w.SkinHudPanel.visible and not w.SkinRailBar.visible,'obsidian skin default state mismatch')
+click('Settings');click('SkinSelect');assert(saved.skin=='gilded','skin did not cycle to gilded')
+assert(loadfile(__BRIDGE__))();assert(saved.skin=='gilded' and w.SkinGildedPanel.visible and (not tightActive or w.SkinGildedBar.visible) and not w.SkinHudPanel.visible and not w.SkinRailBar.visible,'gilded skin did not persist or render its frame')
+click('Settings');click('SkinSelect');assert(saved.skin=='hud','skin did not cycle to hud')
+assert(loadfile(__BRIDGE__))();assert(saved.skin=='hud' and w.SkinHudPanel.visible and not w.SkinGildedPanel.visible,'hud skin did not persist or render its surface')
+if tightActive then
+  assert(w.Line1.placement.posY<obsidianLineY and w.ViewAll.placement.posY==w.ReaderStatus.placement.posY and not w.FilterPanel.visible,'hud skin did not merge header and channels into one row')
+end
+click('Settings');click('SkinSelect');assert(saved.skin=='rail','skin did not cycle to rail')
+assert(loadfile(__BRIDGE__))();assert(saved.skin=='rail' and not w.SkinGildedPanel.visible and not w.SkinHudPanel.visible,'rail skin did not persist')
+if tightActive then
+  assert(w.SkinRailBar.visible and w.SkinDividerV.visible and w.Line1.placement.posX>obsidianLineX and w.ActiveChannelTab.placement.sizeY>w.ActiveChannelTab.placement.sizeX,'rail skin did not render vertical left channel bar')
+end
+click('Compact')
+for _,name in ipairs({'SkinSelect','SkinGildedPanel','SkinHudPanel','SkinObsidianBar','SkinGildedBar','SkinRailBar','SkinDividerH','SkinDividerV'}) do
+  assert(not w[name].visible,'compact mode leaked skin widget: '..name)
+end
+click('Compact')
+click('Settings');click('SkinSelect');assert(saved.skin=='obsidian','skin did not cycle back to obsidian')
 -- Mixed reading uses one immutable chronological source list. The default
 -- comprehensive view retains conversations/important notices without loot/XP
 -- or combat spam; dedicated views still expose all matching rows.
@@ -875,7 +903,7 @@ local function hex(value) return (value:gsub('.',function(c) return string.forma
 local function click(name) reactions.button_click{widget=mainForm.children[name]} end
 local function fresh(width,height,total,realScale,font)
   avatarSections={}
-  saved={fontSize=font or 22,showOriginal=false,showNickname=false,showChannel=false,theme='native',
+  saved={showInput=true,fontSize=font or 22,showOriginal=false,showNickname=false,showChannel=false,theme='native',
     inlineVersion=1,displayVersion=5,windowWidth=width,windowHeight=height,partX=0.02,partY=0.12}
   CBReturnComposeMemory=nil
   converter={fullVirtualSizeX=1920,fullVirtualSizeY=1080,realSizeX=1920*(realScale or 1),realSizeY=1080*(realScale or 1)}
@@ -987,12 +1015,8 @@ local function geometry()
     end
     local first,total=viewport();assert(total==80,'scroll fixture unexpectedly reflowed short messages')
     assert(slider.stepsCount>=1 and slider:GetPos()==first-1,'native slider position and visible rows differ')
-    local pageRows=total-slider.stepsCount
-    local scale=mainForm.placement.sizeX/700
-    scale=math.max(0.65,math.min(1.25,scale))
-    local minimum=math.min(math.max(1,math.floor(q.sizeY/2)),math.max(1,math.floor(24*scale+0.5)))
-    local expected=math.min(q.sizeY,math.max(minimum,math.floor(q.sizeY*pageRows/total+0.5)))
-    assert(t.sizeY==expected,'native thumb does not represent visible fraction of history')
+    assert(t.sizeY==thumb.resourceDescriptor.metadata.placement.sizeY,'script changed protected native thumb height')
+    assert(not thumb.forbiddenPlacement,'script attempted a protected thumb placement')
   else
     assert(not slider:IsVisibleEx() and not thumb:IsVisibleEx(),'hidden bar leaked a child')
   end
@@ -1040,7 +1064,7 @@ end
 -- the visible fraction, not leave a 220px template floating in the new frame.
 fresh(700,240,80);local _,slider,thumb=controls();local shortTrack=slider.placement.sizeY;local shortThumb=thumb.placement.sizeY
 fresh(700,600,80);local _,tallSlider,tallThumb=controls();geometry()
-assert(tallSlider.placement.sizeY>shortTrack and tallThumb.placement.sizeY>shortThumb,'height change did not resize native track and thumb')
+assert(tallSlider.placement.sizeY>shortTrack and tallThumb.placement.sizeY==shortThumb,'track must grow without resizing the protected thumb')
 -- Scripted SetPos is silent per SDK. Inject synchronous and delayed echoes as
 -- defensive cases: neither can recurse forever or move the selected viewport.
 local echoCount,queued=0,{}
@@ -1165,7 +1189,7 @@ local function serviceNotice(value)
 end
 local function fresh(options)
   options=options or {};sequence=sequence+1;clockMs=1796083200000;avatarSections={}
-  saved={fontSize=22,showOriginal=false,showNickname=false,showChannel=false,theme='native',inlineVersion=1,displayVersion=5,
+  saved={showInput=true,fontSize=22,showOriginal=false,showNickname=false,showChannel=false,theme='native',inlineVersion=1,displayVersion=5,
     windowWidth=options.width or 700,windowHeight=options.height or 420,partX=0.02,partY=0.12}
   CBReturnComposeMemory=nil;mainForm=__FORM__
   common.GetLocalDateTimeMs=function() return clockMs end
@@ -1763,7 +1787,7 @@ local function reload()
 end
 local function fresh(rows,options)
   options=options or {};sequence=sequence+1;avatarSections={}
-  saved={fontSize=22,showOriginal=options.original==true,showNickname=false,theme='native',displayVersion=5,
+  saved={showInput=true,fontSize=22,showOriginal=options.original==true,showNickname=false,theme='native',displayVersion=5,
     inlineVersion=1,clearedIds={},partX=0.02,partY=0.12}
   converter={fullVirtualSizeX=1920,fullVirtualSizeY=1080,realSizeX=3840,realSizeY=2160}
   CBReturnData={revision='items-'..sequence,capture=true,auto=options.auto==true,refreshSeconds=2,rowOrder='oldest-first',rows=rows}
@@ -2084,6 +2108,9 @@ globalConfigs[DISPLAY]={fontSize=30,showOriginal=false,showNickname=false,showTi
   clearedIds={'global-cleared'},privateText='PRIVATE_LEGACY_TEXT',highlightKeywordsGbk='534543524554'}
 reload()
 assert(saved and saved.fontSize==30 and saved.theme=='ice' and saved.partX==0.08,'first avatar did not migrate legacy appearance')
+assert(saved.showInput==false and not mainForm.children.ComposeInput.visible,'legacy role did not default to monitor mode')
+click('Settings');click('ShowInput');click('Settings')
+assert(saved.showInput==true and mainForm.children.ComposeInput.visible,'first role input preference did not apply')
 assert(saved.showCombat==nil,'legacy global combat opt-in was copied into the new avatar preferences')
 assert(#saved.clearedIds==0 and hasBody('visible'),'global clear markers leaked into new avatar')
 assert(saved.privateText==nil and saved.highlightKeywordsGbk==nil,'nonappearance global state migrated to avatar')
@@ -2094,12 +2121,15 @@ globalConfigs[DISPLAY].fontSize=14;reload();assert(saved.fontSize==30 and global
 -- Each role has separate display state; clearing in one cannot clear another.
 globalConfigs[DISPLAY]=nil;switchAvatar('second-avatar');reload()
 assert(mainForm.children.Line1.format:find("fontsize='22'",1,true) and hasBody('visible'),'new role inherited first role appearance or clear state')
+assert((not saved or saved.showInput==false) and not mainForm.children.ComposeInput.visible,'second role inherited the first role input preference')
 click('Settings');click('FontUp');click('Settings');click('Clear')
 assert(saved.fontSize==24 and #saved.clearedIds==1 and saved.clearedIds[1]=='global-cleared','second role did not save its own display/clear choices')
 local secondSaved=saved
 switchAvatar('fixture-avatar');reload()
 assert(saved.fontSize==30 and saved.theme=='ice' and #saved.clearedIds==0 and hasBody('visible'),'second role changed first role display or clear markers')
+assert(saved.showInput==true and mainForm.children.ComposeInput.visible,'first role lost its saved input preference')
 switchAvatar('second-avatar');reload();assert(saved.fontSize==24 and saved.clearedIds[1]=='global-cleared' and saved~=avatarDisplays['fixture-avatar'],'second role choices lost when switching back')
+assert(saved.showInput==false and not mainForm.children.ComposeInput.visible,'second role input preference changed after switching back')
 switchAvatar('fixture-avatar');reload()
 -- Failed writes stay in the role scope and retain its last durable preference.
 local failures=saveFailureCount();saveFails=true;click('Settings');click('FontDown')
@@ -2149,7 +2179,7 @@ saved={theme='native',displayVersion=3}
 reload()
 assert(saved.theme=='graphite' and saved.displayVersion==5,'legacy native appearance was not migrated to graphite')
 assertThemeMenu('ThemeGraphite')
-saved={theme='native',displayVersion=5,inlineVersion=1,showNickname=true,showTimestamp=false,showChannel=true,viewVersion=1,view='all',showRoutine=false}
+saved={theme='native',displayVersion=5,inlineVersion=1,showNickname=true,showTimestamp=false,showChannel=true,showInput=false,viewVersion=1,view='all',showRoutine=false}
 reload()
 assert(saved.theme=='native' and w.Title.format:find("color='0xFFE6D3A0'",1,true),'explicit current native theme was not preserved')
 assertThemeMenu('ThemeNative')

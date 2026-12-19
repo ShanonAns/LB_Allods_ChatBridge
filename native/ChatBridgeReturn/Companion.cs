@@ -243,7 +243,7 @@ public sealed partial class App : Form {
     void BuildHelp(TabPage page) {
         var body=Page(page);var quick=Card(body,"三步开始");quick.Controls.Add(new QuickStartIllustration());
         quick.Controls.Add(Muted("首次安装或升级：先退出旧助手和游戏，打开新版 EXE，选好服务并回到“运行状态”点击开始，等安装完成后再进游戏。日常可先开游戏或助手；请保持 EXE 已开始并持续运行。"));
-        quick.Controls.Add(Label("游戏里完成日常操作"));quick.Controls.Add(Muted("阅读译文、输入中文、选择俄语／英语，以及调整字号、主题和窗口大小，都在游戏插件内完成。译文就绪后打开原生聊天栏，检查频道和内容，再手动发送。"));
+        quick.Controls.Add(Label("游戏里完成日常操作"));quick.Controls.Add(Muted("阅读译文、输入中文、选择俄语／英语，以及调整字号、主题和窗口大小，都在游戏插件内完成。默认隐藏底部输入框；点顶栏“发言”临时打开，或在“更多 → 设置”开启“显示输入框”常驻显示。译文就绪后打开原生聊天栏，检查频道和内容，再手动发送。"));
         var tips=Expandable(body,"常见问题");
         tips.Controls.Add(Label("没有面板或没有译文？"));tips.Controls.Add(Muted("勾选 “巫师之怒聊天翻译”和“巫师之怒翻译同步”两个模块，并开启用户插件日志，确认助手已开始；首次安装可能需要重启游戏。免费服务失败时可暂停后换服务；DeepSeek 请检查密钥与余额。"));
         tips.Controls.Add(Label("已有旧插件，如何升级？"));tips.Controls.Add(Muted("先从托盘菜单选择“退出助手”，并退出游戏。打开新版 EXE，点击“开始翻译”或“安装并开始翻译”，等待安装完成，再启动游戏勾选 “巫师之怒聊天翻译”和“巫师之怒翻译同步”两个模块，并开启用户插件日志。单纯替换或打开 EXE 不会更新游戏里的插件；旧助手仍在后台时，双击新版可能只唤起旧窗口。"));

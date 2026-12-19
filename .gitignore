@@ -4,6 +4,7 @@
 !.gitignore
 !README.md
 !docs/
+!docs/allods-chatbridge.html
 !docs/knowledge-base/
 !docs/knowledge-base/*.md
 !wizard_ru2.png

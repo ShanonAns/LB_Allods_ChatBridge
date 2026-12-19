@@ -126,6 +126,31 @@ local function publish(fields)
   deliverFeedSnapshot(fields)
 end
 
+-- Monitor mode initializes the native editor while hidden. Explicit
+-- conversation selection and exact-row reply expose it only temporarily.
+do
+  local a=seed('monitor-reply','Alice','ShardA')
+  start({a})
+  avatarConfigs.LB_Allods_ChatBridgeDisplay.showInput=false;load()
+  local r,c=runtime();r.updateSession(login);r.syncConversationBoundary()
+  local owner=w.ComposeInput
+  assert(not owner:IsVisibleEx(),'disabled input preference still shows the editor')
+  assert(r.switchConversation(peer('Alice','ShardA'))~=false,'first hidden-editor conversation switch failed')
+  assert(owner:IsVisibleEx() and avatarConfigs.LB_Allods_ChatBridgeDisplay.showInput==false,'conversation selection failed to open a temporary editor or changed the preference')
+  typeDraft('MONITOR_ALICE_PRIVATE');click('Compose')
+  assert(not owner:IsVisibleEx() and not owner.focus,'closing temporary conversation editor retained visibility or focus')
+  r.selectRow(a);r.replySelected();expectPeer('Alice','ShardA')
+  assert(owner:IsVisibleEx() and owner:GetText()=='MONITOR_ALICE_PRIVATE' and avatarConfigs.LB_Allods_ChatBridgeDisplay.showInput==false,'reply failed to restore temporary source or enabled the persistent input preference')
+  privateFree(logs,'MONITOR_ALICE_PRIVATE')
+  click('ComposeTranslate');local id=c.pendingId;assert(id)
+  click('Compose');assert(not owner:IsVisibleEx() and c.pendingId==id,'hiding temporary reply changed its pending identity')
+  click('Compose')
+  assert(owner:IsVisibleEx() and not owner.enabled and c.pendingId==id and avatarConfigs.LB_Allods_ChatBridgeDisplay.showInput==false,'reopening pending reply changed state or persistent preference')
+  click('ComposeCancel');click('Compose')
+  assert(not owner:IsVisibleEx() and not c.pendingId,'cancelled temporary reply did not return to monitor mode')
+  privateFree(configs,'MONITOR_ALICE_PRIVATE');privateFree(avatarConfigs,'MONITOR_ALICE_PRIVATE');noNativeSideEffects()
+end
+
 -- G07/G08: one native editline preserves public/A/B drafts and languages.
 do
   local r,c=start();local owner=w.ComposeInput;local form=mainForm

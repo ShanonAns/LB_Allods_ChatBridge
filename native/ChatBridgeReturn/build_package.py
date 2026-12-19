@@ -19,7 +19,7 @@ from lua51_preflight import compile_lua51
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-VERSION = '1.6.0'
+VERSION = '1.6.1'
 EXE_NAME = 'LB_Allods_ChatBridge-v' + VERSION + '.exe'
 PACKAGE = ROOT / ('build/LB_Allods_ChatBridge-v' + VERSION)
 ADDON = HERE / 'Addon'
@@ -38,8 +38,9 @@ BUTTONS = {
     'Compact': '缩小/展开', 'Compose': '中文发言', 'ComposeRu': '俄语', 'ComposeEn': '英语',
     'ComposeTranslate': '翻译并填入', 'ComposeCancel': '取消等待',
     'Settings': '设置', 'Clear': '清屏', 'FontDown': '-', 'FontUp': '+', 'ProviderNext': '切换翻译服务',
-    'Original': '译文＋原文', 'Nickname': '显示昵称', 'Timestamp': '显示时间', 'Channel': '显示频道',
+    'ShowInput': '显示输入框', 'Original': '译文＋原文', 'Nickname': '显示昵称', 'Timestamp': '显示时间', 'Channel': '显示频道',
     'ThemeSelect': '原版主题  v',
+    'SkinSelect': '皮肤: 星界曜石',
     'ThemeNative': '原版主题', 'ThemeWarm': '暖金主题', 'ThemeIce': '冰蓝主题',
     'ThemeForest': '森林绿', 'ThemeViolet': '紫罗兰', 'ThemeWine': '暮色酒红', 'ThemeGraphite': '石墨灰',
     'Restore': '恢复默认', 'Refresh': '刷新译文',
@@ -252,9 +253,10 @@ def generate_addon(destination):
         'ComposeState': (28, compose_y + 128, 644, 20),
         'ComposeFooter': (28, compose_y + 156, 644, 20),
     }
-    children = list(reader_panels) + list(header_panels) + list(filter_panels) + list(brand_panels) + list(settings_panels) + list(compose_panels) + list(input_panels) + list(resize_panels) + list(menu_panels) + ['ActiveViewTab', 'ActiveChannelTab', 'BrandGlyph', 'BrandSubtitle', 'ItemIconTemplate', 'ItemIconMetric', 'ServiceAlert', 'ComposeTitle', 'ComposeState', 'ComposeFooter', 'ComposeInput', 'ReaderTitle', 'ReaderHint', 'ReaderInput'] + [ 'DragHandle', 'ResizeHandle', 'ResizeGrip', 'ScrollBar', 'Title', 'Status', 'Status2', 'Status3', 'Status4', 'Status5', 'Status6', 'Status7', 'Status8', 'Page', 'SettingsTitle', 'SettingsHint', 'FontLabel', 'FontValue', 'DisplayLabel', 'ThemeLabel', 'SettingsFooter'] + ['Line' + str(i) for i in range(1, 13)] + ['MessageRule' + str(i) for i in range(1, 13)] + list(BUTTONS)
+    skin_panels = ('SkinGildedPanel', 'SkinHudPanel', 'SkinObsidianBar', 'SkinGildedBar', 'SkinRailBar', 'SkinDividerH', 'SkinDividerV')
+    children = list(reader_panels) + list(header_panels) + list(filter_panels) + list(brand_panels) + list(settings_panels) + list(compose_panels) + list(input_panels) + list(resize_panels) + list(menu_panels) + list(skin_panels) + ['ActiveViewTab', 'ActiveChannelTab', 'BrandGlyph', 'BrandSubtitle', 'ItemIconTemplate', 'ItemIconMetric', 'ServiceAlert', 'ComposeTitle', 'ComposeState', 'ComposeFooter', 'ComposeInput', 'ReaderTitle', 'ReaderHint', 'ReaderInput'] + [ 'DragHandle', 'ResizeHandle', 'ResizeGrip', 'ScrollBar', 'Title', 'Status', 'Status2', 'Status3', 'Status4', 'Status5', 'Status6', 'Status7', 'Status8', 'Page', 'SettingsTitle', 'SettingsHint', 'FontLabel', 'FontValue', 'DisplayLabel', 'ThemeLabel', 'SettingsFooter'] + ['Line' + str(i) for i in range(1, 13)] + ['MessageRule' + str(i) for i in range(1, 13)] + list(BUTTONS)
     def resource(name):
-        return name + ('.(WidgetDiscreteScrollBar).xdb' if name == 'ScrollBar' else '.(WidgetDiscreteSlider).xdb' if name == 'ScrollSlider' else '.(WidgetButton).xdb' if name == 'ScrollSliderButton' or name in BUTTONS else '.(WidgetPanel).xdb' if name in ('ActiveViewTab', 'ActiveChannelTab', 'DragHandle', 'ResizeHandle', 'ItemIconTemplate') or name.startswith('MessageRule') or name in reader_panels or name in header_panels or name in filter_panels or name in brand_panels or name in settings_panels or name in compose_panels or name in input_panels or name in resize_panels or name in menu_panels else '.(WidgetEditLine).xdb' if name in ('ComposeInput', 'ReaderInput') else '.(WidgetTextView).xdb')
+        return name + ('.(WidgetDiscreteScrollBar).xdb' if name == 'ScrollBar' else '.(WidgetDiscreteSlider).xdb' if name == 'ScrollSlider' else '.(WidgetButton).xdb' if name == 'ScrollSliderButton' or name in BUTTONS else '.(WidgetPanel).xdb' if name in ('ActiveViewTab', 'ActiveChannelTab', 'DragHandle', 'ResizeHandle', 'ItemIconTemplate') or name in skin_panels or name.startswith('MessageRule') or name in reader_panels or name in header_panels or name in filter_panels or name in brand_panels or name in settings_panels or name in compose_panels or name in input_panels or name in resize_panels or name in menu_panels else '.(WidgetEditLine).xdb' if name in ('ComposeInput', 'ReaderInput') else '.(WidgetTextView).xdb')
     refs = ''.join('<Item href="' + resource(name) + '"/>' for name in children)
     write('MainForm.(WidgetForm).xdb', '''<?xml version="1.0" encoding="UTF-8"?>
 <WidgetForm><Name>LB_Allods_ChatBridge</Name><Priority>1000</Priority><Children>''' + refs + '''</Children>
@@ -306,6 +308,17 @@ def generate_addon(destination):
     write('ActiveTabLine.(WidgetLayerSimpleTexture).xdb', '<?xml version="1.0" encoding="UTF-8"?><WidgetLayerSimpleTexture><Color>0xFF78B7E8</Color><BlendEffect>BLEND_EFFECT_ALPHABLND</BlendEffect><Scaling>true</Scaling></WidgetLayerSimpleTexture>')
     write('MessageDivider.(WidgetLayerSimpleTexture).xdb', '<?xml version="1.0" encoding="UTF-8"?><WidgetLayerSimpleTexture><Color>0x483E5368</Color><BlendEffect>BLEND_EFFECT_ALPHABLND</BlendEffect><Scaling>true</Scaling></WidgetLayerSimpleTexture>')
     write('ThemeMenuSurface.(WidgetLayerTiledTexture).xdb', rounded_layer('ModernFill', '0xEE242A33'))
+    # Multi-skin decorative layers: all four player-selectable visual layouts
+    # (Obsidian / Gilded / Hud / Rail) reuse validated 80px-in-128px DXT5 art.
+    write('SkinGildedSurface.(WidgetLayerTiledTexture).xdb', rounded_layer('ModernFill', '0xF2151210'))
+    write('SkinGildedFrame.(WidgetLayerTiledTexture).xdb', rounded_layer('GildedFrame', '0xE8DFB468'))
+    write('SkinGildedBarFill.(WidgetLayerTiledTexture).xdb', rounded_layer('ModernFill', '0xD0261E15'))
+    write('SkinObsidianBarFill.(WidgetLayerTiledTexture).xdb', rounded_layer('ModernFill', '0xB80E1622'))
+    write('SkinObsidianFrame.(WidgetLayerTiledTexture).xdb', rounded_layer('ObsidianFrame', '0x907CAFD8'))
+    write('SkinHudSurfaceLayer.(WidgetLayerTiledTexture).xdb', rounded_layer('HudSurface', '0xB80B1018'))
+    write('SkinHudFrame.(WidgetLayerTiledTexture).xdb', rounded_layer('ObsidianFrame', '0x589AC4EA'))
+    write('SkinRailSurface.(WidgetLayerTiledTexture).xdb', rounded_layer('ModernFill', '0xE00B111C'))
+    write('SkinDividerLine.(WidgetLayerSimpleTexture).xdb', '<?xml version="1.0" encoding="UTF-8"?><WidgetLayerSimpleTexture><Color>0x4884AED2</Color><BlendEffect>BLEND_EFFECT_ALPHABLND</BlendEffect><Scaling>true</Scaling></WidgetLayerSimpleTexture>')
     # Native discrete scrollbar: page rows remain clickable ValuedObjects,
     # while the root WidgetForm receives wheel reactions through forceWheel.
     for name, color in (('ScrollTrack', '0x55445566'),
@@ -347,6 +360,18 @@ def generate_addon(destination):
         elif name in ('ActiveViewTab', 'ActiveChannelTab'):
             priority = '249' if name == 'ActiveViewTab' else '449'
             write(resource(name), '<?xml version="1.0" encoding="UTF-8"?><WidgetPanel><Name>' + name + '</Name><Priority>' + priority + '</Priority><BackLayer href="ActiveTabLine.(WidgetLayerSimpleTexture).xdb"/><Placement><X><Pos>12</Pos><Size>80</Size></X><Y><Pos>80</Pos><Size>2</Size></Y></Placement><Visible>false</Visible><TransparentInput>true</TransparentInput><PickChildrenOnly>true</PickChildrenOnly></WidgetPanel>')
+        elif name in skin_panels:
+            skin_specs = {
+                'SkinGildedPanel': ('11', '<BackLayer href="SkinGildedSurface.(WidgetLayerTiledTexture).xdb"/><FrontLayer href="SkinGildedFrame.(WidgetLayerTiledTexture).xdb"/>', 0, 0, 700, 390),
+                'SkinHudPanel': ('11', '<BackLayer href="SkinHudSurfaceLayer.(WidgetLayerTiledTexture).xdb"/><FrontLayer href="SkinHudFrame.(WidgetLayerTiledTexture).xdb"/>', 0, 0, 700, 390),
+                'SkinObsidianBar': ('13', '<BackLayer href="SkinObsidianBarFill.(WidgetLayerTiledTexture).xdb"/><FrontLayer href="SkinObsidianFrame.(WidgetLayerTiledTexture).xdb"/>', 8, 36, 684, 34),
+                'SkinGildedBar': ('13', '<BackLayer href="SkinGildedBarFill.(WidgetLayerTiledTexture).xdb"/><FrontLayer href="SkinGildedFrame.(WidgetLayerTiledTexture).xdb"/>', 8, 2, 684, 34),
+                'SkinRailBar': ('13', '<BackLayer href="SkinRailSurface.(WidgetLayerTiledTexture).xdb"/><FrontLayer href="SkinObsidianFrame.(WidgetLayerTiledTexture).xdb"/>', 6, 6, 68, 378),
+                'SkinDividerH': ('14', '<BackLayer href="SkinDividerLine.(WidgetLayerSimpleTexture).xdb"/>', 10, 36, 680, 1),
+                'SkinDividerV': ('14', '<BackLayer href="SkinDividerLine.(WidgetLayerSimpleTexture).xdb"/>', 76, 8, 1, 374),
+            }
+            prio, layers, sx, sy, sw, sh = skin_specs[name]
+            write(resource(name), '<?xml version="1.0" encoding="UTF-8"?><WidgetPanel><Name>' + name + '</Name><Priority>' + prio + '</Priority>' + layers + '<Placement><X><Pos>' + str(sx) + '</Pos><Size>' + str(sw) + '</Size></X><Y><Pos>' + str(sy) + '</Pos><Size>' + str(sh) + '</Size></Y></Placement><Visible>false</Visible><TransparentInput>true</TransparentInput><PickChildrenOnly>true</PickChildrenOnly></WidgetPanel>')
         elif name.startswith('MessageRule'):
             write(resource(name), '<?xml version="1.0" encoding="UTF-8"?><WidgetPanel><Name>' + name + '</Name><Priority>225</Priority><BackLayer href="MessageDivider.(WidgetLayerSimpleTexture).xdb"/><Placement><X><Pos>12</Pos><Size>620</Size></X><Y><Pos>0</Pos><Size>1</Size></Y></Placement><Visible>false</Visible><TransparentInput>true</TransparentInput><PickChildrenOnly>true</PickChildrenOnly></WidgetPanel>')
         elif name in resize_panels:
