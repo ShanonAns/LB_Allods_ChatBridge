@@ -19,7 +19,7 @@ from lua51_preflight import compile_lua51
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-VERSION = '1.6.1'
+VERSION = '1.6.2'
 EXE_NAME = 'LB_Allods_ChatBridge-v' + VERSION + '.exe'
 PACKAGE = ROOT / ('build/LB_Allods_ChatBridge-v' + VERSION)
 ADDON = HERE / 'Addon'
@@ -253,7 +253,7 @@ def generate_addon(destination):
         'ComposeState': (28, compose_y + 128, 644, 20),
         'ComposeFooter': (28, compose_y + 156, 644, 20),
     }
-    skin_panels = ('SkinGildedPanel', 'SkinHudPanel', 'SkinObsidianBar', 'SkinGildedBar', 'SkinRailBar', 'SkinDividerH', 'SkinDividerV')
+    skin_panels = ('SkinGildedPanel', 'SkinHudPanel', 'SkinObsidianBar', 'SkinGildedBar', 'SkinRailBar', 'SkinDividerH', 'SkinDividerV', 'SkinGildedCard', 'SkinGildedComposeCard', 'SkinGildedInputCard', 'SkinHudCard', 'SkinHudComposeCard', 'SkinHudInputCard', 'SkinObsidianCard', 'SkinObsidianComposeCard')
     children = list(reader_panels) + list(header_panels) + list(filter_panels) + list(brand_panels) + list(settings_panels) + list(compose_panels) + list(input_panels) + list(resize_panels) + list(menu_panels) + list(skin_panels) + ['ActiveViewTab', 'ActiveChannelTab', 'BrandGlyph', 'BrandSubtitle', 'ItemIconTemplate', 'ItemIconMetric', 'ServiceAlert', 'ComposeTitle', 'ComposeState', 'ComposeFooter', 'ComposeInput', 'ReaderTitle', 'ReaderHint', 'ReaderInput'] + [ 'DragHandle', 'ResizeHandle', 'ResizeGrip', 'ScrollBar', 'Title', 'Status', 'Status2', 'Status3', 'Status4', 'Status5', 'Status6', 'Status7', 'Status8', 'Page', 'SettingsTitle', 'SettingsHint', 'FontLabel', 'FontValue', 'DisplayLabel', 'ThemeLabel', 'SettingsFooter'] + ['Line' + str(i) for i in range(1, 13)] + ['MessageRule' + str(i) for i in range(1, 13)] + list(BUTTONS)
     def resource(name):
         return name + ('.(WidgetDiscreteScrollBar).xdb' if name == 'ScrollBar' else '.(WidgetDiscreteSlider).xdb' if name == 'ScrollSlider' else '.(WidgetButton).xdb' if name == 'ScrollSliderButton' or name in BUTTONS else '.(WidgetPanel).xdb' if name in ('ActiveViewTab', 'ActiveChannelTab', 'DragHandle', 'ResizeHandle', 'ItemIconTemplate') or name in skin_panels or name.startswith('MessageRule') or name in reader_panels or name in header_panels or name in filter_panels or name in brand_panels or name in settings_panels or name in compose_panels or name in input_panels or name in resize_panels or name in menu_panels else '.(WidgetEditLine).xdb' if name in ('ComposeInput', 'ReaderInput') else '.(WidgetTextView).xdb')
@@ -313,9 +313,14 @@ def generate_addon(destination):
     write('SkinGildedSurface.(WidgetLayerTiledTexture).xdb', rounded_layer('ModernFill', '0xF2151210'))
     write('SkinGildedFrame.(WidgetLayerTiledTexture).xdb', rounded_layer('GildedFrame', '0xE8DFB468'))
     write('SkinGildedBarFill.(WidgetLayerTiledTexture).xdb', rounded_layer('ModernFill', '0xD0261E15'))
+    write('SkinGildedCardSurface.(WidgetLayerTiledTexture).xdb', rounded_layer('ModernFill', '0xF41C1611'))
+    write('SkinGildedInputSurface.(WidgetLayerTiledTexture).xdb', rounded_layer('ModernFill', '0xFA120E0B'))
     write('SkinObsidianBarFill.(WidgetLayerTiledTexture).xdb', rounded_layer('ModernFill', '0xB80E1622'))
+    write('SkinObsidianCardSurface.(WidgetLayerTiledTexture).xdb', rounded_layer('ModernFill', '0xF2121822'))
     write('SkinObsidianFrame.(WidgetLayerTiledTexture).xdb', rounded_layer('ObsidianFrame', '0x907CAFD8'))
     write('SkinHudSurfaceLayer.(WidgetLayerTiledTexture).xdb', rounded_layer('HudSurface', '0xB80B1018'))
+    write('SkinHudCardSurface.(WidgetLayerTiledTexture).xdb', rounded_layer('HudSurface', '0xE40E141E'))
+    write('SkinHudInputSurface.(WidgetLayerTiledTexture).xdb', rounded_layer('ModernFill', '0xE80A0F17'))
     write('SkinHudFrame.(WidgetLayerTiledTexture).xdb', rounded_layer('ObsidianFrame', '0x589AC4EA'))
     write('SkinRailSurface.(WidgetLayerTiledTexture).xdb', rounded_layer('ModernFill', '0xE00B111C'))
     write('SkinDividerLine.(WidgetLayerSimpleTexture).xdb', '<?xml version="1.0" encoding="UTF-8"?><WidgetLayerSimpleTexture><Color>0x4884AED2</Color><BlendEffect>BLEND_EFFECT_ALPHABLND</BlendEffect><Scaling>true</Scaling></WidgetLayerSimpleTexture>')
@@ -369,6 +374,14 @@ def generate_addon(destination):
                 'SkinRailBar': ('13', '<BackLayer href="SkinRailSurface.(WidgetLayerTiledTexture).xdb"/><FrontLayer href="SkinObsidianFrame.(WidgetLayerTiledTexture).xdb"/>', 6, 6, 68, 378),
                 'SkinDividerH': ('14', '<BackLayer href="SkinDividerLine.(WidgetLayerSimpleTexture).xdb"/>', 10, 36, 680, 1),
                 'SkinDividerV': ('14', '<BackLayer href="SkinDividerLine.(WidgetLayerSimpleTexture).xdb"/>', 76, 8, 1, 374),
+                'SkinGildedCard': ('101', '<BackLayer href="SkinGildedCardSurface.(WidgetLayerTiledTexture).xdb"/><FrontLayer href="SkinGildedFrame.(WidgetLayerTiledTexture).xdb"/>', 8, 44, 684, 218),
+                'SkinGildedComposeCard': ('101', '<BackLayer href="SkinGildedCardSurface.(WidgetLayerTiledTexture).xdb"/><FrontLayer href="SkinGildedFrame.(WidgetLayerTiledTexture).xdb"/>', 8, 196, 684, 186),
+                'SkinGildedInputCard': ('102', '<BackLayer href="SkinGildedInputSurface.(WidgetLayerTiledTexture).xdb"/><FrontLayer href="SkinGildedFrame.(WidgetLayerTiledTexture).xdb"/>', 28, 238, 644, 36),
+                'SkinHudCard': ('101', '<BackLayer href="SkinHudCardSurface.(WidgetLayerTiledTexture).xdb"/><FrontLayer href="SkinHudFrame.(WidgetLayerTiledTexture).xdb"/>', 8, 44, 684, 218),
+                'SkinHudComposeCard': ('101', '<BackLayer href="SkinHudCardSurface.(WidgetLayerTiledTexture).xdb"/><FrontLayer href="SkinHudFrame.(WidgetLayerTiledTexture).xdb"/>', 8, 196, 684, 186),
+                'SkinHudInputCard': ('102', '<BackLayer href="SkinHudInputSurface.(WidgetLayerTiledTexture).xdb"/><FrontLayer href="SkinHudFrame.(WidgetLayerTiledTexture).xdb"/>', 28, 238, 644, 36),
+                'SkinObsidianCard': ('101', '<BackLayer href="SkinObsidianCardSurface.(WidgetLayerTiledTexture).xdb"/><FrontLayer href="SkinObsidianFrame.(WidgetLayerTiledTexture).xdb"/>', 8, 44, 684, 218),
+                'SkinObsidianComposeCard': ('101', '<BackLayer href="SkinObsidianCardSurface.(WidgetLayerTiledTexture).xdb"/><FrontLayer href="SkinObsidianFrame.(WidgetLayerTiledTexture).xdb"/>', 8, 196, 684, 186),
             }
             prio, layers, sx, sy, sw, sh = skin_specs[name]
             write(resource(name), '<?xml version="1.0" encoding="UTF-8"?><WidgetPanel><Name>' + name + '</Name><Priority>' + prio + '</Priority>' + layers + '<Placement><X><Pos>' + str(sx) + '</Pos><Size>' + str(sw) + '</Size></X><Y><Pos>' + str(sy) + '</Pos><Size>' + str(sh) + '</Size></Y></Placement><Visible>false</Visible><TransparentInput>true</TransparentInput><PickChildrenOnly>true</PickChildrenOnly></WidgetPanel>')

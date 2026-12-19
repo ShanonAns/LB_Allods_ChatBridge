@@ -627,7 +627,7 @@ click('ReaderClose');assert(w.ReaderTools.visible,'locked window cannot reach un
 local x,y=mainForm.placement.posX,mainForm.placement.posY
 events.EVENT_DND_PICK_ATTEMPT{srcId=77,kbFlags=KBF_ALT,posX=0,posY=0};events.EVENT_DND_DRAG_TO{srcId=77,posX=200,posY=100}
 assert(mainForm.placement.posX==x and mainForm.placement.posY==y,'locked title accepted drag')
-click('ReaderTools');click('ReaderLock');assert(w.BrandSubtitle.visible and w.BrandSubtitle.values.value:find('Alt',1,true),'unlock did not restore move reminder');assert(not w.DragHandle.transparentInput and not w.ResizeHandle.transparentInput,'unlock did not restore movement targets')
+click('ReaderTools');click('ReaderLock');assert(w.BrandSubtitle.visible and not w.BrandSubtitle.values.value:find(__LOCKED_HINT__,1,true),'unlock did not restore move reminder');assert(not w.DragHandle.transparentInput and not w.ResizeHandle.transparentInput,'unlock did not restore movement targets')
 click('ReaderClose');load();assert(state().locked==false and math.abs(state().opacity-.8)<.001,'appearance state did not survive VM reload')
 -- Session separators require actual capture game-session keys, not generation.
 do

@@ -232,7 +232,7 @@ local function collect() return table.concat(collectLines()):gsub('\n','') end
 assert(collect()=='Player: '..__CHINESE__..' ('..__ORIGINAL__..')','inline translation/original lost, duplicated or split at a CP936 byte')
 assert(w.Line1.format:find("<span color=",1,true) and w.Line1.format:find("parsing='no'",1,true),'safe inline valued-text formatting missing')
 assert(w.Clear.visible and w.Compact.visible and w.ReaderTools.visible,'main header lost direct actions')
-assert(w.BrandSubtitle.visible and w.BrandSubtitle.values.value:find('Alt',1,true),'missing Alt-drag reminder')
+assert(w.BrandSubtitle.visible and #w.BrandSubtitle.values.value>0,'missing drag reminder')
 assert(w.Clear.variant==w.Compose.variant+7 and w.Compact.variant==w.Clear.variant,'secondary controls lost flat skins')
 click('ReaderTools');assert(w.Clear.visible and w.Settings.visible and w.ReaderChannels.visible,'More lost Clear/settings/custom channels');click('ReaderClose')
 assertHeader()
@@ -382,11 +382,14 @@ local obsidianLineX,obsidianLineY=w.Line1.placement.posX,w.Line1.placement.posY
 local tightActive=w.ReaderStatus.visible
 assert(saved.skin=='obsidian' and (not tightActive or w.SkinObsidianBar.visible) and not w.SkinGildedPanel.visible and not w.SkinHudPanel.visible and not w.SkinRailBar.visible,'obsidian skin default state mismatch')
 click('Settings');click('SkinSelect');assert(saved.skin=='gilded','skin did not cycle to gilded')
+assert(w.SkinGildedCard.visible,'gilded skin did not style settings card')
 assert(loadfile(__BRIDGE__))();assert(saved.skin=='gilded' and w.SkinGildedPanel.visible and (not tightActive or w.SkinGildedBar.visible) and not w.SkinHudPanel.visible and not w.SkinRailBar.visible,'gilded skin did not persist or render its frame')
+click('Compose');assert(w.SkinGildedComposeCard.visible,'gilded skin did not style compose card');click('Compose')
 click('Settings');click('SkinSelect');assert(saved.skin=='hud','skin did not cycle to hud')
+assert(w.SkinHudCard.visible,'hud skin did not style settings card')
 assert(loadfile(__BRIDGE__))();assert(saved.skin=='hud' and w.SkinHudPanel.visible and not w.SkinGildedPanel.visible,'hud skin did not persist or render its surface')
 if tightActive then
-  assert(w.Line1.placement.posY<obsidianLineY and w.ViewAll.placement.posY==w.ReaderStatus.placement.posY and not w.FilterPanel.visible,'hud skin did not merge header and channels into one row')
+  assert(w.Line1.placement.posY<obsidianLineY and w.ViewAll.placement.posY==w.ReaderStatus.placement.posY and not w.FilterPanel.visible and w.DragHandle.visible and w.DragHandle.placement.posY<w.ViewAll.placement.posY,'hud skin did not merge header/channels with dedicated top drag bar')
 end
 click('Settings');click('SkinSelect');assert(saved.skin=='rail','skin did not cycle to rail')
 assert(loadfile(__BRIDGE__))();assert(saved.skin=='rail' and not w.SkinGildedPanel.visible and not w.SkinHudPanel.visible,'rail skin did not persist')
@@ -786,8 +789,10 @@ events.EVENT_DND_PICK_ATTEMPT{srcId=123,posX=100,posY=100}
 events.EVENT_DND_DRAG_TO{srcId=123,posX=500,posY=500}
 assert(mainForm.placement.posX==before.posX,'unrelated drag moved the window')
 events.EVENT_DND_PICK_ATTEMPT{srcId=77,kbFlags=0,posX=100,posY=100}
-events.EVENT_DND_DRAG_TO{srcId=77,posX=300,posY=200}
-assert(not w.DragHandle.picked and mainForm.placement.posX==before.posX,'drag accepted without Alt')
+events.EVENT_DND_DRAG_TO{srcId=77,kbFlags=0,posX=300,posY=200}
+assert(w.DragHandle.picked and mainForm.placement.posX==before.posX+100 and mainForm.placement.posY==before.posY+50,'left-click drag without Alt did not move and scale')
+events.EVENT_DND_DRAG_CANCELLED()
+assert(mainForm.placement.posX==before.posX and mainForm.placement.posY==before.posY,'left-click drag cancel did not revert')
 events.EVENT_DND_PICK_ATTEMPT{srcId=77,kbFlags=KBF_ALT,posX=100,posY=100}
 events.EVENT_DND_DRAG_TO{srcId=77,kbFlags=KBF_ALT,posX=300,posY=200}
 assert(w.DragHandle.picked and mainForm.placement.posX==before.posX+100 and mainForm.placement.posY==before.posY+50,'drag coordinates did not scale')

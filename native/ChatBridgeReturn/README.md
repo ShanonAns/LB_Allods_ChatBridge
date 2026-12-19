@@ -1,6 +1,6 @@
-# LB_Allods_ChatBridge 1.6.1
+# LB_Allods_ChatBridge 1.6.2
 
-当前版本为 **1.6.1**（已标记 `v1.6.1`）。实际使用在原生 Lua / XDB 聊天窗中完成，助手可以最小化运行。详见 [1.6 版本记录](../../docs/knowledge-base/VERSION_1.6.0_2026-12-13.md) 和 [验收矩阵](../../docs/knowledge-base/GUI_1.6_PLAN_2026-12-13.md)。
+当前版本为 **1.6.2**（已标记 `v1.6.2`）。实际使用在原生 Lua / XDB 聊天窗中完成，助手可以最小化运行。详见 [1.6 版本记录](../../docs/knowledge-base/VERSION_1.6.0_2026-12-13.md) 和 [验收矩阵](../../docs/knowledge-base/GUI_1.6_PLAN_2026-12-13.md)。
 
 [项目知识库](../../docs/knowledge-base/README.md)收录历史问题、排查方法、架构约束和发布经验。此前 1.5.5 正式版的更新、构建与验收状态见 [1.5.5 版本记录](../../docs/knowledge-base/VERSION_1.5.5_2026-12-13.md)，筛选来源与计数见[词库记录](../../docs/knowledge-base/GLOSSARY_1.5.5_2026-12-13.md)。[1.5.4 版本记录](../../docs/knowledge-base/VERSION_1.5.4_2026-12-11.md)和 [2026-12-10 审核修复记录](../../docs/knowledge-base/IN_GAME_AUDIT_FIX_2026-12-10.md)保留此前候选的实现与离线证据；真实游戏验收仍待完成。
 
@@ -13,6 +13,11 @@
 ### 本地候选（2026-12-16，尚未发布）
 
 - 新增“更多 → 设置 → 显示输入框”开关，默认关闭并按角色保存。开启后底部常驻中文编辑条，关闭后扩大阅读空间。顶栏“发言”或回复草稿可临时打开，切换显示保留同次登录的草稿与翻译请求。
+
+### v1.6.2（2026-12-19，全皮肤统一与左键拖动优化）
+
+- 设置、更多、私聊会话、消息操作与中文发言卡片/输入框全部同步跟随当前皮肤；萨诺特鎏金皮肤联动暖金按钮与暖金文字配色。
+- 取消顶栏拖动必须按住 Alt 的限制，改为直接左键拖动（锁定窗口仍生效）；无界 HUD 新增顶部整条专属拖动条并修复状态/未读按钮文字换行裁剪。
 
 ### v1.6.1（2026-12-19，多皮肤与阅读优化版）
 
@@ -289,9 +294,9 @@ python native/ChatBridgeReturn/run_tests.py --suite core diagnostics ui --no-bui
 
 构建前需安装 `lupa==2.8`，使用参考 Lua 5.1 编译器检查游戏脚本。运行 `python native/ChatBridgeReturn/build_package.py` 可生成当前版本 EXE 和 ZIP；ZIP 仅包含同名 EXE。构建清单按公开输入与产物记录 SHA256。历史验证报告按版本保存在 `build/`，只代表各自代码快照，不能替代真实游戏验收。v1.4.5 已验收并正式发布，标签和安装包独立保留；v1.4.6 已推送的候选源码保留。此前 v1.5.5 为俄语术语与短句更新正式版，真实游戏验收待完成；[EXE](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/download/v1.5.5/LB_Allods_ChatBridge-v1.5.5.exe) 与 [ZIP](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/download/v1.5.5/LB_Allods_ChatBridge-v1.5.5.zip) 使用独立 [v1.5.5 发布页](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/tag/v1.5.5)，不覆盖 v1.4.5 附件；1.5.3、1.5.4 冻结候选与报告继续保留。旧版的构建、离线回归与冻结指纹以[1.5.5记录](../../docs/knowledge-base/VERSION_1.5.5_2026-12-13.md)为准。
 
-当前 1.6.1 源码构建后生成以下文件。
+当前 1.6.2 源码构建后生成以下文件。
 
-- `build/LB_Allods_ChatBridge-v1.6.1/LB_Allods_ChatBridge-v1.6.1.exe`
-- `build/LB_Allods_ChatBridge-v1.6.1.zip`
+- `build/LB_Allods_ChatBridge-v1.6.2/LB_Allods_ChatBridge-v1.6.2.exe`
+- `build/LB_Allods_ChatBridge-v1.6.2.zip`
 
 1.6.0 发布冻结目录为 `build/LB_Allods_ChatBridge-v1.6.0-release-20261215/`；此前本地候选目录保持原样。参见 [1.6 构建、回传测试与指纹](../../docs/knowledge-base/VERSION_1.6.0_2026-12-13.md)。

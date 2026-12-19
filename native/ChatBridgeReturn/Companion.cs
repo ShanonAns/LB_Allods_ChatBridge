@@ -250,7 +250,7 @@ public sealed partial class App : Form {
         tips.Controls.Add(Label("旧插件与译文会怎样？"));tips.Controls.Add(Muted("正常升级保留已有译文和旧文件备份，无需先卸载。有完整安装记录的 ChatBridgeReturn 会自动迁移，之后请重启游戏并启用新名称；更早的 ChatBridge 不会自动删除，请在游戏中停用，避免重复面板。"));
         tips.Controls.Add(Label("先开游戏还是先开助手？"));tips.Controls.Add(Muted("首次安装和升级建议先在新版 EXE 点开始，安装完成后再进游戏。以后日常两种顺序都可以：助手先开会等待游戏，游戏先开则在助手点开始后连接。两种情况都需要启用游戏插件与用户插件日志，并保持助手运行；程序不会自动启动或重启游戏。"));
         tips.Controls.Add(Label("如何查看聊天里的装备属性？"));tips.Controls.Add(Muted("在游戏插件的原文或译文中，将鼠标移到彩色装备名上，或用鼠标左键点击，可查看游戏原生装备属性。旧消息、已失效装备或接口不可用时仍显示品质颜色和括号，可能无法点击；更新后请用新收到的装备消息测试。"));
-        tips.Controls.Add(Label("阅读显示与滚动"));tips.Controls.Add(Muted("游戏“设置”中可分别开关时间戳、频道与昵称；时间戳默认关闭，旧消息没有采集时间时不补造时间。用字号减号／加号按 2 调整至 14—30，默认 22；用鼠标滚轮或右侧滚动条浏览历史。按住 Alt，用鼠标左键拖动顶栏中间的提示来移动窗口，拖右下角调整大小。看到“已锁定”时，在“更多”里解锁窗口。"));
+        tips.Controls.Add(Label("阅读显示与滚动"));tips.Controls.Add(Muted("游戏“设置”中可分别开关时间戳、频道与昵称；时间戳默认关闭，旧消息没有采集时间时不补造时间。用字号减号／加号按 2 调整至 14—30，默认 22；用鼠标滚轮或右侧滚动条浏览历史。用鼠标左键拖动顶栏即可移动窗口，拖右下角调整大小。看到“已锁定”时，在“更多”里解锁窗口。"));
         tips.Controls.Add(Label("能替代原生聊天框吗？"));tips.Controls.Add(Muted("阅读区提供综合、玩家、系统、NPC、战斗五个入口；综合默认隐藏日常进展、物品刷屏和战斗记录。中文玩家消息及系统、NPC 原文直接显示，不占翻译队列。消息逐类接入，不代表原生完整历史或所有类别零漏读。Enter 仍打开官方输入框，频道、私聊对象和手动发送由游戏处理。"));
         tips.Controls.Add(Label("关闭后继续使用"));tips.Controls.Add(Muted("选择后台运行，双击托盘图标恢复窗口。真正退出会停止新的翻译与发言处理。"));
         var apiGuide=Expandable(body,"DeepSeek 密钥教程");
@@ -279,7 +279,7 @@ public sealed partial class App : Form {
         var links=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true,Margin=Padding.Empty};
         links.Controls.Add(ProjectLink("版本下载与完整记录 ↗",Distribution.ProjectUrl+"/releases","打开已发布版本下载与更新记录"));links.Controls.Add(ProjectLink("反馈问题与建议 ↗",Distribution.ProjectUrl+"/issues","打开项目问题反馈"));project.Controls.Add(links);
         var changes=Card(body,"本次更新 · "+Distribution.Version);
-        changes.Controls.Add(Muted("游戏顶栏可直接发言、清屏和收起。按住 Alt 拖动中间的提示即可移动窗口。"));
+        changes.Controls.Add(Muted("游戏顶栏可直接发言、清屏和收起。左键拖动顶栏即可移动窗口，在设置中可切换四套界面皮肤。"));
         changes.Controls.Add(Muted("助手首页单独显示翻译进度和当前配置。各页面右上角都能最小化到托盘。"));
         changes.Controls.Add(Muted("完善私聊会话与独立草稿，消息旁可展开原文、复制和查看玩家操作。"));
         changes.Controls.Add(Muted("增加未读分隔与本人提及提示，保留频道和物品原生颜色。"));

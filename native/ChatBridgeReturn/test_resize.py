@@ -180,7 +180,7 @@ local function assertHeaderBounds(context)
   end
   if w.ReaderStatus.visible then
     local drag,hint=w.DragHandle.placement,w.BrandSubtitle.placement
-    assert(w.BrandSubtitle.visible and w.BrandSubtitle.values.value:find('Alt',1,true),context..': missing move reminder')
+    assert(w.BrandSubtitle.visible and #w.BrandSubtitle.values.value>0,context..': missing move reminder')
     assert(drag.sizeX>=44 and drag.sizeY>=28 and hint.posX>=drag.posX and hint.posX+hint.sizeX<=drag.posX+drag.sizeX and hint.posY>=drag.posY and hint.posY+hint.sizeY<=drag.posY+drag.sizeY,context..': reminder outside drag target')
     for _,name in ipairs({'ReaderStatus','ReaderUnread','Compose','Clear','ReaderTools','Compact'}) do separate('DragHandle',name) end
     if w.ViewAll.visible and not w.ReaderClose.visible then

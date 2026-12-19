@@ -130,7 +130,7 @@ themeOrder.skins={
   {key="hud",title="CEDEBDE7485544"},
   {key="rail",title="D7F3B2E0B7D6C0B8"},
 }
-themeOrder.skinPanels={"SkinGildedPanel","SkinHudPanel","SkinObsidianBar","SkinGildedBar","SkinRailBar","SkinDividerH","SkinDividerV"}
+themeOrder.skinPanels={"SkinGildedPanel","SkinHudPanel","SkinObsidianBar","SkinGildedBar","SkinRailBar","SkinDividerH","SkinDividerV","SkinGildedCard","SkinGildedComposeCard","SkinGildedInputCard","SkinHudCard","SkinHudComposeCard","SkinHudInputCard","SkinObsidianCard","SkinObsidianComposeCard"}
 local themeUi={
   native={accent="0xFFE6D3A0",muted="0xFFB7B2A8",original="0xFFAAA79F"},
   warm={accent="0xFFFFC766",muted="0xFFE7B979",original="0xFFC7A579",buttonText="0xFF241E19"},
@@ -140,7 +140,12 @@ local themeUi={
   wine={accent="0xFFDEADBF",muted="0xFFD0B2BD",original="0xFFB89BA7",text="0xFFF6E7EE",buttonText="0xFF2A1D24"},
   graphite={accent="0xFF8BC6FF",muted="0xFFB1C4D6",original="0xFF95A6B8",text="0xFFEDF5FC",buttonText="0xFF172A3A"},
 }
-local function uiColors() return themeUi[settings.theme] or themeUi.native end
+local function uiColors()
+  if settings.skin=="gilded" then
+    return {accent="0xFFF0C674",muted="0xFFD8BE8F",original="0xFFC2AE8A",text="0xFFF6EFE2",buttonText="0xFF241E19"}
+  end
+  return themeUi[settings.theme] or themeUi.native
+end
 local function number(value,fallback,low,high)
   value=tonumber(value)
   if not value or value~=value then return fallback end
@@ -757,9 +762,10 @@ local function button(name,text,visible,color)
   -- real local normal/hover/pressed layers instead of a text-only tint.
   local variant=0
   for _,theme in ipairs(themeOrder) do if theme.key==settings.theme then variant=theme.variant end end
+  if settings.skin=="gilded" then variant=1 end
   if flat then variant=7+variant end
   -- The notification keeps a dark pill so gold remains readable in every palette.
-  if name=="ReaderUnread" or name=="ReaderStatus" then variant=6 end
+  if name=="ReaderUnread" or name=="ReaderStatus" then variant=settings.skin=="gilded" and 0 or 6 end
   pcall(function() w:SetVariant(variant) end)
   local colors=uiColors()
   local textColor=color or (flat and (selected and colors.accent or colors.muted) or colors.buttonText or "0xFFF4E8D9")
@@ -3346,27 +3352,39 @@ function reader.drawHeader(actualWidth,header,colors)
   local moreX=compactX-gap-more
   local clearX=moreX-gap-cell
   if reader.hudActive then
-    local hudStatus=narrow and 50 or 62
-    local hudUnread=header.unreadVisible and math.min(unread,narrow and 44 or 56) or 0
-    local hudCell=narrow and 34 or 42
-    local hudSpeak=narrow and 34 or 44
-    local hudMore=math.max(hudCell,(reader.storageOk==false and 3 or 2)*flatFont+4)
+    local hudRowY=20/scale;local hudRowH=28/scale
+    local function hudSlot(name,x,w) place(child(name),x/scale,hudRowY,w/scale,hudRowH) end
+    local hudStatus=narrow and 74 or 86
+    local unreadCount=#reader.availableUnread()
+    reader.hudHideUnread=unreadCount==0
+    local hudUnread=unreadCount>0 and math.max(narrow and 62 or 74,unread) or 0
+    local hudCell=narrow and 36 or 44
+    local hudSpeak=narrow and 38 or 48
+    local hudMore=math.max(hudCell,(reader.storageOk==false and 3 or 2)*flatFont+6)
     compactX=actualWidth-inset-hudCell
     moreX=compactX-gap-hudMore
     clearX=moreX-gap-hudCell
     local hudSpeakX=clearX-gap-hudSpeak
-    slot("ReaderStatus",inset,hudStatus)
-    slot("ReaderUnread",inset+hudStatus+gap,math.max(1,hudUnread))
-    slot("Compose",hudSpeakX,hudSpeak);slot("Clear",clearX,hudCell);slot("ReaderTools",moreX,hudMore);slot("Compact",compactX,hudCell)
+    hudSlot("ReaderStatus",inset,hudStatus)
+    hudSlot("ReaderUnread",inset+hudStatus+gap,math.max(1,hudUnread))
+    hudSlot("Compose",hudSpeakX,hudSpeak);hudSlot("Clear",clearX,hudCell);hudSlot("ReaderTools",moreX,hudMore);hudSlot("Compact",compactX,hudCell)
     button("Compose",bytes(compose.open and "B9D8B1D5" or "B7A2D1D4"),true)
     button("Clear",bytes("C7E5C6C1"),not reader.dialog or reader.dialog=="tools")
     local midLeft=inset+hudStatus+gap+(hudUnread>0 and hudUnread+gap or 0)
     local midRight=hudSpeakX-gap
     reader.hudMidX=midLeft/scale;reader.hudMidW=math.max(80/scale,(midRight-midLeft)/scale)
-    slot("DragHandle",inset,actualWidth-2*inset)
-    local sub=child("BrandSubtitle");if sub then sub:Show(false) end
+    -- Dedicated full-width top drag strip so HUD mode is always draggable
+    -- even when the merged button row below is completely full.
+    place(child("DragHandle"),inset/scale,2/scale,(actualWidth-2*inset)/scale,16/scale)
+    local size=uiFont(10,11)
+    local text=reader.locked and "D2D1CBF8B6A820A1A420B8FCB6E0BDE2CBF8" or "B0B4D7A1D7F3BCFCCDCFB6AF"
+    local units=reader.locked and 9.4 or 6.2
+    local caption=math.min(actualWidth-2*inset,math.ceil(units*size)+6)
+    label("BrandSubtitle",bytes(text),10,reader.locked and colors.accent or colors.muted)
+    place(child("BrandSubtitle"),(inset+math.floor((actualWidth-2*inset-caption)/2))/scale,2/scale,caption/scale,(size+4)/scale)
     return
   end
+  reader.hudHideUnread=false
   slot("ReaderStatus",inset,status);slot("ReaderUnread",unreadX,unread)
   slot("Compose",speakX,speak);slot("Clear",clearX,cell);slot("ReaderTools",moreX,more);slot("Compact",compactX,cell)
   button("Compose",bytes(compose.open and "B9D8B1D5" or "B7A2D1D4"),true)
@@ -3374,11 +3392,11 @@ function reader.drawHeader(actualWidth,header,colors)
   local left=speakX+speak+gap
   local span=clearX-gap-left
   slot("DragHandle",left,span)
-  -- BrandSubtitle is input-transparent over the existing Alt-drag panel.
+  -- BrandSubtitle is input-transparent over the drag handle.
   local size=uiFont(10,11)
   local long=span>=size*10+6
-  local text=reader.locked and (long and "D2D1CBF8B6A820A1A420B8FCB6E0BDE2CBF8" or "D2D1CBF8B6A8") or (long and "B0B4D7A120416C7420CDCFB6AF" or "416C74CDCFB6AF")
-  local units=reader.locked and (long and 9.4 or 3) or (long and 7.5 or 4.1)
+  local text=reader.locked and (long and "D2D1CBF8B6A820A1A420B8FCB6E0BDE2CBF8" or "D2D1CBF8B6A8") or (long and "B0B4D7A1D7F3BCFCCDCFB6AF" or "D7F3BCFCCDCFB6AF")
+  local units=reader.locked and (long and 9.4 or 3) or (long and 6.2 or 4.2)
   local caption=math.min(span,math.ceil(units*size)+3)
   label("BrandSubtitle",bytes(text),10,reader.locked and colors.accent or colors.muted)
   place(child("BrandSubtitle"),(left+math.floor((span-caption)/2))/scale,(4+math.floor((30-size-3)/2))/scale,caption/scale,(size+4)/scale)
@@ -3406,15 +3424,17 @@ function reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
   if reader.tight then
     local advanced=reader.query~="" or reader.peer~=nil or reader.filter=="custom" or reader.currentOnly or settings.view~="all" and settings.view~="players"
     if reader.hudActive and reader.hudMidX and reader.hudMidW then
-      toolY=4/layoutScale
+      toolY=20/layoutScale
+      local hudRowH=28/layoutScale
       local hudGap=3/layoutScale
       local cell=math.max(24/layoutScale,(reader.hudMidW-3*hudGap)/4)
       for index,name in ipairs(shortcuts) do
         shortcutX[index]=reader.hudMidX+(index-1)*(cell+hudGap);shortcutWidths[index]=cell
-        place(child(name),shortcutX[index],toolY,cell,rowHeight)
+        place(child(name),shortcutX[index],toolY,cell,hudRowH)
         button(name,nil,visible and index~=1)
       end
-      place(child("ViewAll"),shortcutX[1],toolY,cell,rowHeight);button("ViewAll",bytes(advanced and "CDCBB3F6C9B8D1A1" or "D7DBBACF"),visible)
+      place(child("ViewAll"),shortcutX[1],toolY,cell,hudRowH);button("ViewAll",bytes(advanced and "CDCBB3F6C9B8D1A1" or "D7DBBACF"),visible)
+      if reader.hudHideUnread then local u=child("ReaderUnread");if u then u:Show(false) end end
     elseif reader.railActive then
       local railX=10/layoutScale;local railW=60/layoutScale;local railH=28/layoutScale;local railStep=34/layoutScale
       toolY=44/layoutScale
@@ -3573,7 +3593,7 @@ function reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
   elseif reader.dialog=="tools" then
     action("ReaderConversations",bytes("CBBDC1C4BBE1BBB0"))
     if reader.notice=="" and reader.storageOk~=false then
-      hint=bytes(reader.locked and "B4B0BFDAD2D1CBF8B6A8A3ACB5E3CFC2B7BDA1B0BDE2CBF8B4B0BFDAA1B1BBD6B8B4D2C6B6AFD3EBCBF5B7C5A1A3" or "B0B4D7A120416C7420CDCFB6AFB6A5C0B8A3ACCDCFD3D2CFC2BDC7CBF5B7C5A1A3C7E5C6C1D6BBD2FEB2D8B5B1C7B0C9B8D1A1B5C4CFFBCFA2A1A3")
+      hint=bytes(reader.locked and "B4B0BFDAD2D1CBF8B6A8A3ACB5E3CFC2B7BDA1B0BDE2CBF8B4B0BFDAA1B1BBD6B8B4D2C6B6AFD3EBCBF5B7C5A1A3" or "D7F3BCFCCDCFB6AFB6A5C0B8D2C6B6AFB4B0BFDAA3ACCDCFD3D2CFC2BDC7CBF5B7C5A1A3C7E5C6C1D6BBD2FEB2D8B5B1C7B0C9B8D1A1B5C4CFFBCFA2A1A3")
     end
     if reader.tight then
       for _,entry in ipairs(readingViews) do action(entry.button,bytes(entry.title)) end
@@ -3811,7 +3831,7 @@ render=function()
   local menuBottom=settingsLayout.menuBottom
   local barRowHeight=math.max(30,30/layoutScale)
   local filterReserve=settingsOpen and 0 or (reader.hudActive or reader.railActive) and 0 or reader.tight and 36/layoutScale or 2*barRowHeight+(compactStatus and 14 or 22)/layoutScale-2
-  local contentY=settingsOpen and settingsLayout.contentY or (reader.hudActive or reader.railActive) and 40/layoutScale or reader.tight and 46/layoutScale+barRowHeight or 60+serviceReserve+filterReserve
+  local contentY=settingsOpen and settingsLayout.contentY or reader.hudActive and 52/layoutScale or reader.railActive and 40/layoutScale or reader.tight and 46/layoutScale+barRowHeight or 60+serviceReserve+filterReserve
   local requestedHeight=customSize and number(settings.windowHeight,300,160*layoutScale,space.fullVirtualSizeY)/layoutScale
     or availableHeight
   local minimumHeight=contentY+2*textLineHeight+footerReserve+composeReserve
@@ -4010,6 +4030,24 @@ render=function()
     for _,theme in ipairs(themeOrder) do
       local panel=child(theme.prefix..suffix)
       if panel then place(panel,x,y,w,h);panel:Show(visible and theme.key==settings.theme) end
+    end
+    if suffix=="SettingsPanel" then
+      local map={gilded="SkinGildedCard",hud="SkinHudCard",obsidian="SkinObsidianCard",rail="SkinObsidianCard"}
+      for _,name in ipairs({"SkinGildedCard","SkinHudCard","SkinObsidianCard"}) do
+        local p=child(name)
+        if p then place(p,x,y,w,h);p:Show(visible and map[settings.skin]==name) end
+      end
+    elseif suffix=="ComposePanel" then
+      local map={gilded="SkinGildedComposeCard",hud="SkinHudComposeCard",obsidian="SkinObsidianComposeCard",rail="SkinObsidianComposeCard"}
+      for _,name in ipairs({"SkinGildedComposeCard","SkinHudComposeCard","SkinObsidianComposeCard"}) do
+        local p=child(name)
+        if p then place(p,x,y,w,h);p:Show(visible and map[settings.skin]==name) end
+      end
+    elseif suffix=="ComposeInputPanel" then
+      for _,pair in ipairs({{"gilded","SkinGildedInputCard"},{"hud","SkinHudInputCard"}}) do
+        local p=child(pair[2])
+        if p then place(p,x,y,w,h);p:Show(visible and settings.skin==pair[1]) end
+      end
     end
   end
   themedPanels("ReaderPanel",0,0,width,height,true)
@@ -4282,7 +4320,7 @@ render=function()
   local gripText=child("ResizeGrip");if gripText then gripText:Show(resizeAvailable) end
   if reader.tight and not settings.compact then
     for _,name in ipairs({"Title","BrandGlyph","BrandSubtitle","Status","Status2","Status3","Status4","Status5","Status6","Status7","Status8","ServiceAlert","Settings","ViewPlayers","ViewSystem","ViewNpc","ViewCombat","ActiveViewTab"}) do local w=child(name);if w then w:Show(false) end end
-    themedPanels("HeaderPanel",8/layoutScale,2/layoutScale,width-16/layoutScale,34/layoutScale,true)
+    themedPanels("HeaderPanel",8/layoutScale,2/layoutScale,width-16/layoutScale,(reader.hudActive and 48 or 34)/layoutScale,true)
     themedPanels("BrandPanel",0,0,1,1,false)
     themedPanels("FilterPanel",8/layoutScale,38/layoutScale,width-16/layoutScale,36/layoutScale,not settingsOpen and not reader.dialog and not reader.hudActive and not reader.railActive)
     reader.drawHeader(actualWidth,header,colors)
@@ -4297,7 +4335,7 @@ render=function()
   showSkin("SkinObsidianBar",8/layoutScale,38/layoutScale,width-16/layoutScale,34/layoutScale,settings.skin=="obsidian" and reader.tight and not settings.compact and not settingsOpen and not reader.dialog)
   showSkin("SkinGildedBar",8/layoutScale,2/layoutScale,width-16/layoutScale,34/layoutScale,settings.skin=="gilded" and reader.tight and not settings.compact)
   showSkin("SkinRailBar",6/layoutScale,38/layoutScale,68/layoutScale,railH,reader.railActive)
-  showSkin("SkinDividerH",10/layoutScale,(reader.hudActive or reader.railActive) and 36/layoutScale or 37/layoutScale,width-20/layoutScale,1/layoutScale,reader.tight and not settings.compact and not settingsOpen and not reader.dialog)
+  showSkin("SkinDividerH",10/layoutScale,reader.hudActive and 50/layoutScale or reader.railActive and 36/layoutScale or 37/layoutScale,width-20/layoutScale,1/layoutScale,reader.tight and not settings.compact and not settingsOpen and not reader.dialog)
   showSkin("SkinDividerV",76/layoutScale,38/layoutScale,1/layoutScale,railH,reader.railActive)
   reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
   mainForm:Show(true)
@@ -4802,8 +4840,7 @@ local function dragPick(p)
   if not p or drag or reader.locked then return end
   local resizing=resizeId~=nil and p.srcId==resizeId
   if not resizing and (not dragId or p.srcId~=dragId) then return end
-  -- Resizing is an explicit corner target; moving the title still needs Alt.
-  if not resizing and (type(p.kbFlags)~="number" or type(KBF_ALT)~="number" or bit.band(p.kbFlags,KBF_ALT)==0) then return end
+  -- Both resizing and moving work with direct left-click drag (disabled when locked).
   local handle=child(resizing and "ResizeHandle" or "DragHandle")
   local ok,placement=pcall(function() return mainForm:GetPlacementPlain() end)
   if not ok or not placement then return end
