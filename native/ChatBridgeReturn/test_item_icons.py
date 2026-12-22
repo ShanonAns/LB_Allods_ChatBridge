@@ -377,7 +377,7 @@ local function rowIconGaps(line)
   return count
 end
 local function assertVisibleLineWidths()
-  for index=1,12 do
+  for index=1,32 do
     local line=w['Line'..index]
     if line.visible then
       local size=tonumber((line.format or ''):match("fontsize='(%d+)'"))
@@ -393,7 +393,7 @@ end
 -- each native row has one physical line, and its gaps share its own origin.
 local function assertRowAnchors()
   local found,matched=0,{}
-  for index=1,12 do
+  for index=1,32 do
     local line=w['Line'..index]
     if line.visible then
       local size=tonumber((line.format or ''):match("fontsize='(%d+)'"))
@@ -678,7 +678,7 @@ do
   imageReads={};fresh(rows);saved.view='system';reload();frames()
   assert(#icons()==4,'personal pickup icons missing or a money row gained an item icon')
   assert(imageReads[4801]==1,'repeated pickup identity queried more than once per render') -- hidden in default all view
-  local text='';for index=1,12 do local line=w['Line'..index];if line.visible then text=text..renderedLine(line) end end
+  local text='';for index=1,32 do local line=w['Line'..index];if line.visible then text=text..renderedLine(line) end end
   for _,count in ipairs({4,5,2}) do
     assert(text:find('['..gapText..name..']'..times..count..pieces,1,true),'native bracket/name/stack count changed')
   end
@@ -735,7 +735,7 @@ do
           pages=pages+1;assert(pages<80,'multi-item pagination did not terminate')
           assertRowAnchors();assertVisibleLineWidths()
           local first=tonumber((w.Page.values.value or ''):match('(%d+)/%d+$')) or 1
-          for index=1,12 do
+          for index=1,32 do
             local line=w['Line'..index]
             if line.visible then
               local gaps=0
@@ -996,7 +996,7 @@ do
   for index=1,160 do native(5000+index,'Sword');local row=itemRow(5000+index,'Sword');row.id='invisible-'..index;rows[#rows+1]=row end
   imageReads={};fresh(rows)
   local queried=0;for _,count in pairs(imageReads) do queried=queried+count end
-  assert(queried>0 and queried<=12 and not imageReads[5001],'off-page history entered native texture lookup')
+  assert(queried>0 and queried<=32 and not imageReads[5001],'off-page history entered native texture lookup')
   frames()
   rows={}
   for index=1,80 do local row=itemRow(4101,'Sword',999900+index,499900+index);row.id='shared-'..index;rows[#rows+1]=row end
@@ -1058,7 +1058,7 @@ do
   local columns=(700-54-24)/(22*0.61)
   for _,length in ipairs({math.floor(columns)-3,math.floor(columns)-2,math.floor(columns)-1,math.floor(columns)}) do
     local name=string.rep('a',length);native(4700,name);fresh({(itemRow(4700,name))},{original=true});frames()
-    for index=1,12 do
+    for index=1,32 do
       local line=w['Line'..index];local awaiting=false
       if line.visible then
         for key in line.format:gmatch("<r name='([^']+)' parsing='no'/>") do

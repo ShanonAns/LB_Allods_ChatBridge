@@ -96,7 +96,7 @@ local function click(name)
 end
 local function visibleReadingRows()
   local count=0
-  for index=1,12 do local line=mainForm.children['Line'..index];if line and line.visible then count=count+1 end end
+  for index=1,32 do local line=mainForm.children['Line'..index];if line and line.visible then count=count+1 end end
   return math.max(1,count)
 end
 local function advanceViewport()
@@ -239,7 +239,7 @@ local function assertResizeAffordance(available)
 end
 local function assertReadingCovered(context)
   local w=mainForm.children
-  for index=1,12 do
+  for index=1,32 do
     for _,prefix in ipairs({'Line','ReaderRow','MessageRule'}) do
       assert(not w[prefix..index]:IsVisibleEx(),context..': covered reading retained '..prefix..index)
     end
@@ -275,7 +275,7 @@ local function assertReadingBounds()
   for i,name in ipairs(views) do
     separate(name,'Status');separate(name,'ServiceAlert')
     if i>1 then separate(views[i-1],name) end
-    for index=1,12 do separate(name,'Line'..index) end
+    for index=1,32 do separate(name,'Line'..index) end
   end
   local tools={'ReaderAllChannels','ReaderParty','ReaderGuild','ReaderWhisper','ReaderSearch','ReaderTools'}
   if mainForm.children.ViewAll.visible then
@@ -300,11 +300,11 @@ local function assertReadingBounds()
         else units=units+0.5;at=at+1 end
       end
       assert(q.sizeX+1>=font*units,'resized channel caption is clipped: '..name)
-      for line=1,12 do separate(name,'Line'..line) end
+      for line=1,32 do separate(name,'Line'..line) end
       toolBottom=math.max(toolBottom,q.posY+q.sizeY)
     end
     assert(not mainForm.children.ReaderOpacity.visible,'background setting leaked onto resized reader')
-    for line=1,12 do local item=mainForm.children['Line'..line];if item.visible then assert(item.placement.posY>=toolBottom-1,'resized chat starts inside its toolbar') end end
+    for line=1,32 do local item=mainForm.children['Line'..line];if item.visible then assert(item.placement.posY>=toolBottom-1,'resized chat starts inside its toolbar') end end
   else
     for _,name in ipairs(tools) do assert(not mainForm.children[name].visible or tight and name=='ReaderTools','reader tool leaked into an overlay: '..name) end
   end
@@ -321,7 +321,7 @@ local function assertReadingBounds()
     separate('DragHandle','ReaderStatus');separate('DragHandle','ReaderTools')
   end
   local footer=p.sizeY
-  for index=1,12 do
+  for index=1,32 do
     local line=mainForm.children['Line'..index]
     if line.visible then
       within('Line'..index)
@@ -343,7 +343,7 @@ local function assertReadingBounds()
     separate('ScrollTop','ScrollBar');separate('ScrollBar','ScrollBottom');separate('ScrollBottom','Page');separate('ScrollBottom','ReaderUnread')
     assert(mainForm.children.ScrollTop.values.button_label=='^' and mainForm.children.ScrollBottom.values.button_label=='v','scroll arrow glyphs are not symmetric')
     assert(bar.placement.posY+bar.placement.sizeY<=mainForm.children.ScrollBottom.placement.posY+1,'scroll track overlaps bottom arrow')
-    for index=1,12 do separate('ScrollBottom','Line'..index);separate('ScrollBar','Line'..index);separate('ScrollTop','Line'..index) end
+    for index=1,32 do separate('ScrollBottom','Line'..index);separate('ScrollBar','Line'..index);separate('ScrollTop','Line'..index) end
   else assert(not slider:IsVisibleEx() and not thumb:IsVisibleEx(),'hidden scrollbar leaked native children during resize') end
   separate('Page','ReaderUnread')
   local handle=mainForm.children.ResizeHandle
@@ -457,6 +457,7 @@ local function resize(width,height,drop)
   local baseHeight=saved and saved.windowHeight or before.sizeY
   resizeDelta(width-before.sizeX,height-baseHeight,drop)
 end
+
 local function displayed(line)
   return ((line.values.value or ''):gsub('^%[[^%]]+%] ','',1))..(line.format:find("name='original'",1,true) and (line.values.original or '') or '')
 end
@@ -469,7 +470,7 @@ local function collect()
   for iteration=1,1000 do
     assertReadingBounds()
     local current={}
-    for index=1,12 do local line=mainForm.children['Line'..index];if line.visible then current[#current+1]=displayed(line) end end
+    for index=1,32 do local line=mainForm.children['Line'..index];if line.visible then current[#current+1]=displayed(line) end end
     local start=tonumber((mainForm.children.Page.values.value or ''):match('(%d+)%s*/%s*%d+%s*$')) or 1
     -- Continuous scrolling can leave rows visible on adjacent viewports.
     -- Deduplicate that overlap by the rendered piece start index, while still
@@ -488,6 +489,17 @@ local function fresh(width,height,realScale)
     realSizeX=(width or 1920)*(realScale or 1),realSizeY=(height or 1080)*(realScale or 1)}
   CBReturnData={revision='resize_fixture',channelRevision=1,observedChannels={CHAT_TYPE_PARTY,CHAT_TYPE_RAID,CHAT_TYPE_ZONE,CHAT_TYPE_WHISPER,CHAT_TYPE_GUILD,CHAT_TYPE_SAY,CHAT_TYPE_CUSTOM_UNKNOWN,-23456},hiddenChannels={CHAT_TYPE_ZONE},capture=true,auto=false,rowOrder='oldest-first',rows={{id='a',who='',orig='',zh='68656C6C6F'}}}
   reload()
+end
+
+-- A taller saved reader can expose more history rows after a real corner drag.
+do
+  fresh(1920,1080,1);saved.windowWidth=700;saved.windowHeight=390
+  local rows={};for index=1,80 do rows[index]={id='expanded-'..index,channel=77,who='',orig='',zh='6D657373616765'} end
+  CBReturnData.rows=rows;reload()
+  local shortCount=visibleReadingRows()
+  resize(700,900);local expandedCount=visibleReadingRows()
+  assert(shortCount<=12 and expandedCount>shortCount and expandedCount>12,'larger reader frame did not reveal additional history rows')
+  assertReadingBounds();assertOnscreen('expanded reader history')
 end
 
 -- The reported 420x337/font22 reader keeps one row of direct navigation.
@@ -558,7 +570,7 @@ for _,height in ipairs({240,300}) do
       end
       click('ThemeSelect');assert(mainForm.children.ThemeMenuPanel.visible,'short theme picker did not open')
       assertSettingsReadability('short theme picker '..height)
-      for index=1,12 do assert(not mainForm.children['Line'..index].visible,'short theme picker leaked reading text') end
+      for index=1,32 do assert(not mainForm.children['Line'..index].visible,'short theme picker leaked reading text') end
       click('ThemeSelect');assert(not mainForm.children.ThemeMenuPanel.visible,'short theme picker did not close')
       assertSettingsReadability('short settings restored '..height)
       assert(mainForm.children.ReaderOpacity.visible,'closing short theme picker did not restore opacity')
@@ -609,7 +621,7 @@ for _,realScale in ipairs({1,1.5,2}) do
     local storedWidth,storedHeight=saved.windowWidth,saved.windowHeight
     click('Compact')
     local compact=deep(mainForm.placement);local w=mainForm.children
-    assert(compact.sizeX>=208 and compact.sizeX<=240 and compact.sizeY==40,'compact strip did not shrink independently of the reader')
+    assert(compact.sizeX>=208 and compact.sizeX<=340 and compact.sizeY==40,'compact strip did not shrink independently of the reader: '..compact.sizeX..'x'..compact.sizeY)
     within('Title');within('Compact');within('DragHandle');separate('Title','Compact')
     assert(fontSize('Title')>=16 and w.Compact.placement.sizeY>=28,'compact controls became too small with the reading width')
     assert(saved.windowWidth==storedWidth and saved.windowHeight==storedHeight,'collapsing replaced the reading-size preference')
@@ -629,7 +641,7 @@ for _,realScale in ipairs({1,1.5,2}) do
     assertOnscreen('compact drag edge')
     for index=2,15 do CBReturnData.rows[index]={id='compact-'..index,who='',orig='',zh='68656C6C6F'} end
     CBReturnData.serviceState='error';CBReturnData.serviceMessageGbk=__SERVICE_ERROR_HEX__;reload()
-    assert(mainForm.placement.sizeX<=360,'compact service warning expanded to the full reader width')
+    assert(mainForm.placement.sizeX<=360,'compact service warning expanded to the full reader width: '..mainForm.placement.sizeX)
     within('Title');within('Compact');separate('Title','Compact')
     assert(mainForm.children.Title.format:find("color='0xFFFFD391'",1,true),'compact service rejection looks like a helper connection failure')
     CBReturnData.serviceState=nil;CBReturnData.serviceMessageGbk=nil
@@ -639,6 +651,32 @@ for _,realScale in ipairs({1,1.5,2}) do
     assert(saved.windowWidth==storedWidth and saved.windowHeight==storedHeight,'compact reload/drag replaced the reading-size preference')
     assertReadingBounds();assertOnscreen('compact restore')
   end
+end
+-- Compact title keeps the latest valid delay sample through idle publications,
+-- refreshes it for a new chat row, and hides it when the game clock is unknown.
+do
+  fresh(1920,1080,1)
+  local base=1796083200000
+  CBReturnData.publishedAtMs=base+1250
+  CBReturnData.gameClockConfirmed=true;CBReturnData.gamePublishedAtMs=base+1250
+  CBReturnData.rows={{id='compact-latency-1',who='',orig='',zh='68656C6C6F',capturedAtMs=base+1000}}
+  reload()
+  click('Compact')
+  local w=mainForm.children
+  assert(w.Title.values.value:find('250ms',1,true),'compact title omitted a confirmed latency estimate')
+  within('Title');within('Compact');separate('Title','Compact')
+  CBReturnData.gamePublishedAtMs=base+8000
+  CBReturnData.publishedAtMs=base+8000;deliverFeedSnapshot{publishedAtMs=CBReturnData.publishedAtMs,gamePublishedAtMs=CBReturnData.gamePublishedAtMs}
+  assert(w.Title.values.value:find('250ms',1,true),'idle helper publication discarded the latest valid estimate')
+  CBReturnData.rows[2]={id='compact-latency-2',who='',orig='',zh='68656C6C6F',capturedAtMs=base+9000}
+  CBReturnData.gamePublishedAtMs=base+9400
+  CBReturnData.publishedAtMs=base+9400;deliverFeedSnapshot{rows=deep(CBReturnData.rows),publishedAtMs=CBReturnData.publishedAtMs,gamePublishedAtMs=CBReturnData.gamePublishedAtMs}
+  assert(w.Title.values.value:find('400ms',1,true),'new chat row did not refresh the compact estimate: '..tostring(w.Title.values.value))
+  CBReturnData.gameClockConfirmed=false;CBReturnData.gamePublishedAtMs=0
+  CBReturnData.rows[2].capturedAtMs=0
+  CBReturnData.publishedAtMs=base+9600;deliverFeedSnapshot{rows=deep(CBReturnData.rows),publishedAtMs=CBReturnData.publishedAtMs,gameClockConfirmed=false,gamePublishedAtMs=0}
+  assert(w.Title.values.value:find('--ms',1,true) and not w.Title.values.value:find('400ms',1,true),'unconfirmed game clock retained a stale latency estimate: '..tostring(w.Title.values.value)..' / '..tostring(CBReturnData.gameClockConfirmed))
+  within('Title');within('Compact');separate('Title','Compact')
 end
 -- One burst must not reflow on every pointer event. Drop commits the last
 -- requested width even if the throttle suppressed its preview.
@@ -743,7 +781,7 @@ local function composerBounds(expected)
   assert(w.ComposeState.placement.posY>=w.ComposeTranslate.placement.posY+w.ComposeTranslate.placement.sizeY,'service reason overlaps action row')
   if w.Page.visible then
     assert(w.Page.placement.posY+w.Page.placement.sizeY<=card.posY,'reading footer enters bottom composer')
-    for i=1,12 do local line=w['Line'..i];if line.visible then assert(line.placement.posY+line.placement.sizeY<=w.Page.placement.posY+1,'reading text enters paging/composer') end end
+    for i=1,32 do local line=w['Line'..i];if line.visible then assert(line.placement.posY+line.placement.sizeY<=w.Page.placement.posY+1,'reading text enters paging/composer') end end
     for _,item in ipairs({'ScrollTop','ScrollBottom','ScrollBar'}) do local q=w[item];if q.visible then assert(q.placement.posY+q.placement.sizeY<=card.posY,'reader scrolling control enters composer') end end
   end
   if expected then
@@ -827,7 +865,7 @@ local function serviceBounds(expected)
   within('ServiceAlert')
   assert(w.ServiceAlert.values.value:gsub('\n','')==expected,'service reason changed across banner wrap')
   separate('ServiceAlert','Status');separate('ServiceAlert','Title')
-  for i=1,12 do separate('ServiceAlert','Line'..i) end
+  for i=1,32 do separate('ServiceAlert','Line'..i) end
   for _,name in ipairs({'SettingsPanel','ComposePanel','Page','ScrollTop','ScrollBottom','ScrollBar'}) do separate('ServiceAlert',name) end
   local card=w.SettingsPanel.placement
   for _,name in ipairs({'FontLabel','DisplayLabel','ThemeLabel','ThemeSelect','ReaderOpacity','Restore','Refresh'}) do within(name,card) end
@@ -904,7 +942,7 @@ for _,realScale in ipairs({1,1.5,2}) do
       CBReturnData.rows[index]={id='resize-history-'..index,who='',orig='',zh=hex(string.format('message-%02d ',index)..string.rep('anchored reader content ',3))}
     end
     CBReturnData.auto=true;CBReturnData.refreshSeconds=2;saved.windowWidth=700;saved.windowHeight=320;reload()
-    click('ScrollTop');for index=1,12 do reactions.reader_wheel_down() end
+    click('ScrollTop');for index=1,32 do reactions.reader_wheel_down() end
     local owner,dataOwner=mainForm,CBReturnData
     local originalLine=displayed(mainForm.children.Line1)
     local originalGeometry,originalSaved=deep(mainForm.placement),deep(saved)
@@ -952,7 +990,7 @@ for _,realScale in ipairs({1,1.5,2}) do
     posY=120+200*converter.realSizeY/converter.fullVirtualSizeY}
   events.EVENT_DND_DRAG_CANCELLED();ticks(1)
   local newestVisible=false
-  for index=1,12 do local line=mainForm.children['Line'..index];if line.visible and displayed(line):find('new-message-after-latest-resize',1,true) then newestVisible=true end end
+  for index=1,32 do local line=mainForm.children['Line'..index];if line.visible and displayed(line):find('new-message-after-latest-resize',1,true) then newestVisible=true end end
   assert(newestVisible,'cancelled Latest resize stopped following newly published messages')
   local readerState=avatarSections[avatarKey] and avatarSections[avatarKey].LB_Allods_ChatBridgeReader
   assert(readerState and readerState.anchors['all:all'].latest,'cancelled Latest resize became a historical anchor')
@@ -990,7 +1028,7 @@ do
   ticks(2);assert(reloads==previousReloads+3,'independent Feed stopped after resize drop')
   assert(mainForm==owner and CBReturnData==dataOwner,'resize completion replaced persistent owners')
   local published=false
-  for index=1,12 do
+  for index=1,32 do
     local line=mainForm.children['Line'..index]
     if line.visible and displayed(line):find('feed-during-resize',1,true) then published=true end
   end
@@ -1019,7 +1057,7 @@ for _,viewport in ipairs({{600,320,1},{600,320,2},{480,300,1}}) do
         assert(mainForm.children[theme[3]].visible,'small-screen theme choice hidden')
         within(theme[3],menu.placement)
       end
-      for i=1,12 do assert(not mainForm.children['Line'..i].visible,'reading text overlaps small-screen dropdown') end
+      for i=1,32 do assert(not mainForm.children['Line'..i].visible,'reading text overlaps small-screen dropdown') end
       click('ThemeSelect');assert(not menu.visible,'small-screen theme dropdown did not close')
     end
     click(name);assertOnscreen('small card close');assertResizeAffordance()
@@ -1151,7 +1189,7 @@ for _,realScale in ipairs({1,1.5,2}) do
     fresh(1920,1080,realScale);resize(width,500)
     saved.showOriginal=false;saved.showNickname=false;saved.showChannel=false
     CBReturnData.rows={{id='badge-start',sourceId='62616467652D7374617274',channel=77,who='',orig='',zh='7374617274'}}
-    avatarSections={};reload();click('ReaderUnread')
+    CBReturnData.rowOrder='oldest-first';avatarSections={};reload();click('ReaderUnread')
     assert(not mainForm.children.ScrollTop:IsVisibleEx(),'single-row badge fixture unexpectedly overflowed')
     local reserved=deep(mainForm.children.ReaderUnread.placement)
     -- Collapse so appended rows do not become read merely by refreshing.
@@ -1159,7 +1197,7 @@ for _,realScale in ipairs({1,1.5,2}) do
     for index=1,128 do
       local id='unread-count-'..index
       local source=(id:gsub('.',function(c) return string.format('%02X',c:byte()) end))
-      CBReturnData.rows[#CBReturnData.rows+1]={id=id,sourceId=source,channel=77,who='',orig='',zh='6E6577'}
+      CBReturnData.rows[#CBReturnData.rows+1]={id=id,sourceId=source,channel=77,who='',orig='',zh=source}
     end
     reload()
     -- Restore an explicit old anchor so expansion does not acknowledge the
@@ -1167,6 +1205,7 @@ for _,realScale in ipairs({1,1.5,2}) do
     local reader=avatarSections[avatarKey].LB_Allods_ChatBridgeReader
     reader.anchors['all:all']={latest=false,id='badge-start',part=1}
     saved.compact=false;reload()
+    reader=avatarSections[avatarKey].LB_Allods_ChatBridgeReader
     local action=mainForm.children.ReaderUnread
     local caption=action.values.button_label or ''
     local count=tonumber(caption:sub(#__NEW_MESSAGES__+1))
@@ -1174,8 +1213,13 @@ for _,realScale in ipairs({1,1.5,2}) do
     assert(action.visible and action.textAttributes.color=='0xFFFFD166','three-digit top badge is hidden or lacks attention color')
     assertHeaderBounds('three-digit unread width='..width..' scale='..realScale)
     assert(action.placement.sizeX==reserved.sizeX,'three-digit unread count resized its button')
+    local unreadIds={};for _,entry in ipairs(reader.unread or {}) do unreadIds[entry.id]=true end
+    local expectedUnread=nil
+    for _,row in ipairs(CBReturnData.rows) do if unreadIds[row.id] then expectedUnread=row.id;break end end
     click('ReaderUnread')
-    assert((mainForm.children.Line1.visible or mainForm.children.Line2.visible) and avatarSections[avatarKey].LB_Allods_ChatBridgeReader.anchors['all:all'].latest,'three-digit unread action did not return to latest')
+    local anchor=avatarSections[avatarKey].LB_Allods_ChatBridgeReader.anchors['all:all']
+    assert(expectedUnread and mainForm.children.Line1.visible and displayed(mainForm.children.Line1):find(expectedUnread,1,true) and anchor and anchor.id==expectedUnread and anchor.latest==false,
+      'three-digit unread action did not open at the earliest unread message: line='..tostring(displayed(mainForm.children.Line1))..' anchor='..tostring(anchor and anchor.id)..' latest='..tostring(anchor and anchor.latest))
   end
 end
 
@@ -1233,7 +1277,7 @@ do
       if total then assert(reportedTotal==total,context..': piece count changed while paging') end
       total=reportedTotal or total
       local count,previous=0,nil
-      for index=1,12 do
+      for index=1,32 do
         local line=w['Line'..index]
         if line.visible then
           local value=physicalLine(line,context..' row '..index)
@@ -1269,7 +1313,7 @@ do
   end
   local function assertCollapsed(context)
     local w=mainForm.children
-    for index=1,12 do
+    for index=1,32 do
       for _,prefix in ipairs({'Line','ReaderRow','MessageRule'}) do
         local item=w[prefix..index]
         assert(item and not item:IsVisibleEx(),context..': collapsed strip retained '..prefix..index)

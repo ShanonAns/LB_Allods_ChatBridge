@@ -112,7 +112,7 @@ local function scrollPage(direction)
   local widgets=mainForm.children
   local slider=widgets.ScrollBar:GetChildUnchecked('__Slider')
   local first=tonumber((widgets.Page.values.value or ''):match('(%d+)%s*/%s*%d+%s*$')) or 1
-  local count=0;for index=1,12 do if widgets['Line'..index].visible then count=count+1 end end
+  local count=0;for index=1,32 do if widgets['Line'..index].visible then count=count+1 end end
   slider:SetPos(math.max(0,math.min(slider.stepsCount,first-1+direction*math.max(1,count))))
   reactions.reader_scroll_changed{widget=slider}
 end
@@ -214,7 +214,7 @@ local function collectLines()
   local result,previous,previousStart={},{},nil
   for iteration=1,200 do
     local current={}
-    for i=1,12 do local line=w['Line'..i];if line.visible then current[#current+1]=displayed(line) end end
+    for i=1,32 do local line=w['Line'..i];if line.visible then current[#current+1]=displayed(line) end end
     local start=tonumber((w.Page.values.value or ''):match('(%d+)%s*/%s*%d+%s*$')) or 1
     local overlap=previousStart and math.max(0,math.min(#previous,#current,previousStart+#previous-start)) or 0
     for i=overlap+1,#current do if current[i]~=__UNREAD_DIVIDER__ then result[#result+1]=current[i] end end
@@ -271,7 +271,7 @@ for _,name in ipairs(themeButtons) do
   local p,m=w[name].placement,w.ThemeMenuPanel.placement
   assert(p.posX>=m.posX and p.posY>=m.posY and p.posX+p.sizeX<=m.posX+m.sizeX and p.posY+p.sizeY<=m.posY+m.sizeY,'theme option escapes dropdown '..name)
 end
-for i=1,12 do assert(not w['Line'..i].visible,'reader text shows through theme dropdown') end
+for i=1,32 do assert(not w['Line'..i].visible,'reader text shows through theme dropdown') end
 assert(not w.Page.visible and not w.ReaderUnread.visible and not w.ScrollTop.visible and not w.ScrollBottom.visible,'reader navigation shows through theme dropdown')
 click('ThemeSelect');assert(not w.ThemeMenuPanel.visible,'theme selector did not close its dropdown')
 assert(not w.Line1.visible and w.SettingsTitle.visible,'closing theme menu did not restore the settings card')
@@ -445,7 +445,7 @@ click('ReaderClose')
 click('ViewSystem');local systemRendered=collect();assert(saved.view=='system' and systemRendered=='WARNDAILYLOOTFRIENDERROR','system view did not expose routine categories chronologically: '..systemRendered)
 assert(saved.view=='system','system category selection was not saved')
 assert(w.Line1.classValues.channel_style=='LogColorOrange','warning lost its native orange classification')
-local foundError=false;for i=1,12 do local line=w['Line'..i];if line.visible and bodyValue(line)=='ERROR' then foundError=true;assert(line.classValues.channel_style=='LogColorRed','error lost its native red classification') end end;assert(foundError,'error body is unavailable')
+local foundError=false;for i=1,32 do local line=w['Line'..i];if line.visible and bodyValue(line)=='ERROR' then foundError=true;assert(line.classValues.channel_style=='LogColorRed','error lost its native red classification') end end;assert(foundError,'error body is unavailable')
 click('ViewNpc');assert(collect()=='BBBCCCSHOUT','NPC say/private/shout was not preserved or echoed as its own original')
 click('ViewCombat');assert(collect()=='HITSTAR','combat and astral records are unavailable in their dedicated view')
 click('ViewPlayers');assert(collect()=='AAAUNKNOWN','unknown signed player channel was misclassified')
@@ -551,11 +551,11 @@ for index=1,13 do
 end
 local densityChunk,densityError=loadfile(__BRIDGE__);assert(densityChunk,densityError);densityChunk()
 local visibleCount=0
-for index=1,12 do if w['Line'..index].visible then visibleCount=visibleCount+1 end end
+for index=1,32 do if w['Line'..index].visible then visibleCount=visibleCount+1 end end
 local densityPageRows=visibleCount
 assert(visibleCount>=8 and visibleCount<=12 and bodyValue(w['Line'..visibleCount])=='message-13' and w.ScrollTop.visible and w.ScrollBottom.visible and w.Page.values.value:find(tostring(14-visibleCount)..'/13',1,true),'overflow paging controls or latest history selection failed at 450px height')
 click('ScrollTop');visibleCount=0
-for index=1,12 do if w['Line'..index].visible then visibleCount=visibleCount+1 end end
+for index=1,32 do if w['Line'..index].visible then visibleCount=visibleCount+1 end end
 assert(visibleCount==densityPageRows and bodyValue(w.Line1)=='message-1' and w.Page.values.value:find('1/13',1,true),'top arrow did not show the earliest full viewport')
 click('ScrollBottom');assert(bodyValue(w['Line'..densityPageRows])=='message-13','bottom arrow lost the latest message')
 converter=previousConverter;CBReturnData.rowOrder=previousOrder;CBReturnData.rows=previousRows
@@ -893,7 +893,7 @@ assert(mainForm.placement.sizeY<=320,'low-screen settings increased window beyon
 assert(mainForm.placement.posY+mainForm.placement.sizeY<=320,'low-screen settings moved below the screen')
 local restoreChoice=w.Restore.placement;local refreshChoice=w.Refresh.placement
 assert(restoreChoice.posX+restoreChoice.sizeX<=refreshChoice.posX,'narrow settings restore control overlaps refresh')
-for i=1,12 do assert(not w['Line'..i].visible,'low-screen card overlaps reading rows') end
+for i=1,32 do assert(not w['Line'..i].visible,'low-screen card overlaps reading rows') end
 assert(not w.Page.visible and not w.ReaderUnread.visible and not w.ScrollTop.visible and not w.ScrollBottom.visible,'low-screen navigation overlaps settings card')
 click('Settings')
 assert(not activeSettingsPanel.visible and w.Line1.visible and w.Line1.placement.posY>=statusBottom() and mainForm.placement.sizeY<=320,'low-screen reading did not resume below all status rows')
@@ -1010,7 +1010,7 @@ local function geometry()
     assert(w.ScrollTop.values.button_label=='^' and down.values.button_label=='v','scroll arrows lost their direction captions')
     assert(p.posY+p.sizeY<=down.placement.posY+1,'native track overlaps bottom arrow')
     assert(down.placement.posY+down.placement.sizeY<=w.Page.placement.posY+1,'bottom arrow overlaps footer')
-    for index=1,12 do
+    for index=1,32 do
       local line=w['Line'..index]
       if line:IsVisibleEx() then
         local r=line.placement
@@ -1090,7 +1090,7 @@ for _,total in ipairs({0,1,2}) do
   assert(not bar:IsVisibleEx() and not slider:IsVisibleEx() and not thumb:IsVisibleEx() and not mainForm.children.ScrollTop:IsVisibleEx() and not mainForm.children.ScrollBottom:IsVisibleEx(),'fitting chat exposed scrollbar templates or arrows')
 end
 -- The persistent header shortcut advertises the same count as the compact
--- strip, keeps a stable three-digit slot, and reaches the latest viewport.
+-- strip, keeps a stable three-digit slot, and reaches the oldest unread body.
 for _,width in ipairs({420,700,875}) do
   fresh(width,390,80);click('ScrollTop')
   local notice=mainForm.children.ReaderUnread
@@ -1108,9 +1108,9 @@ for _,width in ipairs({420,700,875}) do
   click('Compact');assert(not notice:IsVisibleEx(),'compact panel leaked the expanded unread action')
   assert((mainForm.children.Title.format or ''):find("color='0xFFFFD166'",1,true),'compact unread title is not bright')
   click('Compact');click('ReaderUnread')
-  local latest=false
-  for index=1,12 do local line=mainForm.children['Line'..index];latest=latest or line.visible and (line.values.value or '')=='message-81' end
-  assert(latest,'header unread action did not show the latest message')
+  local unreadVisible=false
+  for index=1,32 do local line=mainForm.children['Line'..index];unreadVisible=unreadVisible or line.visible and (line.values.value or '')=='message-81' end
+  assert(unreadVisible,'header unread action did not show the unread message')
   assert(notice:IsVisibleEx() and notice.values.button_label==__UNREAD_PREFIX__..'0','reading the only unread row did not restore the zero-count header shortcut')
   footerGeometry();click('ScrollTop')
   for index=82,209 do CBReturnData.rows[#CBReturnData.rows+1]={id='scroll-'..index,channel=77,who='',orig='',zh=hex('message-'..index)} end
@@ -1118,14 +1118,27 @@ for _,width in ipairs({420,700,875}) do
   assert(notice.values.button_label==__UNREAD_PREFIX__..'128','three-digit unread count was not retained on older history')
   assert(notice.placement.sizeX==stableWidth,'three-digit unread count resized the header action row')
   footerGeometry();click('ReaderUnread')
-  latest=false
-  for index=1,12 do local line=mainForm.children['Line'..index];latest=latest or line.visible and (line.values.value or '')=='message-209' end
-  assert(latest,'unread action stopped at the first unread message instead of the latest')
+  unreadVisible=false
+  local latestVisible=false
+  for index=1,32 do
+    local line=mainForm.children['Line'..index]
+    unreadVisible=unreadVisible or line.visible and (line.values.value or '')=='message-82'
+    latestVisible=latestVisible or line.visible and (line.values.value or '')=='message-209'
+  end
+  assert(unreadVisible and not latestVisible,'unread action did not position the oldest unread message')
   local remaining=tonumber((notice.values.button_label or ''):sub(#__UNREAD_PREFIX__+1))
-  assert(remaining and remaining>0 and remaining<128,'jumping to latest incorrectly acknowledged unseen intermediate rows')
+  assert(remaining and remaining>0 and remaining<128,'visible unread rows were not acknowledged after navigation')
   footerGeometry()
 end
-print('PASS: native scrollbar hierarchy, inherited visibility, partial placements and BOTH stretching, right edge geometry across 1x/2x and 420..875px, font22/30 compact left footer and persistent bright header unread bounds/count/latest action, symmetric top/bottom arrows clear of track/footer/resize corner, proportional thumbs including short tracks, lossless slider/page transitions and wheel/top/end limits, settings/composer bounds, stale reactions and bounded synchronous/asynchronous echoes')
+fresh(875,900,80)
+local tallCount=0
+for index=1,32 do if mainForm.children['Line'..index].visible then tallCount=tallCount+1 end end
+assert(tallCount>12,'tall reader did not use the additional body slots')
+for index=1,32 do
+  local line=mainForm.children['Line'..index]
+  if line.visible then assert(line.placement.posY+line.placement.sizeY<=mainForm.placement.sizeY+1,'tall reader row leaves the frame') end
+end
+print('PASS: native scrollbar hierarchy, inherited visibility, partial placements and BOTH stretching, right edge geometry across 1x/2x and 420..875px, font22/30 compact left footer and persistent bright header unread bounds/count/first-unread action, 32-row expanded viewport, symmetric top/bottom arrows clear of track/footer/resize corner, proportional thumbs including short tracks, lossless slider/page transitions and wheel/top/end limits, settings/composer bounds, stale reactions and bounded synchronous/asynchronous echoes')
 '''
 
 
@@ -1704,7 +1717,7 @@ for _,width in ipairs({420,490,700,875}) do
   local bottom=statusBounds()
   tick();bottom=statusBounds();active()
   for _,name in ipairs({'ViewAll','ReaderAllChannels'}) do if w[name]:IsVisibleEx() then assert(w[name].placement.posY>=bottom-1,'status overlaps navigation: '..name) end end
-  for index=1,12 do local line=w['Line'..index];if line.visible then assert(line.placement.posY>=bottom-1,'status overlaps chat rows') end end
+  for index=1,32 do local line=w['Line'..index];if line.visible then assert(line.placement.posY>=bottom-1,'status overlaps chat rows') end end
   click('Settings');bottom=statusBounds()
   assert(w.SettingsPanel.placement.posY>=bottom-1,'status overlaps settings')
 end
@@ -1800,7 +1813,7 @@ local function fresh(rows,options)
 end
 local function visibleLinks()
   local result={}
-  for index=1,12 do
+  for index=1,32 do
     local line=w['Line'..index]
     if line.visible then
       for name in (line.format or ''):gmatch("<r name='([^']+)' parsing='no'/>") do
@@ -1986,7 +1999,7 @@ do
     pages=pages+1;local links=visibleLinks();assert(#links>0,'long equipment name disappeared from a page')
     local first=tonumber((w.Page.values.value or ''):match('(%d+)%s*/%s*%d+%s*$')) or 1
     local overlap=previousStart and math.max(0,previousStart+previousRows-first) or 0
-    local rowCount=0;for rowIndex=1,12 do if w['Line'..rowIndex].visible then rowCount=rowCount+1 end end
+    local rowCount=0;for rowIndex=1,32 do if w['Line'..rowIndex].visible then rowCount=rowCount+1 end end
     for _,link in ipairs(links) do
       if link.rowIndex>overlap then
         fragments=fragments+1;local target=link.slot:match('^originalPart') and original or translated
@@ -2008,10 +2021,10 @@ end
 do
   -- A persisted exact reader anchor can restore only the final item. Keep
   -- both arrows and the native track separate in that small legitimate view.
-  local rows={};for index=1,13 do rows[index]=itemRow(4101,'Sword');rows[index].id='single-last-'..index end
+  local rows={};for index=1,40 do rows[index]=itemRow(4101,'Sword');rows[index].id='single-last-'..index end
   fresh(rows)
-  avatarSections[avatarKey].LB_Allods_ChatBridgeReader.anchors['all:all']={latest=false,id='single-last-13',part=1};reload()
-  assert((w.Page.values.value or ''):match('13/13$') and w.Line1.visible and not w.Line2.visible,'single-row item final page was not exercised')
+  avatarSections[avatarKey].LB_Allods_ChatBridgeReader.anchors['all:all']={latest=false,id='single-last-40',part=1};reload()
+  assert((w.Page.values.value or ''):match('40/40$') and w.Line1.visible and not w.Line2.visible,'single-row item final page was not exercised')
   local bar=w.ScrollBar;local track=bar:GetChildUnchecked('__Slider');local thumb=track:GetChildUnchecked('__Button')
   assert(bar:IsVisibleEx() and track:IsVisibleEx(),'single-row final page lost scrollbar')
   assert(w.ScrollTop.placement.posY+w.ScrollTop.placement.sizeY<=bar.placement.posY+1,'single-row page top arrow overlaps track')
@@ -2021,24 +2034,24 @@ do
 end
 
 do
-  local rows={};for index=1,30 do rows[index]=itemRow(4101,'Sword');rows[index].id='cleanup-'..index end
+  local rows={};for index=1,40 do rows[index]=itemRow(4101,'Sword');rows[index].id='cleanup-'..index end
   fresh(rows)
   reactions.reader_wheel_up()
-  local first=tonumber((w.Page.values.value or ''):match('(%d+)/30$'))
+  local first=tonumber((w.Page.values.value or ''):match('(%d+)/40$'))
   assert(first and first>1,'item wheel fixture did not reach an older explicit page')
   reactions.reader_wheel_up()
-  assert(tonumber((w.Page.values.value or ''):match('(%d+)/30$'))==first-1,'item pageStart wheel jumped away from the visible row')
+  assert(tonumber((w.Page.values.value or ''):match('(%d+)/40$'))==first-1,'item pageStart wheel jumped away from the visible row')
   reactions.reader_wheel_down()
-  assert(tonumber((w.Page.values.value or ''):match('(%d+)/30$'))==first,'item wheel failed to return one row')
+  assert(tonumber((w.Page.values.value or ''):match('(%d+)/40$'))==first,'item wheel failed to return one row')
   fresh(rows)
   -- Restored item anchors use pageStart; slider input must return from that
   -- exact anchored viewport to continuous scrolling at the chosen row.
   avatarSections[avatarKey].LB_Allods_ChatBridgeReader.anchors['all:all']={latest=false,id='cleanup-15',part=1};reload()
   local slider=w.ScrollBar:GetChildUnchecked('__Slider')
   slider:SetPos(0);reactions.reader_scroll_changed{widget=slider}
-  assert((w.Page.values.value or ''):match('1/30$'),'item pageStart blocked dragging to first row')
+  assert((w.Page.values.value or ''):match('1/40$'),'item pageStart blocked dragging to first row')
   button('ScrollBottom');slider:SetPos(1);reactions.reader_scroll_changed{widget=slider}
-  assert((w.Page.values.value or ''):match('2/30$'),'item pageStart blocked dragging to second row')
+  assert((w.Page.values.value or ''):match('2/40$'),'item pageStart blocked dragging to second row')
   local link=visibleLinks()[1];hover(link,true);button('ScrollTop')
   assert(tooltips[#tooltips].show==false,'page change retained equipment tooltip');noOpen(function() clicked(link) end,'page change retained an old item binding')
   link=visibleLinks()[1];hover(link,true);button('Clear')
@@ -2100,7 +2113,7 @@ local DISPLAY='LB_Allods_ChatBridgeDisplay'
 local function reload() assert(loadfile(__BRIDGE__))() end
 local function click(name) reactions.button_click{widget=mainForm.children[name]} end
 local function hasBody(text)
-  for i=1,12 do local line=mainForm.children['Line'..i];if line.visible and (line.values.value or ''):find(text,1,true) then return true end end
+  for i=1,32 do local line=mainForm.children['Line'..i];if line.visible and (line.values.value or ''):find(text,1,true) then return true end end
   return false
 end
 local function saveFailureCount()
@@ -2352,7 +2365,7 @@ do
   CBReturnData.rows=rows
   local function bodiesVisible(expected)
     local shown=''
-    for index=1,12 do local line=w['Line'..index];if line.visible then shown=shown..(line.values.value or '') end end
+    for index=1,32 do local line=w['Line'..index];if line.visible then shown=shown..(line.values.value or '') end end
     for index=1,3 do assert((shown:find('BODY'..index,1,true)~=nil)==expected,'routine child caption changed filter membership: '..index) end
     for _,item in ipairs(rows) do assert(item.channel==-10101,'routine child caption changed channel identity') end
   end
@@ -2395,7 +2408,7 @@ for _,theme in ipairs({'native','warm','ice','forest','violet','wine','graphite'
   local pages=0
   for iteration=1,100 do
     pages=pages+1
-    for index=1,12 do
+    for index=1,32 do
       local line=w['Line'..index]
       if line.visible then checkLine(line,'wrapped destiny','LogColorSlateBlue','0xFF6A5ACD') end
     end
@@ -2635,7 +2648,7 @@ def main():
         for index in range(1, 9):
             name = 'Status' if index == 1 else 'Status' + str(index)
             assert name + '.(WidgetTextView).xdb' in child_refs, 'main form lacks an independent status line: ' + name
-        lines = {'Line' + str(index) for index in range(1, 13)}
+        lines = {'Line' + str(index) for index in range(1, 33)}
         for name in lines:
             line = ET.parse(addon / (name + '.(WidgetTextView).xdb')).getroot()
             assert line.findtext('TransparentInput') == 'false', 'equipment reader does not receive valued-object input: ' + name

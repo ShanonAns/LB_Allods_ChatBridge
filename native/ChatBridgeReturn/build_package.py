@@ -19,7 +19,7 @@ from lua51_preflight import compile_lua51
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-VERSION = '1.6.2'
+VERSION = '1.6.3'
 EXE_NAME = 'LB_Allods_ChatBridge-v' + VERSION + '.exe'
 PACKAGE = ROOT / ('build/LB_Allods_ChatBridge-v' + VERSION)
 ADDON = HERE / 'Addon'
@@ -54,7 +54,7 @@ BUTTONS = {
     'ReaderOriginal': '展开原文', 'ReaderCopyName': '复制名字', 'ReaderPeer': '查看此人消息', 'ReaderFriend': '加好友',
     'ReaderIgnore': '屏蔽', 'ReaderInvite': '邀请组队',
     'ReaderParty': '队伍', 'ReaderGuild': '公会', 'ReaderSession': '全部会话', 'ReaderOpacity': '背景透明度', 'ReaderLock': '锁定窗口',
-    **{'ReaderRow' + str(i): '...' for i in range(1, 13)},
+    **{'ReaderRow' + str(i): '...' for i in range(1, 33)},
 }
 FLAT_TABS = {
     'ViewAll', 'ViewPlayers', 'ViewSystem', 'ViewNpc', 'ViewCombat',
@@ -254,7 +254,7 @@ def generate_addon(destination):
         'ComposeFooter': (28, compose_y + 156, 644, 20),
     }
     skin_panels = ('SkinGildedPanel', 'SkinHudPanel', 'SkinObsidianBar', 'SkinGildedBar', 'SkinRailBar', 'SkinDividerH', 'SkinDividerV', 'SkinGildedCard', 'SkinGildedComposeCard', 'SkinGildedInputCard', 'SkinHudCard', 'SkinHudComposeCard', 'SkinHudInputCard', 'SkinObsidianCard', 'SkinObsidianComposeCard')
-    children = list(reader_panels) + list(header_panels) + list(filter_panels) + list(brand_panels) + list(settings_panels) + list(compose_panels) + list(input_panels) + list(resize_panels) + list(menu_panels) + list(skin_panels) + ['ActiveViewTab', 'ActiveChannelTab', 'BrandGlyph', 'BrandSubtitle', 'ItemIconTemplate', 'ItemIconMetric', 'ServiceAlert', 'ComposeTitle', 'ComposeState', 'ComposeFooter', 'ComposeInput', 'ReaderTitle', 'ReaderHint', 'ReaderInput'] + [ 'DragHandle', 'ResizeHandle', 'ResizeGrip', 'ScrollBar', 'Title', 'Status', 'Status2', 'Status3', 'Status4', 'Status5', 'Status6', 'Status7', 'Status8', 'Page', 'SettingsTitle', 'SettingsHint', 'FontLabel', 'FontValue', 'DisplayLabel', 'ThemeLabel', 'SettingsFooter'] + ['Line' + str(i) for i in range(1, 13)] + ['MessageRule' + str(i) for i in range(1, 13)] + list(BUTTONS)
+    children = list(reader_panels) + list(header_panels) + list(filter_panels) + list(brand_panels) + list(settings_panels) + list(compose_panels) + list(input_panels) + list(resize_panels) + list(menu_panels) + list(skin_panels) + ['ActiveViewTab', 'ActiveChannelTab', 'BrandGlyph', 'BrandSubtitle', 'ItemIconTemplate', 'ItemIconMetric', 'ServiceAlert', 'ComposeTitle', 'ComposeState', 'ComposeFooter', 'ComposeInput', 'ReaderTitle', 'ReaderHint', 'ReaderInput'] + [ 'DragHandle', 'ResizeHandle', 'ResizeGrip', 'ScrollBar', 'Title', 'Status', 'Status2', 'Status3', 'Status4', 'Status5', 'Status6', 'Status7', 'Status8', 'Page', 'SettingsTitle', 'SettingsHint', 'FontLabel', 'FontValue', 'DisplayLabel', 'ThemeLabel', 'SettingsFooter'] + ['Line' + str(i) for i in range(1, 33)] + ['MessageRule' + str(i) for i in range(1, 33)] + list(BUTTONS)
     def resource(name):
         return name + ('.(WidgetDiscreteScrollBar).xdb' if name == 'ScrollBar' else '.(WidgetDiscreteSlider).xdb' if name == 'ScrollSlider' else '.(WidgetButton).xdb' if name == 'ScrollSliderButton' or name in BUTTONS else '.(WidgetPanel).xdb' if name in ('ActiveViewTab', 'ActiveChannelTab', 'DragHandle', 'ResizeHandle', 'ItemIconTemplate') or name in skin_panels or name.startswith('MessageRule') or name in reader_panels or name in header_panels or name in filter_panels or name in brand_panels or name in settings_panels or name in compose_panels or name in input_panels or name in resize_panels or name in menu_panels else '.(WidgetEditLine).xdb' if name in ('ComposeInput', 'ReaderInput') else '.(WidgetTextView).xdb')
     refs = ''.join('<Item href="' + resource(name) + '"/>' for name in children)

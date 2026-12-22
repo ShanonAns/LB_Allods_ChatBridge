@@ -60,7 +60,7 @@ local function fresh(rows,options)
 end
 local function text()
   local values={}
-  for i=1,12 do
+  for i=1,32 do
     local line=w['Line'..i]
     if line.visible then
       local value=line.values.value or ''
@@ -83,9 +83,9 @@ local function flatSelected(name,selected,underline)
       and q.posY>=p.posY and q.posY+q.sizeY<=p.posY+p.sizeY+1,'selected underline is outside its tab: '..name)
   end
 end
-local function firstText() for i=1,12 do if w['Line'..i].visible then return w['Line'..i].values.value or '' end end end
+local function firstText() for i=1,32 do if w['Line'..i].visible then return w['Line'..i].values.value or '' end end end
 local function openMessage()
-  for i=1,12 do if w['ReaderRow'..i].visible then click('ReaderRow'..i);return end end
+  for i=1,32 do if w['ReaderRow'..i].visible then click('ReaderRow'..i);return end end
   error('no message action target')
 end
 local function state() return avatarConfigs.LB_Allods_ChatBridgeReader end
@@ -135,7 +135,7 @@ load();assert(firstText()==before and state().anchors['all:all'].id==anchor,'app
 assert(unreadCount()==1 and w.ReaderUnread.values.button_label:find('1',1,true),'published snapshot lost its navigable unread badge or recounted live event');unreadNotice(1)
 rows[#rows].translationState='ready';rows[#rows].zh=hex('translated-31');load()
 assert(firstText()==before and unreadCount()==1,'translation replacement changed anchor/unread count')
-click('ReaderUnread');assert(text():find('translated-31',1,true) and unreadCount()==0,'return latest did not reveal/acknowledge new row');unreadNotice(0)
+click('ReaderUnread');assert(text():find('translated-31',1,true) and unreadCount()==0,'new-message action did not reveal/acknowledge its unread row');unreadNotice(0)
 -- Trimming an older anchor is explicit: stay at oldest retained row.
 reactions.reader_wheel_up();rows={};for i=50,80 do rows[#rows+1]=row(i) end;CBReturnData.rows=rows;load()
 assert(firstText():find('translated-50',1,true),'trimmed anchor jumped to latest instead of oldest retained')
@@ -249,33 +249,46 @@ do
     assert(text():find('translated-1',1,true) and unreadCount()==0 and badge()==__NEW_BADGE__,'hidden-category unread action did not reveal/acknowledge target')
     assert(avatarConfigs.LB_Allods_ChatBridgeDisplay.view==sample[3] and not avatarConfigs.LB_Allods_ChatBridgeDisplay.showRoutine,'unread navigation selected wrong category or changed routine preference')
   end
-  -- Newest unread determines the dedicated category: an older combat source
-  -- must not override the later routine/system source, nor be falsely read.
+  -- The first unread determines the dedicated category, even when later
+  -- unread sources belong to another category.
   local mixed={};for i=1,30 do mixed[i]=row(i) end
   fresh(mixed);click('ScrollTop')
   mixed[#mixed+1]=row(31,nil,-10200,'combat')
   mixed[#mixed+1]=row(32,nil,-10101,'system');load()
   assert(unreadCount()==2,'mixed latest-category fixture lost unread source')
   click('ReaderUnread')
-  assert(text():find('translated-32',1,true) and avatarConfigs.LB_Allods_ChatBridgeDisplay.view=='system' and unreadCount()==1,'new-message button routed to oldest unread category or acknowledged unseen combat')
-  -- New-message action goes to the latest viewport, not the first unread.
-  -- Split rows share one source; unseen older sources remain unread.
+  assert(text():find('translated-31',1,true) and avatarConfigs.LB_Allods_ChatBridgeDisplay.view=='combat' and unreadCount()==1,'new-message button did not route to the first unread category or preserve later unread')
+  -- Split rows share one source; navigation targets its first visible row.
   local history={};for i=1,30 do history[#history+1]=row(i) end
   local split=row(35);split.sourceId=hex('capture:1');table.insert(history,2,split)
   fresh(history)
   seed({{id='capture:1',channel=CHAT_TYPE_PARTY}})
   assert(badge():find('1',1,true) and not badge():find('2',1,true) and not text():find('translated-1 ',1,true),'split/older unread fixture was not offscreen or counted twice')
   click('ReaderUnread')
-  assert(text():find('translated-30',1,true) and not text():find('translated-1 ',1,true) and unreadCount()==1 and state().anchors['all:all'].latest,'new-message button did not go to latest or acknowledged unseen older source')
-  click('ScrollTop');assert(unreadCount()==0,'visiting the older source did not acknowledge its split records')
-  -- Two new sources with a long first body distinguish last-message navigation
-  -- from first-unread positioning, even when both are in the same category.
+  assert(text():find('translated-1 ',1,true) and unreadCount()==0 and not state().anchors['all:all'].latest,'new-message button did not jump to the first unread split source')
+  -- Two new sources with a long first body verify navigation starts at that
+  -- unread row while the later source remains unread.
   fresh(history);click('ScrollTop')
   local long=row(36);long.zh=hex(string.rep('long unread body ',100))
   history[#history+1]=long;history[#history+1]=row(37);load()
   assert(unreadCount()==2 and not text():find('translated-37',1,true),'latest-target fixture did not retain two offscreen arrivals')
   click('ReaderUnread')
-  assert(text():find('translated-37',1,true) and state().anchors['all:all'].latest,'new-message button stopped at the first unread instead of latest')
+  assert(text():find('long unread body',1,true) and not text():find('translated-37',1,true)
+    and state().anchors['all:all'].id=='msg-36' and not state().anchors['all:all'].latest,
+    'new-message button did not position the first unread row')
+  -- Legacy newest-first snapshots also target the earliest unread source.
+  local newestFirst={};for i=32,1,-1 do
+    local value=row(i)
+    if i==31 then value.zh=hex(string.rep('first unread long body ',100)) end
+    newestFirst[#newestFirst+1]=value
+  end
+  fresh({});CBReturnData.rowOrder='newest-first';CBReturnData.rows=newestFirst;load()
+  click('ScrollTop')
+  seed({{id='capture:31',channel=CHAT_TYPE_PARTY},{id='capture:32',channel=CHAT_TYPE_PARTY}})
+  assert(unreadCount()==2,'newest-first fixture acknowledged offscreen sources')
+  click('ReaderUnread')
+  assert(text():find('first unread long body',1,true) and not text():find('translated-32',1,true) and unreadCount()==1,
+    'newest-first snapshot selected latest unread or acknowledged an offscreen one')
   -- A source removed by bounded snapshot retention is no longer navigable.
   fresh(history);seed({{id='capture:1',channel=CHAT_TYPE_PARTY}})
   CBReturnData.rows={};load()
@@ -757,7 +770,7 @@ local function medalRow(kind)
   valueRow.translatedObjects=valueRow.objects;return valueRow
 end
 local function medalLink()
-  for i=1,12 do
+  for i=1,32 do
     local line=w['Line'..i]
     if line.visible then for key,value in pairs(line.values) do
       if key:match('^part') and type(value)=='table' and value.token then return {widget=line,object=value} end
@@ -825,7 +838,7 @@ local function channelBounds()
     assert(tonumber(item.textAttributes.fontsize)>=15,'reader tool font is too small: '..name);toolBottom=math.max(toolBottom,p.posY+p.sizeY)
   end
   assert(w.ReaderUnread.visible and not w.ReaderChannels.visible and w.ReaderTools.visible,'top navigation or reachable More entry is missing')
-  for index=1,12 do local line=w['Line'..index];if line.visible then assert(line.placement.posY>=toolBottom,'chat text overlaps the reader tool row') end end
+  for index=1,32 do local line=w['Line'..index];if line.visible then assert(line.placement.posY>=toolBottom,'chat text overlaps the reader tool row') end end
 end
 fresh({row(1),row(2),row(3)});avatarConfigs.LB_Allods_ChatBridgeDisplay.windowWidth=420;load()
 channelBounds();assert(not w.ReaderAll and w.ViewAll.visible and not w.ReaderAllChannels.visible,'compact all-channel shortcut is missing or duplicated')
@@ -856,7 +869,7 @@ end
 converter.fullVirtualSizeX=1920;converter.realSizeX=3840;converter.realSizeY=2160
 converter.fullVirtualSizeY=1080
 print('PASS: persistent anchored history, trim fallback, live anchor preservation through save failure, live/source dedup unread/private badges, directional private/party/guild/custom/search views, literal native copy field, same-shard explicit social actions, no send/opaque-ID rehydration, background-only fade, lock/unlock, true-session separators and ID-only settings privacy. Offline fixtures only.')
-print('PASS: startup current-session/orphan unread badge reconciliation, pending-body deferral, latest-message navigation without acknowledging unseen older rows, hidden routine/combat routing and split-source deduplication')
+print('PASS: startup current-session/orphan unread badge reconciliation, pending-body deferral, normalized first-unread navigation for oldest/newest snapshots, hidden routine/combat routing and split-source deduplication')
 print('PASS: Clear acknowledges exact source unread across split rows and settings, repairs legacy cleared badges, preserves other-category/live-only unread and prevents translation/reload resurrection')
 print('PASS: paired first/latest arrows, removed older/newer resources, persistent top count button, bright nonzero unread color, removed bottom unread label and hidden navigation controls in settings and reader modals.')
 print('PASS: compact unread survives managed refresh, counts delayed and snapshot-only sources once, never acknowledges hidden rows, keeps independent Feed polling through settings/dialogs, preserves native inputs and acknowledges only after expansion.')

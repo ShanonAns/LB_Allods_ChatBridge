@@ -42,7 +42,7 @@ local function visibleOriginal(r,id)
   return table.concat(values)
 end
 local function firstBody(r)
-  for index=1,12 do if w['Line'..index].visible and r.slots[index] then return w['Line'..index].values.value or '' end end
+  for index=1,32 do if w['Line'..index].visible and r.slots[index] then return w['Line'..index].values.value or '' end end
 end
 local function toggle(r,value)
   r.open('message',value);assert(w.ReaderOriginal:IsVisibleEx(),'per-message original has no native action');click('ReaderOriginal')
@@ -78,7 +78,7 @@ case('G09 action sheet follows the actual clicked row and rejects a reused ident
     assert(top>=y and top<=y+16,'sheet is not next to row '..slot..' at '..y..', got '..top)
     return top
   end
-  local slots={};for i=1,12 do if r.slots[i] then slots[#slots+1]=i end end
+  local slots={};for i=1,32 do if r.slots[i] then slots[#slots+1]=i end end
   local first=openAt(slots[1]);click('ReaderClose');local target=r.slots[slots[3]];local second=openAt(slots[3])
   assert(second>first and r.selectedId==target.id,'row actions reused previous target')
   local other=seed(3,'wrong peer','g-1000000-1-1');other.id=target.id;other.sourceId=target.sourceId;other.who=hex('Mallory')

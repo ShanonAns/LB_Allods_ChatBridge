@@ -85,7 +85,8 @@ common={
       error('official API forbids user-addon logs from frame callbacks')
     end
     assert(channel=='common' and
-      (message=='CBRETURN|FEED_SEND_FAILED' or message=='CBRETURN|FEED_REGISTER_FAILED'),
+      (message=='CBRETURN|FEED_SEND_FAILED' or message=='CBRETURN|FEED_REGISTER_FAILED'
+        or message=='CBRETURN|FEED_PREPARE_FAILED'),
       'feed diagnostic leaked data or exception text')
     __logs[#__logs+1]=message
   end,
@@ -223,6 +224,24 @@ def verify_generation_and_producer(addon):
             assembled.update({event[b'first'] + index - 1: row for index, row in batch.items()})
         assert assembled == sample(count)[b'rows'], 'batched transport lost/reordered source rows'
         assert messages[-1][b'rowCount'] == count and messages[-1][b'parts'] == parts
+
+    large_rows = sample(16, b'large-row-batch')
+    for row in large_rows[b'rows'].values():
+        row[b'zh'] = b'x' * 14000
+    vm = FeedVm(addon, large_rows)
+    messages = vm.drain()
+    assert messages[0][b'parts'] == 2 and [len(event[b'rows']) for event in messages[1:-1]] == [14, 2], \
+        'oversized sixteen-row event was not split into bounded contiguous parts'
+    assembled = {}
+    for event in messages[1:-1]:
+        assembled.update({event[b'first'] + index - 1: row for index, row in event[b'rows'].items()})
+    assert assembled == large_rows[b'rows'], 'adaptive row partition lost or reordered large values'
+    oversized_parts = sample(41, b'too-many-feed-parts')
+    for index, row in oversized_parts[b'rows'].items():
+        row.update({('extra-%d' % field).encode('ascii'): True for field in range(450)})
+    vm = FeedVm(addon, oversized_parts)
+    assert not vm.messages and plain(vm.runtime.globals()[b'__logs']) == {1: b'CBRETURN|FEED_PREPARE_FAILED'}, \
+        'over-budget adaptive transaction started a partial snapshot instead of failing with a fixed diagnostic'
     vm = FeedVm(addon, sample(640), frames=False)
     assert len(vm.messages) == 16, 'ordinary startup batch is not bounded'
     assert vm.second() == 16 and vm.second() == 10
@@ -238,12 +257,16 @@ def verify_generation_and_producer(addon):
         b'CBReturnData.bad=function()end',
         b'CBReturnData.rows[1].bad=CBReturnData.rows[1]',
         b'CBReturnData.rows[1].bad=0/0',
-        b'CBReturnData.bad=string.rep("x",200001)',
         b'for i=1,901 do CBReturnData.rows[1]["key"..i]=true end',
         b'local t={};CBReturnData.bad=t;for i=1,9 do t.child={};t=t.child end',
     ):
         vm = FeedVm(addon, sample(), invalid=invalid)
         assert not vm.messages and vm.runtime.eval(b'__frame==nil and __second==nil'), 'malformed snapshot published a partial transaction'
+        logs = plain(vm.runtime.globals()[b'__logs'])
+        assert logs in ({}, {1: b'CBRETURN|FEED_PREPARE_FAILED'}), 'invalid snapshot emitted an unsafe diagnostic'
+    vm = FeedVm(addon, sample(), invalid=b'CBReturnData.bad=string.rep("x",200001)')
+    assert not vm.messages and plain(vm.runtime.globals()[b'__logs']) == {1: b'CBRETURN|FEED_PREPARE_FAILED'}, \
+        'oversized snapshot was silently dropped or exposed payload data in diagnostics'
     print('PASS: formless feed resources, reference Lua5.1 syntax, full build fingerprint, independent 0/1/16/17/640-row assembly, sixteen-event ordinary startup/timer budget and two-tick completion with frame APIs present or absent and reject-before-begin validation')
 
     for failure in (b'__sendFailure="throw"', b'__sendFailure="false"'):
@@ -374,7 +397,7 @@ __now=function() return nowMs end
 __rendered=function() return renderedLine(w.Line1) end
 __visibleChat=function()
   local lines={}
-  for i=1,12 do
+  for i=1,32 do
     local line=w['Line'..i]
     if line and line.visible then lines[#lines+1]=renderedLine(line) end
   end
@@ -440,7 +463,7 @@ __readerView=function()
     input=w.ReaderInput:GetText(),hint=w.ReaderHint.values.value}
 end
 __openMessage=function()
-  for index=1,12 do
+  for index=1,32 do
     if w['ReaderRow'..index].visible then reactions.button_click{widget=w['ReaderRow'..index]};return end
   end
   error('no visible message action target')
@@ -575,6 +598,13 @@ def verify_persistent_window(addon):
     assert host.feed_reloads == 6 and host.feed_loads == 0
     assert host.main.globals()[b'__identity'](), 'separate VM transaction broke primary reference ownership'
     print('PASS: six real three-second feed VM replacements leave primary Form/reference/title/rich text/native icon instances, textures and placements untouched, with zero native writes to those objects')
+
+    large_payload = sample(16, b'large-feed-transaction')
+    for row in large_payload[b'rows'].values():
+        row[b'zh'] = b'x' * 14000
+    large_host = TwoAddonHost(addon)
+    large_host.commit(large_payload, b'large-feed-transaction')
+    assert large_host.snapshot()[b'rows'] == large_payload[b'rows'], 'receiver rejected a complete adaptively-partitioned snapshot'
 
     baseline = host.snapshot()
     candidate = deepcopy(baseline)

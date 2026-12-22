@@ -86,7 +86,7 @@ local function expectIds(r,expected)
 end
 local function firstBodyText()
   local r=readerState()
-  for index=1,12 do
+  for index=1,32 do
     if r.slots[index] and w['Line'..index].visible then return w['Line'..index].values.value or '' end
   end
 end
@@ -417,7 +417,7 @@ do
     local r=start({keep});local marker='DND_TMP_PRIVATE';local pad=string.rep(' DndPadWord',8)
     local a=observe('audit:dnd',marker..' one'..pad..' '..marker..' two'..pad..' '..marker..' tri',{who=hex('N')});ticks(1)
     local preview,formal,firstPreview={},{},nil
-    for i=1,12 do
+    for i=1,32 do
       local line,button=w['Line'..i],w['ReaderRow'..i]
       if button:IsVisibleEx() and r.slots[i] and r.slots[i].id==r.previewId(a.id) then firstPreview=i end
       if line:IsVisibleEx() and (line.values.value or ''):find('FORMAL_DND_CONTROL',1,true) then
@@ -466,7 +466,7 @@ do
     audit('search-focus-after-preview-'..boundary,function()
       local r=start({});local a=observe('audit:prior-selection','PRIOR_TEMPORARY_SELECTION');ticks(1)
       local action
-      for i=1,12 do
+      for i=1,32 do
         if r.slots[i] and r.slots[i].id==r.previewId(a.id) and w['ReaderRow'..i]:IsVisibleEx() then action='ReaderRow'..i;break end
       end
       assert(action,'fixture did not present a clickable preview detail')

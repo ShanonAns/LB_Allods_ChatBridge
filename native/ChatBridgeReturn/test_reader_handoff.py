@@ -14,7 +14,7 @@ end
 local function runtime() return up(reactions.button_click,'reader'),up(reactions.button_click,'render') end
 local function counts()
   local values={};local r=runtime()
-  for i=1,12 do if w['Line'..i].visible and r.slots[i] then values[r.slots[i].id]=true end end
+  for i=1,32 do if w['Line'..i].visible and r.slots[i] then values[r.slots[i].id]=true end end
   local n=0;for _ in pairs(values) do n=n+1 end;return n
 end
 local function small(history)
@@ -61,7 +61,7 @@ do
     local shown=text():find('private visible',1,true)~=nil
     if shown then
       assert(unreadCount()==0,'successfully rendered private body was not acknowledged')
-      for i=1,12 do local line=w['Line'..i];if line.visible then assert(line.placement.posY+line.placement.sizeY<=w.ComposePanel.placement.posY,'compose acknowledged an overlapping body') end end
+      for i=1,32 do local line=w['Line'..i];if line.visible then assert(line.placement.posY+line.placement.sizeY<=w.ComposePanel.placement.posY,'compose acknowledged an overlapping body') end end
     else
       sawHidden=true;assert(unreadCount()==1,'occluded compose acknowledged private body')
       assert(w.ReaderUnread.visible and w.ReaderUnread.values.button_label==__NEW_MESSAGES__..'1','occluded published unread lost clickable badge')
@@ -155,7 +155,7 @@ do
   history[1].zh=hex(table.concat(words,' '))
   local function covered(context)
     local r=runtime();local message=r.dialog=='message'
-    for index=1,12 do
+    for index=1,32 do
       for _,prefix in ipairs({'Line','ReaderRow','MessageRule'}) do
         local item=w[prefix..index]
         if message and prefix~='ReaderRow' and item:IsVisibleEx() then
@@ -186,7 +186,7 @@ do
         elseif card=='more' then visibleClick('ReaderTools')
         else
           local action
-          for index=1,12 do if w['ReaderRow'..index]:IsVisibleEx() then action='ReaderRow'..index;break end end
+          for index=1,32 do if w['ReaderRow'..index]:IsVisibleEx() then action='ReaderRow'..index;break end end
           assert(action,context..': split-message viewport has no visible message action')
           visibleClick(action)
         end

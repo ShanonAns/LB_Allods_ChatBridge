@@ -1,8 +1,8 @@
 # LB_Allods_ChatBridge
 
-**巫师之怒玩家聊天翻译助手 · 1.6.2**
+**巫师之怒玩家聊天翻译助手 · 1.6.3**
 
-[项目知识库](docs/knowledge-base/README.md)：历史问题、故障排查、架构约束、测试发布与密钥说明。当前版本为 **v1.6.2**（已标记 `v1.6.2`），统一四套皮肤在设置/更多/发言卡片与按钮上的样式，并将顶栏拖动改为直接左键拖动（HUD 皮肤新增顶部整条拖动条并修复按钮换行裁剪）。此前 **1.5.5 正式版**的术语与短句更新见 [1.5.5 版本记录](docs/knowledge-base/VERSION_1.5.5_2026-12-13.md)，筛选依据见[词库来源与边界](docs/knowledge-base/GLOSSARY_1.5.5_2026-12-13.md)。[1.5.4 版本记录](docs/knowledge-base/VERSION_1.5.4_2026-12-11.md)与 [1.5.3 审核修复记录](docs/knowledge-base/IN_GAME_AUDIT_FIX_2026-12-10.md)作为历史证据保留，真实游戏验收仍待完成。
+[项目知识库](docs/knowledge-base/README.md)：历史问题、故障排查、架构约束、测试发布与密钥说明。当前版本为 **v1.6.3**（已标记 `v1.6.3`），改进未读消息定位、窗口扩展后的消息布局和同步延迟显示，并增强后台同步异常恢复。此前 **1.5.5 正式版**的术语与短句更新见 [1.5.5 版本记录](docs/knowledge-base/VERSION_1.5.5_2026-12-13.md)，筛选依据见[词库来源与边界](docs/knowledge-base/GLOSSARY_1.5.5_2026-12-13.md)。[1.5.4 版本记录](docs/knowledge-base/VERSION_1.5.4_2026-12-11.md)与 [1.5.3 审核修复记录](docs/knowledge-base/IN_GAME_AUDIT_FIX_2026-12-10.md)作为历史证据保留，真实游戏验收仍待完成。
 
 > 1.6 的聊天阅读、逐条原文、私聊和中文发言都在巫师之怒的游戏界面里操作。Windows 助手负责安装和翻译，使用期间可最小化。见 [1.6 版本记录](docs/knowledge-base/VERSION_1.6.0_2026-12-13.md) 与 [验收矩阵](docs/knowledge-base/GUI_1.6_PLAN_2026-12-13.md)。
 
@@ -18,7 +18,7 @@
 
 ## 下载与安装
 
-v1.6.2 下载：[EXE](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/download/v1.6.2/LB_Allods_ChatBridge-v1.6.2.exe) · [ZIP](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/download/v1.6.2/LB_Allods_ChatBridge-v1.6.2.zip) · [1.6.2 发布页](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/tag/v1.6.2) · [所有版本](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases)。本版统一了四套皮肤在设置、更多、私聊与中文发言面板中的视觉风格，并将窗口拖动改为顶栏直接左键拖动（无需按住 Alt），同时为无界 HUD 增加顶部整条拖动条并修复按钮换行裁剪。此前 [1.6.1](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/tag/v1.6.1)、[1.6.0](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/tag/v1.6.0) 与 [1.5.5 正式版](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/tag/v1.5.5) 继续保留用于回退。v1.4.5 的已验收标签与附件，以及 1.4.6 至 1.5.4 的历史源码、候选包和记录继续保留。
+v1.6.3 下载：[EXE](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/download/v1.6.3/LB_Allods_ChatBridge-v1.6.3.exe) · [ZIP](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/download/v1.6.3/LB_Allods_ChatBridge-v1.6.3.zip) · [1.6.3 发布页](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/tag/v1.6.3) · [所有版本](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases)。本版改进「新消息」跳转与扩窗后的消息显示，顶栏增加同步延迟估算，并增强服务切换后的后台同步恢复。此前 [1.6.1](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/tag/v1.6.1)、[1.6.0](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/tag/v1.6.0) 与 [1.5.5 正式版](https://github.com/ShanonAns/LB_Allods_ChatBridge/releases/tag/v1.5.5) 继续保留用于回退。v1.4.5 的已验收标签与附件，以及 1.4.6 至 1.5.4 的历史源码、候选包和记录继续保留。
 
 游戏插件管理中须同时勾选 **巫师之怒聊天翻译** 和 **巫师之怒翻译同步**：前者负责聊天界面与采集，后者负责同步译文与助手状态。两个名称末尾及介绍中均显示版本号，请配套使用同一版本。
 
@@ -180,6 +180,12 @@ MyMemory 长消息每段按自身内容选择俄语／英语源语言，已成�
 
 ## 更新记录
 
+### v1.6.3（2026-12-22，未读导航与窗口布局修复）
+
+- 点击「新消息」定位到最早可见的未读消息，并按窗口高度重新计算聊天行布局，拉大窗口后能显示更多消息。
+- 顶栏显示聊天同步延迟估算；修复大消息批次被静默丢弃的问题，并为超出安全预算的同步写入固定诊断码。服务切换或后台同步遇到异常时保留定时重试。
+- 17 套离线自动化测试全部通过；真实游戏行为仍待实机复核。
+
 ### v1.6.2（2026-12-19，全皮肤统一与左键拖动优化）
 
 - **全界面皮肤统一**：设置面板、更多菜单、私聊会话、消息操作表、中文发言卡片与输入框全部随当前皮肤同步换肤；萨诺特鎏金皮肤同步切换为暖金按钮与暖金文字配色，不再混用旧版蓝灰卡片。
@@ -262,10 +268,10 @@ python -m pip install lupa==2.8
 python native/ChatBridgeReturn/build_package.py
 ```
 
-当前源码版本 1.6.2，构建后生成：
+当前源码版本 1.6.3，构建后生成：
 
-- `build/LB_Allods_ChatBridge-v1.6.2/LB_Allods_ChatBridge-v1.6.2.exe`
-- `build/LB_Allods_ChatBridge-v1.6.2.zip`
+- `build/LB_Allods_ChatBridge-v1.6.3/LB_Allods_ChatBridge-v1.6.3.exe`
+- `build/LB_Allods_ChatBridge-v1.6.3.zip`
 
 1.6.0 独立候选冻结在 `build/LB_Allods_ChatBridge-v1.6.0-desktop-20261214-final2/`；旧候选保持不动。产物、SHA256、自动化报告及游戏内待测项见[1.6 记录](docs/knowledge-base/VERSION_1.6.0_2026-12-13.md)。安装器同时更新主插件和无窗口的同步模块，构建时只打包公开模板。玩家 ZIP 仅含同名 EXE。历史 1.5.5 正式版和更早的标签、安装包、验证记录独立保留。
 

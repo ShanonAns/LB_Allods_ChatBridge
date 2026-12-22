@@ -112,7 +112,7 @@ local function decodeHighlightKeywords(hex)
   end
   return result
 end
-local DISPLAY_ROWS=12
+local DISPLAY_ROWS=32
 local themeOrder={
   {key="native",prefix="",button="ThemeNative",title="D4ADB0E6D6F7CCE2",variant=0},
   {key="warm",prefix="Warm",button="ThemeWarm",title="C5AFBDF0D6F7CCE2",variant=1},
@@ -1341,7 +1341,7 @@ function itemIcons.image(link)
 end
 function itemIcons.queue(widget,run,prefix,physicalLine,size,key,signature,style,side)
   if not itemIcons.validIconKey(key) or not itemIcons.validSignature(signature) or itemIcons.claimedKeys[key] then return false end
-  -- Metadata bound: 32 objects x original/translation x 12 visible pieces.
+  -- Bound current-frame item metadata; excess item text remains readable.
   if itemIcons.used>=768 then return false end
   itemIcons.used=itemIcons.used+1
   itemIcons.claimedKeys[key]=true
@@ -2370,6 +2370,54 @@ function reader.fitCaption(value,width,font)
   end
   return value:sub(1,finish).."..."
 end
+-- Estimate the delay between the newest captured chat event and the
+-- helper-confirmed game-clock publication. This is intentionally labelled
+-- as an estimate: it is a one-way queue age, not a network RTT measurement.
+function reader.latencyEstimate()
+  if data.gameClockConfirmed~=true then
+    reader.latencyRowKey=nil;reader.latencyValue=nil
+    return nil
+  end
+  local session=data.publicationSession
+  if session~=reader.latencySession then
+    reader.latencySession=session;reader.latencyRowKey=nil;reader.latencyValue=nil
+  end
+  local published=tonumber(data.gamePublishedAtMs)
+  if not safeInteger(published,1) then reader.latencyRowKey=nil;reader.latencyValue=nil;return nil end
+  local latest,latestId=0,nil
+  local rows=type(data.rows)=="table" and data.rows or {}
+  for _,row in ipairs(rows) do
+    if type(row)=="table" then
+      local captured=tonumber(row.capturedAtMs)
+      if safeInteger(captured,1) and captured>latest then latest=captured;latestId=row.id end
+    end
+  end
+  if latest<=0 then reader.latencyRowKey=nil;reader.latencyValue=nil;return nil end
+  local rowKey=tostring(latestId or "")..":"..tostring(latest)
+  if rowKey~=reader.latencyRowKey then reader.latencyRowKey=rowKey;reader.latencyValue=nil end
+  if published>=latest then
+    local estimate=published-latest
+    if estimate<=5000 then reader.latencyValue=math.floor(estimate+0.5) end
+  end
+  return reader.latencyValue
+end
+function reader.captionWidth(value,font,maxWidth)
+  local units,at=0,1
+  while at<=#value do
+    local length=entryCharacter(value,at);local amount=length==2 and 1 or .7
+    units=units+amount;at=at+length
+  end
+  return math.min(maxWidth,math.max(1,math.ceil(units*font)+16))
+end
+function reader.dragCaption(base,width,font)
+  local estimate=reader.latencyEstimate()
+  local latency=bytes("D3CECFB7D1D3B3D9B9C0CBE3").." "..(estimate and tostring(estimate) or "--").." ms"
+  local full=base.." | "..latency
+  local fittedFull=reader.fitCaption(full,width,font)
+  if fittedFull==full or reader.locked then return fittedFull end
+  if reader.fitCaption(latency,width,font)==latency then return latency end
+  return reader.fitCaption(base,width,font)
+end
 function reader.composeContext(full)
   local selected=reader.conversations and reader.conversations.current()
   local text=selected and (selected.name..(selected.shard~="" and " @ "..selected.shard or "")) or bytes("B9ABB9B2B2DDB8E5")
@@ -2854,16 +2902,20 @@ function reader.compactTitle(count)
   local state=data.serviceState
   local hasError=state=="error"
   local hasWarning=hasError or state=="warning" or settings.providerNotice~=nil
+  local text,color
   if count>0 then
-    local text=bytes("D0C2CFFBCFA2A3BA")..count
-    if hasError then text=text.." | "..bytes("B7FECEF1D0E8B4A6C0ED")
-    elseif hasWarning then text=text.." | "..bytes("B7FECEF1CCE1D0D1") end
-    return text,hasWarning and "0xFFFFD391" or reader.unreadColor
+    text=bytes("D0C2CFFBCFA2A3BA")..count
+    if hasError then text=text.." "..bytes("B7ADD2EBB7FECEF1D0E8B4A6C0ED")
+    elseif hasWarning then text=text.." "..bytes("B7ADD2EBB7FECEF1CCE1D0D1") end
+    color=hasWarning and "0xFFFFD391" or reader.unreadColor
+  elseif hasError then text,color=bytes("B7ADD2EBB7FECEF1D0E8B4A6C0ED"),"0xFFFFD391"
+  elseif hasWarning then text,color=bytes("B7ADD2EBB7FECEF1CCE1D0D1"),"0xFFFFD391"
+  elseif providerControl.request then text,color=bytes("B7ADD2EBC7D0BBBBD6D0"),uiColors().accent
+  else text,color=bytes("D0C2CFFBCFA2A3BA").."0",uiColors().accent
   end
-  if hasError then return bytes("B7ADD2EBB7FECEF1D0E8B4A6C0ED"),"0xFFFFD391" end
-  if hasWarning then return bytes("B7ADD2EBB7FECEF1CCE1D0D1"),"0xFFFFD391" end
-  if providerControl.request then return bytes("B7ADD2EBC7D0BBBBD6D0"),uiColors().accent end
-  return bytes("D0C2CFFBCFA2A3BA").."0",uiColors().accent
+  local estimate=reader.latencyEstimate()
+  text=text.." "..bytes("D1D3B3D9")..(estimate and tostring(estimate) or "--").."ms"
+  return text,color
 end
 function reader.badge()
   local available=reader.availableUnread();local count,private=#available,0
@@ -3263,17 +3315,20 @@ function reader.handle(name)
   end
   if name=="ReaderUnread" then
     reader.updateSession()
-    local available=reader.availableUnread();local target=available[#available]
+    local available=reader.availableUnread();local target=available[1]
     if target then
       if not reader.leaveConversation() then return true end
       compose.open=false;settingsOpen=false;themeMenuOpen=false;saveCompose()
       reader.selectRow(nil);reader.dialog=nil;reader.query="";reader.peer=nil;reader.filter="all";settings.view="all"
       local channel=tonumber(target.row.channel) or -1
-      -- Reveal the newest unread category, including routine/combat views.
+      -- Reveal the first unread body, including routine/combat views.
       if not include(channel) then settings.view=messageGroup(channel) end
+      reader.anchors[reader.key()]={latest=false,id=rowId(target.row,target.index),part=1}
+      local targetSource=reader.source(target.row,target.index)
+      if targetSource then reader.unread[targetSource]=nil end
+      reader.restore=true
     end
-    -- This is always a latest-message action, never a first-unread anchor.
-    reader.restore=false;page=nil;pageStart=nil;scrollOffset=0
+    page=nil;pageStart=nil;scrollOffset=0
     reader.save();saveSettings();render();return true
   end
   if name=="ReaderWhisper" then reader.reset(reader.filter=="whisper" and "all" or "whisper");return true end
@@ -3377,10 +3432,11 @@ function reader.drawHeader(actualWidth,header,colors)
     -- even when the merged button row below is completely full.
     place(child("DragHandle"),inset/scale,2/scale,(actualWidth-2*inset)/scale,16/scale)
     local size=uiFont(10,11)
-    local text=reader.locked and "D2D1CBF8B6A820A1A420B8FCB6E0BDE2CBF8" or "B0B4D7A1D7F3BCFCCDCFB6AF"
-    local units=reader.locked and 9.4 or 6.2
-    local caption=math.min(actualWidth-2*inset,math.ceil(units*size)+6)
-    label("BrandSubtitle",bytes(text),10,reader.locked and colors.accent or colors.muted)
+    local available=math.max(1,actualWidth-2*inset)
+    local base=reader.locked and bytes("D2D1CBF8B6A820A1A420B8FCB6E0BDE2CBF8") or bytes("B0B4D7A1D7F3BCFCCDCFB6AF")
+    local text=reader.dragCaption(base,available,size)
+    local caption=reader.captionWidth(text,size,available)
+    label("BrandSubtitle",text,10,reader.locked and colors.accent or colors.muted)
     place(child("BrandSubtitle"),(inset+math.floor((actualWidth-2*inset-caption)/2))/scale,2/scale,caption/scale,(size+4)/scale)
     return
   end
@@ -3394,11 +3450,11 @@ function reader.drawHeader(actualWidth,header,colors)
   slot("DragHandle",left,span)
   -- BrandSubtitle is input-transparent over the drag handle.
   local size=uiFont(10,11)
-  local long=span>=size*10+6
-  local text=reader.locked and (long and "D2D1CBF8B6A820A1A420B8FCB6E0BDE2CBF8" or "D2D1CBF8B6A8") or (long and "B0B4D7A1D7F3BCFCCDCFB6AF" or "D7F3BCFCCDCFB6AF")
-  local units=reader.locked and (long and 9.4 or 3) or (long and 6.2 or 4.2)
-  local caption=math.min(span,math.ceil(units*size)+3)
-  label("BrandSubtitle",bytes(text),10,reader.locked and colors.accent or colors.muted)
+  local available=math.max(1,span)
+  local base=reader.locked and bytes("D2D1CBF8B6A820A1A420B8FCB6E0BDE2CBF8") or bytes("B0B4D7A1D7F3BCFCCDCFB6AF")
+  local text=reader.dragCaption(base,available,size)
+  local caption=reader.captionWidth(text,size,available)
+  label("BrandSubtitle",text,10,reader.locked and colors.accent or colors.muted)
   place(child("BrandSubtitle"),(left+math.floor((span-caption)/2))/scale,(4+math.floor((30-size-3)/2))/scale,caption/scale,(size+4)/scale)
 end
 function reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
@@ -3952,16 +4008,13 @@ render=function()
   end
   local visibleStart=1
   if not settings.compact and not settingsOnly and not menuVisible then
-    if settingsOnly then pageRows=DISPLAY_ROWS
-    else
-      local budget=math.max(rowHeight,(customSize and expandedHeight or availableHeight)-contentY-footerReserve-composeReserve)
-      pageRows=math.min(DISPLAY_ROWS,math.max(1,#pieces))
-      while pageRows>1 do
-        local pages=math.max(1,math.ceil(#pieces/pageRows));local largest=0
-        for segment=1,pages do largest=math.max(largest,segmentHeight((segment-1)*pageRows+1,pageRows)) end
-        if largest<=budget then break end
-        pageRows=pageRows-1
-      end
+    local budget=settingsOnly and DISPLAY_ROWS*rowHeight or math.max(rowHeight,(customSize and expandedHeight or availableHeight)-contentY-footerReserve-composeReserve)
+    pageRows=math.min(DISPLAY_ROWS,math.max(1,#pieces))
+    while pageRows>1 do
+      local pages=math.max(1,math.ceil(#pieces/pageRows));local largest=0
+      for segment=1,pages do largest=math.max(largest,segmentHeight((segment-1)*pageRows+1,pageRows)) end
+      if largest<=budget then break end
+      pageRows=pageRows-1
     end
     maxScrollOffset=math.max(0,#pieces-pageRows)
     scrollOffset=math.max(0,math.min(maxScrollOffset,scrollOffset or 0))
@@ -4011,7 +4064,7 @@ render=function()
       local length,advance=entryCharacter(caption,index)
       units=units+advance;index=index+length
     end
-    width=math.min(availableWidth,math.max(208,math.ceil(units*uiFont(16)*0.6)+108))
+    width=math.min(availableWidth,360,math.max(208,math.ceil(units*uiFont(16)*0.6)+108))
     actualWidth=width;height=40
   end
   local actualHeight=math.floor(height*layoutScale+0.5)
@@ -4420,7 +4473,7 @@ end
 function feed.visualChanged(snapshot)
   -- Revisions and publication/game-clock receipts change with every heartbeat.
   -- They must not rebuild valued text or the native item measurement queue.
-  for _,key in ipairs({"rows","rowOrder","capture","assistantConnected","provider",
+  for _,key in ipairs({"rows","rowOrder","capture","assistantConnected","gameClockConfirmed","provider",
     "settingsRevision","highlightRevision","historyLimit","serviceState","serviceMessageGbk",
     "composeRequestId","composeState","composeLanguage","composeMessageGbk","composeInputGbk",
     "clipboardSession","clipboardRequestId","clipboardState"}) do
@@ -4542,8 +4595,9 @@ function feed.received(event)
   end
   if message.phase=="begin" then
     local meta=message.meta
+    local minimumParts=type(message.rowCount)=="number" and math.ceil(message.rowCount/16) or 0
     if type(meta)~="table" or meta.rows~=nil or meta.revision~=message.revision
-      or not feed.integer(message.rowCount,0,640) or message.parts~=math.ceil(message.rowCount/16) then return end
+      or not feed.integer(message.rowCount,0,640) or not feed.integer(message.parts,minimumParts,message.rowCount) then return end
     if meta.publicationSession~=message.publicationSession or meta.publicationSequence~=message.publicationSequence
       or not feed.canStart(meta) then return end
     feed.stage={revision=message.revision,meta=meta,rows={},count=message.rowCount,parts=message.parts,
@@ -4556,17 +4610,19 @@ function feed.received(event)
   if message.phase=="rows" then
     local rows=message.rows
     if type(rows)~="table" or message.first~=stage.nextRow or stage.receivedParts>=stage.parts then feed.stage=nil;return end
-    local count=math.min(16,stage.count-stage.nextRow+1)
+    local remaining=stage.count-stage.nextRow+1
     local found=0
     for index,row in pairs(rows) do
-      if not feed.integer(index,1,count) or type(row)~="table" then feed.stage=nil;return end
+      if not feed.integer(index,1,16) or type(row)~="table" then feed.stage=nil;return end
       for key,value in pairs(row) do
         if type(key)~="string" or (type(value)~="string" and type(value)~="number" and type(value)~="boolean")
           or type(value)=="string" and #value>16000 then feed.stage=nil;return end
       end
       found=found+1
     end
-    if found~=count then feed.stage=nil;return end
+    local count=found
+    if count<1 or count>math.min(16,remaining) then feed.stage=nil;return end
+    for index=1,count do if type(rows[index])~="table" then feed.stage=nil;return end end
     stage.strings=stage.strings+budget.strings
     if stage.strings>260000 then feed.stage=nil;return end
     for index=1,count do stage.rows[stage.nextRow]=rows[index];stage.nextRow=stage.nextRow+1 end

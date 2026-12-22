@@ -90,7 +90,7 @@ public sealed partial class App : Form {
         draftCancel.Click+=delegate {if(drafting)CancelRequest();CancelCompose("已取消中文发言；游戏内已有内容请自行检查。");DiscardDraft("已取消等待；游戏内已有内容请自行检查。",true);PublishCompose();};
         draftCopy.Click+=delegate {try {Clipboard.SetText(CopyableDraft());draftState.Text="已复制译文，可以粘贴到游戏聊天栏。";}catch(Exception ex) {draftState.Text="复制失败，请选中译文后按 Ctrl+C。";Say(ex.Message);}};
         draftFill.Click+=delegate {try {if(!gameReady)throw new IOException("请等待游戏连接后再填入，或先复制译文。");QueueDraft(CopyableDraft(),previewLanguage);}catch(Exception ex) {draftState.Text=ex.Message;}};
-        timer.Interval=1000;timer.Tick+=async delegate {await Tick();};
+        timer.Interval=1000;timer.Tick+=async delegate {try {await Tick();}catch(Exception) {reading=false;if(closing||IsDisposed)return;lastFailure="后台同步遇到暂时错误，助手会自动重试。";if((DateTime.UtcNow-lastWarning).TotalSeconds>10) {Say(lastFailure);lastWarning=DateTime.UtcNow;}UpdateDiagnostics();}};
         lifetime=new AppLifetime(this,appIcon,delegate {return capture.Checked;},Shutdown,fixture);
         background.Click+=delegate {lifetime.MinimizeToTray();};
         SizeChanged+=delegate {ReflowReading();};tabs.SizeChanged+=delegate {ReflowReading();};

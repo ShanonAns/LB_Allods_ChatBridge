@@ -191,7 +191,7 @@ deliverFeedSnapshot{publishedAtMs=clockMs}
 assert(displayState().providerNotice==nil and displayState().providerNoticeContext==nil,
   'compact healthy heartbeat retained its old provider notice')
 assert(mainForm==compactOwner and w.Title==compactTitle and displayState().compact==true
-  and w.Title.values.value==__NEW_MESSAGES__..'0' and not warningVisible(),
+  and w.Title.values.value:find(__NEW_MESSAGES__..'0',1,true) and not warningVisible(),
   'compact notice-only recovery did not repaint the warning title in place')
 
 -- Corrupt historical preference values are treated as legacy/orphan notices.

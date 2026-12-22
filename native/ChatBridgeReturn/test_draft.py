@@ -232,7 +232,7 @@ local function forEachHistoryLine(visit)
     local start,reportedTotal=caption:match('(%d+)%s*/%s*(%d+)')
     start,reportedTotal=tonumber(start) or 1,tonumber(reportedTotal)
     local count=0
-    for slot=1,12 do
+    for slot=1,32 do
       local line=mainForm.children['Line'..slot]
       if line.visible then
         local signature={line.format or ''}

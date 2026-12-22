@@ -14,7 +14,7 @@ import zlib
 import xml.etree.ElementTree as ET
 
 HERE = Path(__file__).resolve().parent
-MAXIMUM_ADDON_FILES = 512
+MAXIMUM_ADDON_FILES = 640
 MAXIMUM_ADDON_RESOURCE_BYTES = 393216
 
 
@@ -49,6 +49,13 @@ def verify_scroll_resources(addon):
     '''Validate native template ownership and anchoring before packaging.'''
     form = ET.parse(addon / 'MainForm.(WidgetForm).xdb').getroot()
     refs = [node.get('href').split('#', 1)[0] for node in form.findall('Children/Item')]
+    for index in range(1, 33):
+        for prefix, kind in (('Line', 'WidgetTextView'), ('ReaderRow', 'WidgetButton'), ('MessageRule', 'WidgetPanel')):
+            name = f'{prefix}{index}'
+            resource = f'{name}.({kind}).xdb'
+            assert refs.count(resource) == 1, 'reading row missing or duplicated: ' + name
+            widget = ET.parse(addon / resource).getroot()
+            assert widget.findtext('Name') == name, 'reading row resource has the wrong name: ' + name
     assert refs.count('ScrollBar.(WidgetDiscreteScrollBar).xdb') == 1, 'native scrollbar missing or duplicated'
     for name in ('ScrollTop', 'ScrollBottom'):
         resource = name + '.(WidgetButton).xdb'

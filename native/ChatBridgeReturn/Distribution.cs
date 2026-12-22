@@ -15,10 +15,10 @@ namespace ChatBridgeReturn {
 // The executable carries its own clean addon templates. Adjacent files and
 // previous installations are never used as a source for a player's new setup.
 public static class Distribution {
-    public const string Version="1.6.2";
+    public const string Version="1.6.3";
     public const string ProjectUrl="https://github.com/ShanonAns/LB_Allods_ChatBridge";
     public const string ResourcePrefix="ChatBridgeReturn.Addon.";
-    public const int MaximumAddonFiles=512;
+    public const int MaximumAddonFiles=640;
     public const int MaximumAddonResourceBytes=393216;
     static readonly string[] Required={"AddonDesc.(UIAddon).xdb","Initial.lua","ChatConversations.lua","ChatCapture.lua","Bridge.lua","MainForm.(WidgetForm).xdb","cbreturn-owned.txt"};
     static readonly Dictionary<string,string> FeedResources=new Dictionary<string,string>(StringComparer.Ordinal) {
