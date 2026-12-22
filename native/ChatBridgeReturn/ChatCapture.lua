@@ -1264,11 +1264,14 @@ end
 local function register(name,handler)
   local ok=pcall(function()
     advEvent.RegisterEventHandler(false,function(p)
-      local capturedAtMs=captureTime()
-      local previousSession=eventGameSession;eventGameSession=currentGameSession()
-      local accepted=pcall(handler,p,capturedAtMs)
+      local previousSession=eventGameSession
+      local accepted=pcall(function()
+        local capturedAtMs=captureTime()
+        eventGameSession=currentGameSession()
+        handler(p,capturedAtMs)
+      end)
       eventGameSession=previousSession
-      if not accepted then failure(name) end
+      if not accepted then pcall(failure,name) end
     end,name)
   end)
   if not ok then failure("register_"..name) end

@@ -1718,6 +1718,25 @@ do
 end
 print('PASS: official shared-state money templates with nested ValuedText, exact denominations, preserved sentence wording, optional-resource failures/icon-only fallback and paused privacy')
 
+-- Errors while preparing the event's login-session context must be contained
+-- at the native callback boundary, just like errors in the message handler.
+do
+  local previousMission,previousAbs=mission,math.abs
+  mission={GetWorldTimeMs=function() return 1800000000123 end,GetPlayTimeMs=function() return 1000 end}
+  CBReturnCurrentGameSession()
+  mission.GetWorldTimeMs=function() return 1800000005123 end
+  math.abs=function() error('synthetic session comparison failure') end
+  clear()
+  local dispatched=pcall(function()
+    events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',text='guarded callback'}
+  end)
+  math.abs=previousAbs;mission=previousMission
+  assert(dispatched,'client-message callback allowed session setup error to escape into the game')
+  assert(#logs==1 and logs[1]:match('^CBRETURN|CAPTURE_ERROR|EVENT_CLIENT_MESSAGE|%d+$'),
+    'contained callback error was not recorded with a bounded event code')
+end
+print('PASS: client-message callback contains session setup failures before returning to the game event dispatcher')
+
 print('PASS: capture '..mode..' CHAT6 identities/observer with official recipient-only outgoing whisper shards, stable inferred login sessions across reloads with safe-clock omission, 37 official event subscriptions, money/item loss, quest lifecycle/progress/timer, typed medals, opt-in social/party/reputation, default live XP/destiny rewards, special template values, normal rejected-send and alternate-recipient feedback with safe Mute duration, expanded pause privacy; 2500 messages, privacy off, dynamic channels, paired source dedupe, legitimate repeats, zero/sparse object fragments, ordered item/medal labels, nine official quality colors, CP936 object spans, CHAT6 immutable Unix timestamps and bounded exact item/session metadata, live NPC say/ask/whisper and source pairing without conversation reads, native system families/valued-text/resource-list rendering, native generic-message ignore filtering, three canonical pickup/currency/quest events with signed deltas, valid repeats, no startup inventory/balance/questbook scans, live event-specific currency totals/caps, pickup reasons, native bonus/current/remaining reward fields, soul XP, friend/guild details and explicit negative classes with paused resource privacy, unresolved-template rejection, paused formatter privacy, bounded client combat with omitted-count summary, CP936 boundaries, visible errors, timer flush, session reload')
 print('PASS: 104 exact native nonplayer style keys, normalized/safe optional metadata, confirmed dedicated-event mappings and verified spouse whisper without paused/public family queries')
 '''

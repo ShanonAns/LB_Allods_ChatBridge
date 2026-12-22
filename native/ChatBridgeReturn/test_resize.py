@@ -683,16 +683,24 @@ end
 do
   fresh()
   local oldClock=common.GetLocalDateTimeMs
-  common.GetLocalDateTimeMs=function() return 1796083200000 end
+  local clock=1796083200000
+  common.GetLocalDateTimeMs=function() return clock end
   pickResize(100,120)
   local width=mainForm.placement.sizeX
   local scale=converter.realSizeX/converter.fullVirtualSizeX
   events.EVENT_DND_DRAG_TO{srcId=78,posX=100-20*scale,posY=120}
   assert(mainForm.placement.sizeX==width-20,'first resize preview was delayed')
+  clock=clock+50
   events.EVENT_DND_DRAG_TO{srcId=78,posX=100-60*scale,posY=120}
   assert(mainForm.placement.sizeX==width-20,'rapid resize reflowed twice')
+  clock=clock+50
+  events.EVENT_DND_DRAG_TO{srcId=78,posX=100-80*scale,posY=120}
+  assert(mainForm.placement.sizeX==width-80,'resize preview did not resume after the throttle interval')
+  clock=clock+50
+  events.EVENT_DND_DRAG_TO{srcId=78,posX=100-100*scale,posY=120}
+  assert(mainForm.placement.sizeX==width-80,'resize preview ran before the throttle interval')
   events.EVENT_DND_DROP_ATTEMPT{srcId=78}
-  assert(mainForm.placement.sizeX==width-60 and saved.windowWidth==width-60,'throttled drop lost final size')
+  assert(mainForm.placement.sizeX==width-100 and saved.windowWidth==width-100,'throttled drop lost final size')
   common.GetLocalDateTimeMs=oldClock
 end
 fresh();resize(490,320)

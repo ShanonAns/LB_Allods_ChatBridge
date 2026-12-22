@@ -1288,8 +1288,11 @@ function itemIcons.onFrame()
       itemIcons.retire(slot,true)
     end
   end
-  itemIcons.snapshot()
   if not itemIcons.pending[itemIcons.next] then
+    -- Persist the in-memory slot map once after the final bounded batch.
+    -- Scanning the full pool after every frame batch repeats work while a
+    -- large chat row is still being measured.
+    itemIcons.snapshot()
     if base then pcall(function() base:Show(false) end) end
     unregisterItemIconFrame();itemIcons.pending={}
   end
@@ -4921,7 +4924,7 @@ local function dragTo(p)
     -- Record every size for drop, but bound live layout work during a burst.
     if drag.lastWidth==settings.windowWidth and drag.lastHeight==settings.windowHeight then return end
     local now=statusWallMs()
-    if now and drag.lastPaint and now>=drag.lastPaint and now-drag.lastPaint<50 then return end
+    if now and drag.lastPaint and now>=drag.lastPaint and now-drag.lastPaint<100 then return end
     drag.lastWidth,drag.lastHeight,drag.lastPaint=settings.windowWidth,settings.windowHeight,now
     render()
     return

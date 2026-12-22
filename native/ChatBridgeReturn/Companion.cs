@@ -279,11 +279,12 @@ public sealed partial class App : Form {
         var links=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,WrapContents=true,Margin=Padding.Empty};
         links.Controls.Add(ProjectLink("版本下载与完整记录 ↗",Distribution.ProjectUrl+"/releases","打开已发布版本下载与更新记录"));links.Controls.Add(ProjectLink("反馈问题与建议 ↗",Distribution.ProjectUrl+"/issues","打开项目问题反馈"));project.Controls.Add(links);
         var changes=Card(body,"本次更新 · "+Distribution.Version);
-        changes.Controls.Add(Muted("游戏顶栏可直接发言、清屏和收起。左键拖动顶栏即可移动窗口，在设置中可切换四套界面皮肤。"));
-        changes.Controls.Add(Muted("助手首页单独显示翻译进度和当前配置。各页面右上角都能最小化到托盘。"));
-        changes.Controls.Add(Muted("完善私聊会话与独立草稿，消息旁可展开原文、复制和查看玩家操作。"));
-        changes.Controls.Add(Muted("增加未读分隔与本人提及提示，保留频道和物品原生颜色。"));
-        changes.Controls.Add(Muted("改善历史工具窗口在窄尺寸下的筛选和操作布局；译文仍填入官方聊天栏，由自己核对并发送。"));
+        changes.Controls.Add(Muted("物品图标定位完成后再扫描并保存图标池状态，避免大消息处理中反复扫描。"));
+        changes.Controls.Add(Muted("窗口拉伸预览最多每 100 毫秒重排一次，松开时仍保留最后调整的尺寸。"));
+        changes.Controls.Add(Muted("聊天事件初始化异常在插件回调边界内处理，并记录脱敏事件诊断。"));
+        changes.Controls.Add(Muted("单帧物品图标定位继续限制在八个以内，避免大批量图标拖慢游戏帧率。"));
+        changes.Controls.Add(Muted("游戏时钟或消息时间未确认时显示“--ms”，避免把过期数据当作当前延迟。"));
+        changes.Controls.Add(Muted("译文仍填入官方聊天栏，由自己核对并发送。"));
         changes.Controls.Add(Muted("升级后请点击“开始翻译”更新两个插件，再重启游戏。"));
         aboutHistory=Expandable(body,"历史更新记录");
         string[] versions={
