@@ -2116,9 +2116,17 @@ function providerControl.noticeResolved()
 end
 local statusWidth=676
 local compactStatus=false
+local busy=false
 local function statusParts()
   local age=statusAgeMs()
   local fresh=age~=nil and age<=statusLeaseSeconds*1000
+  -- Slow imports can consume part of the lease before the snapshot is
+  -- visible. Allow that time (at most one watchdog) for a pending poll.
+  -- This is display-only: never extend a draft, clipboard or compose lease.
+  local syncing=not fresh and age~=nil and (busy or providerControl.refreshRetryPending)
+    and data.capture==true and data.assistantConnected==true and data.gameClockConfirmed==true
+    and safeInteger(data.gameHeartbeatAtMs,1) and statusInitialAge<=statusLeaseSeconds*1000
+    and age<=statusLeaseSeconds*1000+math.min(5000,statusInitialAge)
   -- Data polling is independent of UI work. A stale receipt is genuinely
   -- unconfirmed even while a settings card, editor or tooltip is open.
   local running=fresh and data.capture==true and data.assistantConnected==true
@@ -2126,13 +2134,13 @@ local function statusParts()
   -- ability to publish. It is not a failed game connection. Never promote a
   -- paused publication into an acknowledged connection, or hide stale data.
   local serviceNotice=(data.serviceState=="error" or data.serviceState=="warning") and statusBytes(data.serviceMessageGbk)~=nil
-  local mode=not fresh and bytes("C1ACBDD3CEB4C8B7C8CF")
+  local mode=syncing and bytes("D5FDD4DACDACB2BDD2EBCEC4") or not fresh and bytes("C1ACBDD3CEB4C8B7C8CF")
     or data.capture~=true and serviceNotice and bytes("B7ADD2EBD2D1D4DDCDA320A1A420B2E9BFB4B7FECEF1CCE1D0D1")
     or data.capture~=true and bytes("CEB4BFAAC6F4B7ADD2EB")
     or not running and bytes("B5C8B4FDD6FACAD6C1ACBDD3")
     or serviceNotice and bytes("D6FACAD6D2D1C1ACBDD320A1A420B7ADD2EBB7FECEF1CCE1D0D1") or bytes("D7D4B6AFB7ADD2EBD6D0")
   local serviceActive=fresh and serviceNotice and (data.capture~=true or running)
-  local color=serviceActive and "0xFFFFB45C" or running and "0xFF72D5A4" or "0xFFFF8787"
+  local color=(serviceActive or syncing) and "0xFFFFB45C" or running and "0xFF72D5A4" or "0xFFFF8787"
   if saveFailed then mode=bytes("C9E8D6C3B1A3B4E6CAA7B0DC");color="0xFFFFB45C" end
   local state=data.queueState
   if state~="idle" and state~="waiting" and state~="processing" and state~="paused" then state=data.capture and "idle" or "paused" end
@@ -2153,12 +2161,12 @@ local function statusParts()
     end
   end
   local providerLabel=bytes("B5B1C7B0B7ADD2EBA3BA")..(providerNames[settings.provider] or providerNames.mymemory)
-  local hint=bytes(dragAvailable and "416C74CDCFB6AFB1EACCE2" or "B1EACCE2CDCFB6AFD4DDB2BBBFC9D3C3")
+  local hint=bytes(dragAvailable and "D7F3BCFCCDCFB6AFB1EACCE2" or "B1EACCE2CDCFB6AFD4DDB2BBBFC9D3C3")
   if resizeAvailable then hint=hint.." | "..bytes("D3D2CFC2BDC7C0ADC9EC") end
   local first,firstRows=composeTextLines(mode.." | "..queueText.." | "..providerLabel,statusWidth,uiTextSize(12))
   local second,secondRows=composeTextLines(hint,statusWidth,uiTextSize(12))
   local showHint=not compactStatus or firstRows<=1
-  return first,firstRows,showHint and second or "",showHint and secondRows or 0,color,fresh,running,serviceActive,serviceNotice
+  return first,firstRows,showHint and second or "",showHint and secondRows or 0,color,fresh,running,serviceActive,serviceNotice,syncing
 end
 local lastStatusText,lastStatusColor,lastStatusFont=nil,nil,nil
 function providerControl.alert()
@@ -2173,7 +2181,7 @@ local function updateStatus(force)
     for line in (value.."\n"):gmatch("(.-)\n") do lines[#lines+1]=line end
     return lines
   end
-  local first,firstRows,hint,hintRows,color,fresh,online,serviceActive,serviceNotice=statusParts()
+  local first,firstRows,hint,hintRows,color,fresh,online,serviceActive,serviceNotice,syncing=statusParts()
   local firstLines=splitTextLines(first)
   local hintLines=hint~="" and splitTextLines(hint) or {}
   local lines={}
@@ -2195,12 +2203,14 @@ local function updateStatus(force)
   end
   if reader then
     reader.statusInlineVisible=inlineVisible
+    reader.updateLatency(online,syncing,force)
     if reader.tight and not settings.compact then
       -- Keep the service detail reachable even if its publication is stale.
       -- The red transport warning outlives the cached service explanation.
       local provider=providerControl.message()
       local caption,captionColor=bytes("CEB4C8B7C8CF"),"0xFFFF6666"
       if saveFailed then caption,captionColor=bytes("B1A3B4E6CAA7B0DC"),"0xFFFFB45C"
+      elseif syncing then caption,captionColor=bytes("CDACB2BDD6D0"),"0xFFFFD391"
       elseif provider or serviceNotice then
         caption=bytes("B7FECEF1CCE1D0D1")
         if provider or serviceActive then captionColor="0xFFFFD391" end
@@ -2213,6 +2223,7 @@ local function updateStatus(force)
     end
   end
   if changed then lastStatusText,lastStatusColor,lastStatusFont=text,color,font end
+  if reader and reader.dialog=="status" then reader.updateDetail(first,force) end
 end
 -- IDs-only state survives managed reloads without persisting private message text.
 reader={expandedOriginal={},unreadDividers={},unreadColor="0xFFFFD166",section="LB_Allods_ChatBridgeReader",seen={},seenOrder={},unread={},anchors={},filter="all",channelSet={},dialog=nil,selected=nil,query="",peer=nil,slots={},opacity=1,locked=false,restore=true,inputReady=false,notice="",currentOnly=false,currentSession=""}
@@ -2373,10 +2384,8 @@ function reader.fitCaption(value,width,font)
   end
   return value:sub(1,finish).."..."
 end
--- Estimate the delay between the newest captured chat event and the
--- helper-confirmed game-clock publication. This is intentionally labelled
--- as an estimate: it is a one-way queue age, not a network RTT measurement.
-function reader.latencyEstimate()
+-- Older helpers lack a heartbeat echo. Only those snapshots need a chat row.
+function reader.legacyLatency()
   if data.gameClockConfirmed~=true then
     reader.latencyRowKey=nil;reader.latencyValue=nil
     return nil
@@ -2398,11 +2407,82 @@ function reader.latencyEstimate()
   if latest<=0 then reader.latencyRowKey=nil;reader.latencyValue=nil;return nil end
   local rowKey=tostring(latestId or "")..":"..tostring(latest)
   if rowKey~=reader.latencyRowKey then reader.latencyRowKey=rowKey;reader.latencyValue=nil end
-  if published>=latest then
+  if not reader.latencyValue and published>=latest then
     local estimate=published-latest
     if estimate<=5000 then reader.latencyValue=math.floor(estimate+0.5) end
   end
   return reader.latencyValue
+end
+-- Measure game -> log -> helper -> feed -> game on one clock. Only a probe
+-- emitted by this VM can complete, once, on the first committed echo.
+do
+  local probes={}
+  local sample
+  function reader.heartbeat()
+    reader.lastHeartbeatTick=ticks
+    local now=statusWallMs()
+    if now and data.capture==true and probes[#probes]~=now then
+      -- The longest lease is 70s with a regular probe every five seconds.
+      if #probes>=16 then table.remove(probes,1) end
+      probes[#probes+1]=now
+    end
+    log("HEARTBEAT|"..tostring(data.revision).."|"..(data.capture==true and "1" or "0")
+      .."|"..(now and string.format("%.0f",now) or "0"))
+  end
+  function reader.receiveHeartbeat(restarted)
+    if restarted or data.capture~=true or data.assistantConnected~=true or data.gameClockConfirmed~=true then
+      probes={};sample=nil;return
+    end
+    local echo=data.gameHeartbeatAtMs
+    if not safeInteger(echo,1) or not statusLoadedWall or not statusInitialAge
+      or echo>statusClockPublishedAt or echo>statusLoadedWall then return end
+    for index=#probes,1,-1 do
+      if probes[index]==echo then
+        local elapsed=statusLoadedWall-echo
+        if elapsed<=statusLeaseSeconds*1000 then
+          sample={value=elapsed,received=statusLoadedWall,tick=ticks}
+        end
+        for _=1,index do table.remove(probes,1) end
+        return
+      end
+    end
+  end
+  function reader.updateLatency(online,syncing,force)
+    reader.sampleAge=nil
+    if data.gameHeartbeatAtMs==nil then reader.liveLatency,reader.previousLatency=nil,nil;return end
+    local value
+    if data.capture~=true then sample=nil;value=bytes("D2D1D4DDCDA3")
+    elseif not online and not syncing then sample=nil;value=bytes("B5C8B4FDCDACB2BD")
+    else
+      local now=sample and statusWallMs()
+      if sample and (ticks-sample.tick>statusLeaseSeconds or now and (now<sample.received
+        or now-sample.received>statusLeaseSeconds*1000)) then sample=nil end
+      if sample then reader.sampleAge=math.max(ticks-sample.tick,now and math.floor((now-sample.received)/1000) or 0) end
+      value=sample and sample.value or syncing and bytes("CDACB2BDD6D0") or bytes("B2E2C1BFD6D0")
+    end
+    local previous=syncing and sample~=nil or false
+    if value==reader.liveLatency and previous==reader.previousLatency then return end
+    reader.liveLatency,reader.previousLatency=value,previous
+    -- Full render draws these labels below. On idle echoes touch only the
+    -- caption, preserving the current page, item probes and editing controls.
+    if force then return end
+    if settings.compact then reader.drawCompactTitle(reader.compactUnread or 0)
+    elseif reader.tight and reader.dragSpan then reader.drawDragCaption(reader.dragLeft,reader.dragSpan) end
+  end
+end
+function reader.latencyText(style,reserve)
+  local value=reader.liveLatency
+  if reserve then value=70000 -- Longest possible sample with a 60s refresh.
+  elseif data.gameHeartbeatAtMs==nil then value=reader.legacyLatency() end
+  if type(value)=="string" then return value end
+  local numberText=value and tostring(value) or "--"
+  if style=="value" then return ((reader.previousLatency or reserve) and "~" or "")..numberText.."ms" end
+  if reader.previousLatency and not reserve then
+    if style=="short" then return bytes("C9CFB4CE")..numberText.."ms" end
+    return bytes("C9CFB4CECDACB2BDD1D3B3D9").." "..numberText.." ms"
+  end
+  if style=="short" then return bytes("D1D3B3D9")..numberText.."ms" end
+  return bytes("CDACB2BDD1D3B3D9").." "..numberText.." ms"
 end
 function reader.captionWidth(value,font,maxWidth)
   local units,at=0,1
@@ -2413,13 +2493,20 @@ function reader.captionWidth(value,font,maxWidth)
   return math.min(maxWidth,math.max(1,math.ceil(units*font)+16))
 end
 function reader.dragCaption(base,width,font)
-  local estimate=reader.latencyEstimate()
-  local latency=bytes("D3CECFB7D1D3B3D9B9C0CBE3").." "..(estimate and tostring(estimate) or "--").." ms"
+  local latency=reader.latencyText()
   local full=base.." | "..latency
-  local fittedFull=reader.fitCaption(full,width,font)
-  if fittedFull==full or reader.locked then return fittedFull end
+  if reader.fitCaption(full,width,font)==full then return full end
+  local short=reader.latencyText("short")
+  if reader.locked then
+    local locked=bytes("D2D1CBF8B6A8")
+    local hint=locked.." | "..short
+    if reader.fitCaption(hint,width,font)==hint then return hint end
+    -- The narrowest drag handle has room for two lines at the minimum font.
+    return locked.."\n"..reader.latencyText("value"),true
+  end
   if reader.fitCaption(latency,width,font)==latency then return latency end
-  return reader.fitCaption(base,width,font)
+  if reader.fitCaption(short,width,font)==short then return short end
+  return reader.latencyText("value")
 end
 function reader.composeContext(full)
   local selected=reader.conversations and reader.conversations.current()
@@ -2626,7 +2713,10 @@ function reader.migratePreviewAnchor(slot,state)
   migrate(reader.filteredAnchor);migrate(reader.returnView and reader.returnView.anchor)
   migrate(drag and drag.readerAnchor)
 end
-function reader.commitPreview()
+function reader.markUnread(id,row)
+  reader.unread[id]={channel=tonumber(row.channel) or -1,private=row.kind=="whisper" and row.direction~="out"}
+end
+function reader.commitPreview(trackArrivals)
   local state=reader.previewState;local changed=false
   if state.initialized and (state.publisher~=reader.previewPublication()
     or state.session~="" and state.session~=(reader.currentSession or "")) then
@@ -2650,12 +2740,22 @@ function reader.commitPreview()
   end
   table.sort(entries,function(a,b) if a.order~=b.order then return a.order<b.order end;return a.ordinal<b.ordinal end)
   local groupOrder,groups={},{}
+  local unreadChanged=false
   for _,entry in ipairs(entries) do
     local key=entry.source and ("s:"..entry.source) or ("r:"..entry.row.id)
     local group=groups[key]
-    if not group then group={key=key,source=entry.source,rows={}};groups[key]=group;groupOrder[#groupOrder+1]=group end
+    if not group then
+      group={key=key,source=entry.source,rows={}};groups[key]=group;groupOrder[#groupOrder+1]=group
+      -- The capture observer may have missed a source. Only new, confirmed
+      -- sources count here, never a second segment or a translation update.
+      if trackArrivals and entry.source and not state.byKey[key] and not cleared[entry.row.id]
+        and not reader.hiddenSource(entry.row) and reader.remember(entry.source) then
+        reader.markUnread(entry.source,entry.row);unreadChanged=true
+      end
+    end
     group.rows[#group.rows+1]=entry.row
   end
+  if unreadChanged then reader.save() end
   if reader.reconcilePreview(state,groupOrder) then changed=true end
   local savedClear=false
   for _,slot in ipairs(state.slots) do
@@ -2795,7 +2895,7 @@ do
   for index,row in ipairs(data.rows or {}) do
     local id=reader.source(row,index)
     if reader.remember(id) and reader.restored then
-      reader.unread[id]={channel=tonumber(row.channel) or -1,private=row.kind=="whisper" and row.direction~="out"};repaired=true
+      reader.markUnread(id,row);repaired=true
     end
   end
   -- Older builds hid rows without acknowledging their source unread IDs.
@@ -2901,32 +3001,37 @@ function reader.availableUnread()
   end
   return result
 end
-function reader.compactTitle(count)
+function reader.compactTitle(count,reserve)
   local state=data.serviceState
   local hasError=state=="error"
   local hasWarning=hasError or state=="warning" or settings.providerNotice~=nil
   local text,color
   if count>0 then
     text=bytes("D0C2CFFBCFA2A3BA")..count
-    if hasError then text=text.." "..bytes("B7ADD2EBB7FECEF1D0E8B4A6C0ED")
-    elseif hasWarning then text=text.." "..bytes("B7ADD2EBB7FECEF1CCE1D0D1") end
+    if hasError then text=text.." "..bytes("D2ECB3A3")
+    elseif hasWarning then text=text.." "..bytes("CCE1D0D1") end
     color=hasWarning and "0xFFFFD391" or reader.unreadColor
   elseif hasError then text,color=bytes("B7ADD2EBB7FECEF1D0E8B4A6C0ED"),"0xFFFFD391"
   elseif hasWarning then text,color=bytes("B7ADD2EBB7FECEF1CCE1D0D1"),"0xFFFFD391"
   elseif providerControl.request then text,color=bytes("B7ADD2EBC7D0BBBBD6D0"),uiColors().accent
   else text,color=bytes("D0C2CFFBCFA2A3BA").."0",uiColors().accent
   end
-  local estimate=reader.latencyEstimate()
-  text=text.." "..bytes("D1D3B3D9")..(estimate and tostring(estimate) or "--").."ms"
+  text=text.." "..reader.latencyText(hasWarning and "value" or "short",reserve)
   return text,color
+end
+function reader.drawCompactTitle(count)
+  reader.compactUnread=count
+  local text,color=reader.compactTitle(count)
+  label("Title",text,count>=100 and 14 or 16,color)
 end
 function reader.badge()
   local available=reader.availableUnread();local count,private=#available,0
   for _,value in ipairs(available) do if value.private then private=private+1 end end
   local text=bytes("D0C2CFFBCFA2A3BA")..count
-  button("ReaderUnread",text,not settings.compact and not settingsOpen and not reader.dialog,
+  button("ReaderUnread",text,not settings.compact and not settingsOpen and not reader.dialog
+    and not (reader.hudActive and (reader.hudHideUnread or count==0)),
     count>0 and reader.unreadColor or "0xFFB1C4D6")
-  if settings.compact then local compactText,compactColor=reader.compactTitle(count);label("Title",compactText,16,compactColor) end
+  if settings.compact then reader.drawCompactTitle(count) end
   return count,private
 end
 function reader.live(value)
@@ -2937,7 +3042,7 @@ function reader.live(value)
   local isNew=reader.remember(value.id)
   reader.observePreview(value,isNew)
   if isNew then
-    reader.unread[value.id]={channel=tonumber(value.channel) or -1,private=value.kind=="whisper" and value.direction~="out"}
+    reader.markUnread(value.id,value)
     reader.save();reader.badge()
   end
   if sessionChanged then itemIcons.safeCall("reset",itemIcons.reset,reader.currentSession);reader.previewDirty=true end
@@ -3054,9 +3159,28 @@ end
 function reader.restorePosition(pieces)
   if not reader.restore then return end
   reader.restore=false;local anchor=(reader.query~="" or reader.peer) and reader.filteredAnchor or reader.anchors[reader.key()]
+  local unreadTarget=reader.unreadTarget;reader.unreadTarget=nil
   if anchor and reader.resolveAnchor then anchor.id=reader.resolveAnchor(anchor.id) end
   if anchor and not anchor.latest and reader.validId(anchor.id) then
-    for index,piece in ipairs(pieces) do if piece.readerId==anchor.id and (piece.readerPart or 1)>=(anchor.part or 1) then pageStart=index;scrollOffset=0;return end end
+    for index,piece in ipairs(pieces) do
+      if piece.readerId==anchor.id and (piece.readerPart or 1)>=(anchor.part or 1) then
+        pageStart=index;scrollOffset=0
+        if unreadTarget==anchor.id then
+          -- Keep as much of a wrapped sender as fits with the first body.
+          for pos=index,#pieces do
+            if pieces[pos].readerId~=anchor.id then break end
+            if pieces[pos].readerBody then
+              pageStart=math.max(index,pos-pageRows+1)
+              break
+            end
+          end
+          -- A short unread tail fits on the last full screen. Use normal
+          -- bottom scrolling there, leaving explicit history anchors exact.
+          if pageStart>=maxScrollOffset+1 then pageStart=nil end
+        end
+        return
+      end
+    end
     if #pieces>0 then pageStart=1;scrollOffset=0 end
   end
 end
@@ -3241,6 +3365,49 @@ function reader.closeDialog()
   if reader.statusReturn then compose.open=reader.statusReturn.compose;settingsOpen=reader.statusReturn.settings;reader.statusReturn=nil;saveCompose() end
   render()
 end
+function reader.wrapHint(hint,width,limit)
+  local wrapped,rows=composeTextLines(hint,width,uiTextSize(12))
+  if rows<=limit then return wrapped,rows end
+  local lines={}
+  for line in (wrapped.."\n"):gmatch("(.-)\n") do
+    lines[#lines+1]=line
+    if #lines==limit then break end
+  end
+  return table.concat(lines,"\n").."...",limit
+end
+function reader.updateDetail(first,force)
+  local live=first:gsub("\n","")
+  local detail=bytes("C1C4CCECB7ADD2EB").." v"..ADDON_VERSION.." | "..lastStatusText:gsub("\n"," | ")
+  if data.gameHeartbeatAtMs~=nil then
+    local latency=reader.latencyText()
+    detail=detail.." | "..latency
+    if reader.sampleAge then
+      latency=latency.." ("..(reader.sampleAge==0 and bytes("B8D5B8FCD0C2") or reader.sampleAge..bytes("20C3EBC7B0B2E2B5C3"))..")"
+    end
+    live=latency.." | "..live
+  end
+  local alert=providerControl.alert()
+  if alert then live=live.." | "..alert;detail=detail.." | "..alert end
+  if reader.statusReturn and reader.statusReturn.help then
+    local help=bytes("B0B4D7A1D7F3BCFCCDCFB6AFB1EACCE2A3ACCDCFD3D2CFC2BDC7CBF5B7C5A1A3B9F6C2D6E4AFC0C0CFFBCFA2A1A3CBF8B6A8BAF3BFC9B4D3B8FCB6E0BDE2CBF8A1A3C7E5C6C1BDF6D2FEB2D8B5B1C7B0C9B8D1A1B7B6CEA7A1A3")
+    live=live.." | "..help;detail=detail.." | "..help
+  end
+  -- The hint stays live while the player selects text in the copy field.
+  -- Only the status dialog owns these two widgets during a timer update.
+  if not force and live~=reader.statusHint and reader.statusHintWidth then
+    local wrapped=reader.wrapHint(live,reader.statusHintWidth,reader.statusHintRows)
+    label("ReaderHint",wrapped,12,uiColors().muted)
+  end
+  reader.statusHint=live
+  if not reader.inputReady then reader.inputValue=detail
+  elseif detail~=reader.inputValue then
+    local input=child("ReaderInput")
+    pcall(function()
+      if type(input.IsFocused)=="function" and input:IsFocused() then return end
+      if input:SetText(ws(detail))~=false then reader.inputValue=detail end
+    end)
+  end
+end
 function reader.rememberReturnView()
   if not reader.returnView then
     reader.returnView={view=settings.view,filter=reader.filter,currentOnly=reader.currentOnly,
@@ -3291,11 +3458,8 @@ function reader.handle(name)
   end
   if name=="ReaderStatus" or name=="ReaderHelp" then
     reader.statusReturn=reader.statusReturn or {compose=compose.open,settings=settingsOpen}
-    local detail=bytes("C1C4CCECB7ADD2EB").." v"..ADDON_VERSION
-    if type(lastStatusText)=="string" and lastStatusText~="" then detail=detail.." | "..lastStatusText:gsub("\n"," | ") end
-    local alert=providerControl.alert();if alert then detail=detail.." | "..alert end
-    if name=="ReaderHelp" then detail=detail.." | "..bytes("B0B4D7A120416C7420BACDD7F3BCFCCDCFB6AFB6A5C0B8CCE1CABEA3ACCDCFD3D2CFC2BDC7CBF5B7C5A1A3B9F6C2D6E4AFC0C0CFFBCFA2A1A3CBF8B6A8BAF3BFC9B4D3B8FCB6E0BDE2CBF8A1A3C7E5C6C1BDF6D2FEB2D8B5B1C7B0C9B8D1A1B7B6CEA7A3ACB2BBC9BEB3FDC8D5D6BEA1A3") end
-    reader.open("status",nil,detail);return true
+    reader.statusReturn.help=name=="ReaderHelp"
+    reader.open("status");return true
   end
   if name=="ReaderReset" or name=="ViewAll" and (reader.query~="" or reader.peer or reader.filter=="custom" or reader.currentOnly) then
     reader.leaveExploration();return true
@@ -3326,9 +3490,9 @@ function reader.handle(name)
       local channel=tonumber(target.row.channel) or -1
       -- Reveal the first unread body, including routine/combat views.
       if not include(channel) then settings.view=messageGroup(channel) end
-      reader.anchors[reader.key()]={latest=false,id=rowId(target.row,target.index),part=1}
-      local targetSource=reader.source(target.row,target.index)
-      if targetSource then reader.unread[targetSource]=nil end
+      reader.unreadTarget=rowId(target.row,target.index)
+      reader.anchors[reader.key()]={latest=false,id=reader.unreadTarget,part=1}
+      -- Only reader.position can acknowledge bodies after a successful paint.
       reader.restore=true
     end
     page=nil;pageStart=nil;scrollOffset=0
@@ -3389,9 +3553,21 @@ function reader.handle(name)
   end
   return name:match("^Reader")~=nil
 end
+function reader.drawDragCaption(left,span)
+  reader.dragLeft,reader.dragSpan=left,span
+  local colors=uiColors()
+  local size=uiFont(10,11)
+  local available=math.max(1,span)
+  local base=reader.locked and bytes("D2D1CBF8B6A820A1A420B8FCB6E0BDE2CBF8") or bytes("B0B4D7A1D7F3BCFCCDCFB6AF")
+  local text,stacked=reader.dragCaption(base,available,size)
+  local caption=stacked and available or reader.captionWidth(text,size,available)
+  local top=stacked and 4 or reader.hudRowY==20 and 2 or 4+math.floor((30-size-3)/2)
+  label("BrandSubtitle",text,10,reader.locked and colors.accent or colors.muted)
+  place(child("BrandSubtitle"),(left+math.floor((span-caption)/2))/layoutScale,top/layoutScale,caption/layoutScale,(stacked and 30 or size+4)/layoutScale)
+end
 -- Work in final pixels. Both groups keep stable slots even when the unread
 -- badge is hidden or the status changes from two to four characters.
-function reader.drawHeader(actualWidth,header,colors)
+function reader.drawHeader(actualWidth,header)
   local scale=layoutScale
   local narrow=actualWidth<530
   local inset=narrow and 6 or 12
@@ -3410,37 +3586,36 @@ function reader.drawHeader(actualWidth,header,colors)
   local moreX=compactX-gap-more
   local clearX=moreX-gap-cell
   if reader.hudActive then
-    local hudRowY=20/scale;local hudRowH=28/scale
+    local split=reader.hudRowY>20
+    local hudRowY=reader.hudRowY/scale;local hudRowH=28/scale
     local function hudSlot(name,x,w) place(child(name),x/scale,hudRowY,w/scale,hudRowH) end
-    local hudStatus=narrow and 74 or 86
+    local hudStatus=math.max(narrow and 74 or 86,4*font+8)
     local unreadCount=#reader.availableUnread()
     reader.hudHideUnread=unreadCount==0
     local hudUnread=unreadCount>0 and math.max(narrow and 62 or 74,unread) or 0
-    local hudCell=narrow and 36 or 44
+    local hudCell=math.max(narrow and 38 or 44,2*flatFont+8)
     local hudSpeak=narrow and 38 or 48
-    local hudMore=math.max(hudCell,(reader.storageOk==false and 3 or 2)*flatFont+6)
+    local hudMore=math.max(hudCell,(reader.storageOk==false and 3 or 2)*flatFont+8)
     compactX=actualWidth-inset-hudCell
     moreX=compactX-gap-hudMore
     clearX=moreX-gap-hudCell
     local hudSpeakX=clearX-gap-hudSpeak
-    hudSlot("ReaderStatus",inset,hudStatus)
-    hudSlot("ReaderUnread",inset+hudStatus+gap,math.max(1,hudUnread))
+    local statusY=split and 2/scale or hudRowY
+    place(child("ReaderStatus"),inset/scale,statusY,hudStatus/scale,hudRowH)
+    place(child("ReaderUnread"),(inset+hudStatus+gap)/scale,statusY,math.max(1,hudUnread)/scale,hudRowH)
     hudSlot("Compose",hudSpeakX,hudSpeak);hudSlot("Clear",clearX,hudCell);hudSlot("ReaderTools",moreX,hudMore);hudSlot("Compact",compactX,hudCell)
     button("Compose",bytes(compose.open and "B9D8B1D5" or "B7A2D1D4"),true)
     button("Clear",bytes("C7E5C6C1"),not reader.dialog or reader.dialog=="tools")
-    local midLeft=inset+hudStatus+gap+(hudUnread>0 and hudUnread+gap or 0)
+    -- In a narrow HUD the status and unread buttons share the drag strip.
+    -- Reserve their space before sizing the four shortcuts, even at 3 digits.
+    local afterStatus=inset+hudStatus+gap+(hudUnread>0 and hudUnread+gap or 0)
+    local midLeft=split and inset or afterStatus
     local midRight=hudSpeakX-gap
-    reader.hudMidX=midLeft/scale;reader.hudMidW=math.max(80/scale,(midRight-midLeft)/scale)
-    -- Dedicated full-width top drag strip so HUD mode is always draggable
-    -- even when the merged button row below is completely full.
-    place(child("DragHandle"),inset/scale,2/scale,(actualWidth-2*inset)/scale,16/scale)
-    local size=uiFont(10,11)
-    local available=math.max(1,actualWidth-2*inset)
-    local base=reader.locked and bytes("D2D1CBF8B6A820A1A420B8FCB6E0BDE2CBF8") or bytes("B0B4D7A1D7F3BCFCCDCFB6AF")
-    local text=reader.dragCaption(base,available,size)
-    local caption=reader.captionWidth(text,size,available)
-    label("BrandSubtitle",text,10,reader.locked and colors.accent or colors.muted)
-    place(child("BrandSubtitle"),(inset+math.floor((actualWidth-2*inset-caption)/2))/scale,2/scale,caption/scale,(size+4)/scale)
+    reader.hudMidX=midLeft/scale;reader.hudMidW=(midRight-midLeft)/scale
+    local left=split and afterStatus or inset
+    local span=actualWidth-inset-left
+    place(child("DragHandle"),left/scale,2/scale,span/scale,(reader.hudRowY-4)/scale)
+    reader.drawDragCaption(left,span)
     return
   end
   reader.hudHideUnread=false
@@ -3452,13 +3627,7 @@ function reader.drawHeader(actualWidth,header,colors)
   local span=clearX-gap-left
   slot("DragHandle",left,span)
   -- BrandSubtitle is input-transparent over the drag handle.
-  local size=uiFont(10,11)
-  local available=math.max(1,span)
-  local base=reader.locked and bytes("D2D1CBF8B6A820A1A420B8FCB6E0BDE2CBF8") or bytes("B0B4D7A1D7F3BCFCCDCFB6AF")
-  local text=reader.dragCaption(base,available,size)
-  local caption=reader.captionWidth(text,size,available)
-  label("BrandSubtitle",text,10,reader.locked and colors.accent or colors.muted)
-  place(child("BrandSubtitle"),(left+math.floor((span-caption)/2))/scale,(4+math.floor((30-size-3)/2))/scale,caption/scale,(size+4)/scale)
+  reader.drawDragCaption(left,span)
 end
 function reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
   local visible=not settingsOpen and not reader.dialog and not settings.compact
@@ -3483,17 +3652,18 @@ function reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
   if reader.tight then
     local advanced=reader.query~="" or reader.peer~=nil or reader.filter=="custom" or reader.currentOnly or settings.view~="all" and settings.view~="players"
     if reader.hudActive and reader.hudMidX and reader.hudMidW then
-      toolY=20/layoutScale
+      toolY=reader.hudRowY/layoutScale
       local hudRowH=28/layoutScale
       local hudGap=3/layoutScale
-      local cell=math.max(24/layoutScale,(reader.hudMidW-3*hudGap)/4)
+      local extra=advanced and 2*font or 0
+      local cell=(reader.hudMidW-3*hudGap-extra)/4
       for index,name in ipairs(shortcuts) do
-        shortcutX[index]=reader.hudMidX+(index-1)*(cell+hudGap);shortcutWidths[index]=cell
+        shortcutX[index]=reader.hudMidX+(index-1)*(cell+hudGap)+(index>1 and extra or 0);shortcutWidths[index]=cell
         place(child(name),shortcutX[index],toolY,cell,hudRowH)
         button(name,nil,visible and index~=1)
       end
-      place(child("ViewAll"),shortcutX[1],toolY,cell,hudRowH);button("ViewAll",bytes(advanced and "CDCBB3F6C9B8D1A1" or "D7DBBACF"),visible)
-      if reader.hudHideUnread then local u=child("ReaderUnread");if u then u:Show(false) end end
+      shortcutWidths[1]=cell+extra
+      place(child("ViewAll"),shortcutX[1],toolY,cell+extra,hudRowH);button("ViewAll",bytes(advanced and "CDCBB3F6C9B8D1A1" or "D7DBBACF"),visible)
     elseif reader.railActive then
       local railX=10/layoutScale;local railW=60/layoutScale;local railH=28/layoutScale;local railStep=34/layoutScale
       toolY=44/layoutScale
@@ -3647,7 +3817,7 @@ function reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
   local actions={}
   local function action(name,text) actions[#actions+1]={name=name,text=text} end
   local hasInput=reader.dialog=="search" or reader.dialog=="channels" or reader.dialog=="copy" or reader.dialog=="medal" or reader.dialog=="status"
-  if reader.dialog=="status" then hint=reader.inputValue or ""
+  if reader.dialog=="status" then hint=reader.statusHint or ""
   elseif reader.dialog=="search" or reader.dialog=="channels" then action("ReaderApply",bytes("D3A6D3C3"))
   elseif reader.dialog=="tools" then
     action("ReaderConversations",bytes("CBBDC1C4BBE1BBB0"))
@@ -3676,10 +3846,10 @@ function reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
   local hintTop=y+titleHeight+gap
   local hintLineHeight=(uiFont(12)+4)/scale
   local maxHintRows=math.max(1,math.floor((height-closeInset-hintTop-reserved)/hintLineHeight))
-  local wrapped,hintRows=composeTextLines(hint,width-56,uiTextSize(12))
-  if hintRows>maxHintRows then
-    local lines={};for line in (wrapped.."\n"):gmatch("(.-)\n") do if #lines<maxHintRows then lines[#lines+1]=line end end
-    lines[#lines]=lines[#lines].."...";wrapped=table.concat(lines,"\n");hintRows=maxHintRows
+  local wrapped,hintRows=reader.wrapHint(hint,width-56,maxHintRows)
+  if reader.dialog=="status" then
+    hintRows=math.min(maxHintRows,math.max(3,hintRows))
+    reader.statusHintWidth=width-56;reader.statusHintRows=hintRows
   end
   label("ReaderHint",wrapped,12,reader.notice~="" and "0xFFFFCF89" or colors.muted);place(child("ReaderHint"),28,hintTop,width-56,hintRows*hintLineHeight)
   local actionY=hintTop+hintRows*hintLineHeight+gap
@@ -3807,6 +3977,7 @@ render=function()
   -- All frame sizes share the same two-row navigation.
   reader.tight=reader.features.tightLayout==true
   reader.hudActive=settings.skin=="hud" and reader.tight and not settings.compact and not settingsOpen and not reader.dialog and actualWidth>=420
+  reader.hudRowY=reader.hudActive and (actualWidth<640 and 32 or 20) or nil
   reader.railActive=settings.skin=="rail" and reader.tight and not settings.compact and not settingsOpen and not reader.dialog and actualWidth>=480
   reader.hudMidX=nil;reader.hudMidW=nil
   -- Narrow reading spends less height on navigation, never on smaller text.
@@ -3890,7 +4061,7 @@ render=function()
   local menuBottom=settingsLayout.menuBottom
   local barRowHeight=math.max(30,30/layoutScale)
   local filterReserve=settingsOpen and 0 or (reader.hudActive or reader.railActive) and 0 or reader.tight and 36/layoutScale or 2*barRowHeight+(compactStatus and 14 or 22)/layoutScale-2
-  local contentY=settingsOpen and settingsLayout.contentY or reader.hudActive and 52/layoutScale or reader.railActive and 40/layoutScale or reader.tight and 46/layoutScale+barRowHeight or 60+serviceReserve+filterReserve
+  local contentY=settingsOpen and settingsLayout.contentY or reader.hudActive and (reader.hudRowY+32)/layoutScale or reader.railActive and 40/layoutScale or reader.tight and 46/layoutScale+barRowHeight or 60+serviceReserve+filterReserve
   local requestedHeight=customSize and number(settings.windowHeight,300,160*layoutScale,space.fullVirtualSizeY)/layoutScale
     or availableHeight
   local minimumHeight=contentY+2*textLineHeight+footerReserve+composeReserve
@@ -4061,13 +4232,9 @@ render=function()
     -- The collapsed strip has its own readable, content-sized geometry.
     -- Keep the expanded dimensions in settings for the next restore.
     layoutScale=1
-    local caption=reader.compactTitle(#reader.availableUnread())
-    local units,index=0,1
-    while index<=#caption do
-      local length,advance=entryCharacter(caption,index)
-      units=units+advance;index=index+length
-    end
-    width=math.min(availableWidth,360,math.max(208,math.ceil(units*uiFont(16)*0.6)+108))
+    -- Idle echoes only change the text. Reserve all five digits up front.
+    local caption=reader.compactTitle(#reader.availableUnread(),true)
+    width=math.min(availableWidth,reader.captionWidth(caption,uiFont(16),260)+100)
     actualWidth=width;height=40
   end
   local actualHeight=math.floor(height*layoutScale+0.5)
@@ -4121,8 +4288,7 @@ render=function()
   place(child("Compact"),compactX,header.actionY,compactWidth,header.height);button("Compact",settings.compact and bytes("D5B9BFAA") or bytes("CAD5C6F0"),true)
   local colors=uiColors()
   local titleText=bytes("C1C4CCECB7ADD2EB").." v"..ADDON_VERSION;local titleColor=colors.accent
-  if settings.compact then titleText,titleColor=reader.compactTitle(#reader.availableUnread()) end
-  label("Title",titleText,16,titleColor)
+  if not settings.compact then label("Title",titleText,16,titleColor) end
   place(child("Title"),header.titleX,4,math.max(1,(header.narrow and width-12 or unreadX-12)-header.titleX),header.titleHeight)
   label("BrandGlyph",bytes("D2EB"),17,colors.accent)
   place(child("BrandGlyph"),12,5,header.glyphSize,header.glyphSize)
@@ -4376,10 +4542,10 @@ render=function()
   local gripText=child("ResizeGrip");if gripText then gripText:Show(resizeAvailable) end
   if reader.tight and not settings.compact then
     for _,name in ipairs({"Title","BrandGlyph","BrandSubtitle","Status","Status2","Status3","Status4","Status5","Status6","Status7","Status8","ServiceAlert","Settings","ViewPlayers","ViewSystem","ViewNpc","ViewCombat","ActiveViewTab"}) do local w=child(name);if w then w:Show(false) end end
-    themedPanels("HeaderPanel",8/layoutScale,2/layoutScale,width-16/layoutScale,(reader.hudActive and 48 or 34)/layoutScale,true)
+    themedPanels("HeaderPanel",8/layoutScale,2/layoutScale,width-16/layoutScale,(reader.hudActive and reader.hudRowY+28 or 34)/layoutScale,true)
     themedPanels("BrandPanel",0,0,1,1,false)
     themedPanels("FilterPanel",8/layoutScale,38/layoutScale,width-16/layoutScale,36/layoutScale,not settingsOpen and not reader.dialog and not reader.hudActive and not reader.railActive)
-    reader.drawHeader(actualWidth,header,colors)
+    reader.drawHeader(actualWidth,header)
   else button("ReaderStatus",nil,false) end
   local function showSkin(name,x,y,w,h,visible)
     local panel=child(name)
@@ -4391,7 +4557,7 @@ render=function()
   showSkin("SkinObsidianBar",8/layoutScale,38/layoutScale,width-16/layoutScale,34/layoutScale,settings.skin=="obsidian" and reader.tight and not settings.compact and not settingsOpen and not reader.dialog)
   showSkin("SkinGildedBar",8/layoutScale,2/layoutScale,width-16/layoutScale,34/layoutScale,settings.skin=="gilded" and reader.tight and not settings.compact)
   showSkin("SkinRailBar",6/layoutScale,38/layoutScale,68/layoutScale,railH,reader.railActive)
-  showSkin("SkinDividerH",10/layoutScale,reader.hudActive and 50/layoutScale or reader.railActive and 36/layoutScale or 37/layoutScale,width-20/layoutScale,1/layoutScale,reader.tight and not settings.compact and not settingsOpen and not reader.dialog)
+  showSkin("SkinDividerH",10/layoutScale,reader.hudActive and (reader.hudRowY+30)/layoutScale or reader.railActive and 36/layoutScale or 37/layoutScale,width-20/layoutScale,1/layoutScale,reader.tight and not settings.compact and not settingsOpen and not reader.dialog)
   showSkin("SkinDividerV",76/layoutScale,38/layoutScale,1/layoutScale,railH,reader.railActive)
   reader.draw(width,height,serviceReserve,contentY,themedPanels,colors)
   mainForm:Show(true)
@@ -4428,10 +4594,10 @@ render=function()
   end
   log("RENDER|"..tostring(data.revision).."|"..tostring(#(data.rows or {})))
 end
-local busy=false
 -- Only this formless companion is reloaded. The main form, capture VM,
 -- reader controls and native textures retain their original owners.
 local feed={name="UserAddon/LB_Allods_ChatBridgeFeed",event="SCRIPT_LB_CHATBRIDGE_DATA",stage=nil}
+feed.quickConfirm=data.capture==true and data.gameHeartbeatAtMs~=nil
 function feed.validRevision(value)
   return type(value)=="string" and #value>=1 and #value<=80 and value:match("^[%w_-]+$")~=nil
 end
@@ -4531,22 +4697,36 @@ function feed.apply(snapshot)
   if rowsChanged then reader.restore=true end
   -- Finish undecided captures under their old privacy flag and publisher.
   -- A helper replacement must not relabel messages observed by the old one.
-  if (data.capture==true)~=(snapshot.capture==true) or data.publicationSession~=snapshot.publicationSession then
+  local restarted=(data.capture==true)~=(snapshot.capture==true) or data.publicationSession~=snapshot.publicationSession
+  feed.quickConfirm=snapshot.capture==true and snapshot.assistantConnected==false
+    and snapshot.gameHeartbeatAtMs~=nil and (restarted or data.assistantConnected==true)
+  -- The first echo cannot be in a file read before this probe reaches the
+  -- helper. Give it one normal short interval after the handshake commits.
+  if feed.quickConfirm then refreshElapsed=0 end
+  if restarted then
     local flush=rawget(_G,"CBReturnFlushCapture")
     if type(flush)=="function" then feed.safeTick("CAPTURE_BOUNDARY",flush) end
   end
   -- Capture and display close over this exact table; never replace it.
   for key in pairs(data) do data[key]=nil end
   for key,value in pairs(snapshot) do data[key]=value end
+  -- Acknowledge delivery even when nobody is chatting. Waiting for the next
+  -- periodic heartbeat can exceed the lease on a slow, multi-part import.
+  local report=rawget(_G,"CBReturnReportSession")
+  if type(report)=="function" then feed.safeTick("SESSION",report) end
   refreshSeconds=math.floor(number(data.refreshSeconds,3,2,60))
   MAX_CLEARED_IDS=math.max(160,math.min(640,(tonumber(data.historyLimit) or 80)*2))
   if feed.remoteSettings() then repaint=true end
   providerControl.anchorStatus()
+  reader.receiveHeartbeat(restarted)
+  -- A new helper or a lost receipt needs a fresh probe as soon as its
+  -- snapshot commits, independently of the next five-second timer boundary.
+  if data.capture==true and (restarted or data.assistantConnected==false) then reader.heartbeat() end
   if providerControl.sync() then repaint=true end
   if reader.syncClipboard() then repaint=true end
   if compose.sync() then repaint=true end
   if reader.updateSession() then itemIcons.safeCall("reset",itemIcons.reset,reader.currentSession);repaint=true end
-  if type(reader.commitPreview)=="function" and reader.commitPreview() then repaint=true end
+  if reader.commitPreview(rowsChanged and not restarted and data.capture==true) then repaint=true end
   applyDraft()
   if repaint then feed.renderPending=true end
   -- A resize/tooltip may defer painting, never the heartbeat, capture flag,
@@ -4603,6 +4783,7 @@ function feed.received(event)
       or not feed.integer(message.rowCount,0,640) or not feed.integer(message.parts,minimumParts,message.rowCount) then return end
     if meta.publicationSession~=message.publicationSession or meta.publicationSequence~=message.publicationSequence
       or not feed.canStart(meta) then return end
+    if not feed.stage or feed.stage.revision~=message.revision then providerControl.reloadElapsed=0 end
     feed.stage={revision=message.revision,meta=meta,rows={},count=message.rowCount,parts=message.parts,
       nextRow=1,receivedParts=0,strings=budget.strings,started=ticks}
     return
@@ -4630,12 +4811,15 @@ function feed.received(event)
     if stage.strings>260000 then feed.stage=nil;return end
     for index=1,count do stage.rows[stage.nextRow]=rows[index];stage.nextRow=stage.nextRow+1 end
     stage.receivedParts=stage.receivedParts+1
+    providerControl.reloadElapsed=0
   elseif message.phase=="commit" then
     if message.rowCount~=stage.count or message.parts~=stage.parts or stage.receivedParts~=stage.parts
       or stage.nextRow~=stage.count+1 then feed.stage=nil;return end
-    feed.stage=nil;stage.meta.rows=stage.rows;feed.retryAt=nil
+    feed.stage=nil;stage.meta.rows=stage.rows;feed.retryAt=nil;feed.waitingState=false
     busy=false;providerControl.reloadElapsed=0;providerControl.reloadAttempts=0
-    providerControl.refreshRetryPending=false;refreshElapsed=0
+    -- refresh() started the poll clock. Keep the time spent transferring
+    -- parts, including when the same publication is delivered twice.
+    providerControl.refreshRetryPending=false
     if feed.ordered(data) then
       if data.publicationSession~=stage.meta.publicationSession then feed.retired[data.publicationSession]=true
       elseif data.publicationSequence==stage.meta.publicationSequence then
@@ -4713,7 +4897,7 @@ function feed.stateChanged(event)
 end
 local function refresh(manual)
   if busy then return end
-  feed.idle=false
+  feed.idle=false;feed.quickConfirm=false
   if manual then providerControl.reloadAttempts=0;feed.retryAt=nil end
   providerControl.refreshRetryPending=false;providerControl.reloadElapsed=0;refreshElapsed=0
   itemIcons.safeCall("persist",itemIcons.persist)
@@ -4972,11 +5156,6 @@ local function enableDragging()
   common.RegisterEventHandler(dragCancel,"EVENT_DND_DRAG_CANCELLED")
   common.RegisterEventHandler(resolutionChanged,"EVENT_POS_CONVERTER_CHANGED")
 end
-local function heartbeat()
-  local now=statusWallMs()
-  log("HEARTBEAT|"..tostring(data.revision).."|"..(data.capture==true and "1" or "0")
-    .."|"..(now and string.format("%.0f",now) or "0"))
-end
 local function reportItemIconFrame()
   -- Formatting/log writes stay outside the bounded EVENT_WIDGETS_FRAME work.
   if itemDiag.geometryLines then
@@ -4994,26 +5173,37 @@ local function reportItemIconFrame()
     .."|bounds="..itemDiag.frameBoundsSkip
     .."|errors="..itemDiag.frameErrors)
 end
-local function timer()
+function feed.advance(event)
+  -- Loading screens can suspend the timer. Account for the elapsed time once
+  -- and perform at most one poll and one scheduled heartbeat on return.
+  local elapsed=type(event)=="table" and event.elapsedMs
+  local step=safeInteger(elapsed,1) and math.max(1,math.floor(elapsed/1000+0.5)) or 1
+  ticks=ticks+step
+  refreshElapsed=refreshElapsed+step
+  if feed.stage and ticks-feed.stage.started>10 then feed.stage=nil end
+  if busy then
+    providerControl.reloadElapsed=providerControl.reloadElapsed+step
+    -- The largest valid feed takes two timer callbacks after startup. Watch
+    -- for progress independently of the user's normal polling interval.
+    if providerControl.reloadElapsed>=5 then
+      busy=false;feed.stage=nil;log("REFRESH_RETRY|feed_not_observed")
+      if providerControl.reloadAttempts<2 then providerControl.refreshRetryPending=true
+      else feed.retryAt=ticks+15 end
+    end
+  end
+  if feed.retryAt and ticks>=feed.retryAt then
+    -- Allow one more automatic attempt per cooldown until a commit succeeds.
+    feed.retryAt=nil;providerControl.reloadAttempts=1;refreshElapsed=refreshSeconds
+  end
+  if ticks-(reader.lastHeartbeatTick or 0)>=5 then reader.heartbeat() end
+end
+local function timer(event)
   -- A failed capture/UI callback must never starve the data transport.
   feed.safeTick("ICON",reportItemIconFrame)
   if CBReturnCaptureTick then feed.safeTick("CAPTURE",CBReturnCaptureTick) end
   feed.safeTick("DRAFT",applyDraft)
-  ticks=ticks+1;refreshElapsed=refreshElapsed+1
+  feed.advance(event)
   if feed.renderPending then feed.safeTick("PAINT",feed.paint) end
-  if feed.stage and ticks-feed.stage.started>10 then feed.stage=nil end
-  -- A stalled data transaction never clears the currently displayed window.
-  -- Release the guard after a bounded wait so a later feed can recover.
-  if busy then providerControl.reloadElapsed=(providerControl.reloadElapsed or 0)+1
-  else providerControl.reloadElapsed=0 end
-  if busy and providerControl.reloadElapsed>=math.max(10,refreshSeconds*4) then
-    busy=false;providerControl.reloadElapsed=0;log("REFRESH_RETRY|feed_not_observed")
-    if (providerControl.reloadAttempts or 0)<2 then providerControl.refreshRetryPending=true
-    else feed.retryAt=ticks+15 end
-  end
-  if feed.retryAt and ticks>=feed.retryAt then
-    feed.retryAt=nil;providerControl.reloadAttempts=0
-  end
   feed.safeTick("UI",function()
     if providerControl.request then
       providerControl.request.elapsed=(providerControl.request.elapsed or 0)+1
@@ -5038,18 +5228,22 @@ local function timer()
       if reader.syncClipboard() then render() end
     end
   end)
-  if ticks%5==0 then heartbeat() end
   -- The transport owns no Form or input control. Polling must continue
   -- through settings, typing, history, search, drag and equipment tooltips.
   local clipboardPending=reader.clipboard and reader.clipboard.state=="pending"
-  local refreshDue=providerControl.refreshRetryPending or ((data.auto or providerControl.request~=nil or clipboardPending) and (providerControl.reloadAttempts or 0)<2)
-  -- Back off only after a confirmed duplicate while the helper is offline.
-  -- Keep live traffic, replies, retries and manual refresh at normal speed.
+  local bootstrap=data.revision=="empty" and data.capture==false and data.publicationSession==nil
+  local poll=data.auto or bootstrap or providerControl.request~=nil or clipboardPending
+  -- A long history interval must not delay pending control receipts past
+  -- their deadlines. Paused snapshots still need to discover a restart.
   local interval=refreshSeconds
-  if feed.idle and not (providerControl.refreshRetryPending or providerControl.request or clipboardPending or compose.pendingId) then
-    interval=math.max(interval,6)
+  if feed.quickConfirm or providerControl.request or clipboardPending or compose.pendingId then
+    interval=math.min(interval,3)
+  elseif feed.waitingState or (providerControl.reloadAttempts or 0)>0 then
+    interval=math.min(interval,5)
+  elseif feed.idle then interval=6
+  elseif data.capture==false and data.gameHeartbeatAtMs~=nil then interval=math.min(interval,6)
   end
-  if refreshDue and refreshElapsed>=interval then
+  if not busy and (providerControl.refreshRetryPending or poll and not feed.retryAt and refreshElapsed>=interval) then
     if compose.pendingId then feed.safeTick("COMPOSE_SAVE",saveCompose) end
     if clipboardPending then feed.safeTick("READER_SAVE",reader.save) end
     refresh()
@@ -5086,5 +5280,5 @@ end
 applyDraft()
 -- Managed reload can happen before the fifth second. A load-time receipt is
 -- required so the first clock acknowledgement cannot be starved by reloads.
-heartbeat()
+reader.heartbeat()
 

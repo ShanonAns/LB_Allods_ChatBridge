@@ -24,7 +24,7 @@ using ChatBridgeReturn;
 class RoundTrip {
     static void Publish(string root, Row row, string name) {
         Bridge.Publish(root, new[] {row}, true, true, assistantConnected:true,
-                       gameClockConfirmed:true, gamePublishedAtMs:1000000);
+                       gameClockConfirmed:true, gamePublishedAtMs:1000000, gameHeartbeatAtMs:1000000);
         string source = Path.Combine(Bridge.FeedAddon(root), "Initial.lua");
         if (File.ReadAllText(source) != File.ReadAllText(Path.Combine(Bridge.Addon(root), "Initial.lua")))
             throw new Exception("Feed and primary snapshots diverged");
@@ -101,7 +101,12 @@ def main():
         pending = deliver(host, sync, game / 'pending.lua')
         assert pending[b'translationState'] == b'pending' and original in host.call('__visibleChat')
         assert host.view('__composeView')[b'input'] == unsent
+        # A new publisher asks for a fresh probe. Its first snapshot cannot
+        # reuse an echo from the old VM even at the exact same millisecond.
+        assert host.call('__now') == 1000000 and b'ms' not in host.call('__latencyLabel')
+        host.call('__advanceSecond')
         ready = deliver(host, sync, game / 'ready.lua')
+        assert b'1000 ms' in host.call('__latencyLabel'), 'installed Feed did not complete the fresh latency probe'
         visible = host.call('__visibleChat')
         assert ready[b'translationState'] == b'ready' and visible.count(expected) == 1 and original not in visible
         assert ready[b'orig'].lower() == original.hex().encode() and ready[b'zh'].lower() == expected.hex().encode()

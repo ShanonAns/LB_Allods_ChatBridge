@@ -7,9 +7,14 @@ using System.Web.Script.Serialization;
 namespace ChatBridgeReturn {
 public enum TranslationFailureKind { Unknown, RequestInterval, QuotaExhausted, QuotaOrRateLimited }
 public sealed class DeepSeekException : IOException {
-    public readonly int Status;public readonly TranslationFailureKind Kind;
-    public DeepSeekException(int status,string message):this(status,message,TranslationFailureKind.Unknown) {}
-    public DeepSeekException(int status,string message,TranslationFailureKind kind):base(message) {Status=status;Kind=kind;}
+    // Status is the retry policy code. A local interval or a quota notice in
+    // JSON can also have Status=429 without an HTTP 429 response.
+    public readonly int Status,HttpStatus;public readonly TranslationFailureKind Kind;
+    public DeepSeekException(int status,string message):this(status,message,TranslationFailureKind.Unknown,status) {}
+    public DeepSeekException(int status,string message,TranslationFailureKind kind):this(status,message,kind,0) {}
+    internal DeepSeekException(int status,string message,TranslationFailureKind kind,int httpStatus):base(message) {
+        Status=status;Kind=kind;HttpStatus=httpStatus;
+    }
 }
 public static class DeepSeekSettings {
     public const string Endpoint="https://api.deepseek.com/chat/completions";

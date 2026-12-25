@@ -141,19 +141,19 @@ assertVisibleButtons=function(context)
     end
   end
 end
+local function textUnits(value)
+  local units,at=0,1
+  while at<=#value do
+    local wide=value:byte(at)>=129 and value:byte(at)<=254 and at<#value
+    units=units+(wide and 1 or 0.7);at=at+(wide and 2 or 1)
+  end
+  return units
+end
 local function assertHeaderBounds(context)
   assertVisibleButtons(context)
   local w=mainForm.children
   local visible={}
   local bottom=0
-  local function textUnits(value)
-    local units,at=0,1
-    while at<=#value do
-      local wide=value:byte(at)>=129 and value:byte(at)<=254 and at<#value
-      units=units+(wide and 1 or 0.7);at=at+(wide and 2 or 1)
-    end
-    return units
-  end
   for _,entry in ipairs({{'Title',16},{'BrandSubtitle',11},{'BrandGlyph',18}}) do
     local name,minimum=entry[1],entry[2];local item=w[name]
     if item.visible then
@@ -652,7 +652,116 @@ for _,realScale in ipairs({1,1.5,2}) do
     assertReadingBounds();assertOnscreen('compact restore')
   end
 end
--- Compact title keeps the latest valid delay sample through idle publications,
+-- A current helper echoes actual game heartbeats. No chat or full reader
+-- repaint is needed, and a later copy of an echo is not a second sample.
+do
+  local oldClock=common.GetLocalDateTimeMs
+  local base=1796083200000
+  local now=base
+  common.GetLocalDateTimeMs=function() return now end
+  fresh(1920,1080,1)
+  local publisher=string.rep('a',32)
+  CBReturnData.publicationSession=publisher;CBReturnData.publicationSequence=1
+  CBReturnData.rows={};CBReturnData.assistantConnected=true
+  CBReturnData.publishedAtMs=base-28800000;CBReturnData.gamePublishedAtMs=base
+  CBReturnData.gameClockConfirmed=true;CBReturnData.gameHeartbeatAtMs=base-750
+  reload()
+  local w=mainForm.children
+  local function renders()
+    local count=0
+    for _,entry in ipairs(logs) do if entry:find('CBRETURN|RENDER|',1,true)==1 then count=count+1 end end
+    return count
+  end
+  local function receipt(sent,at,extra)
+    now=at
+    local changes={publicationSession=publisher,publicationSequence=CBReturnData.publicationSequence+1,
+      publishedAtMs=at-28800000,gamePublishedAtMs=at-25,gameHeartbeatAtMs=sent,
+      gameClockConfirmed=true,assistantConnected=true,capture=true}
+    for key,value in pairs(extra or {}) do changes[key]=value end
+    deliverFeedSnapshot(changes)
+  end
+  assert(not w.BrandSubtitle.values.value:find('750 ms',1,true),'startup reused an earlier game VM heartbeat')
+  local before=renders()
+  receipt(base,base+350)
+  assert(w.BrandSubtitle.values.value:find('350 ms',1,true),'empty chat never displayed the first heartbeat round trip')
+  assert(renders()==before,'a heartbeat rebuilt the expanded reader')
+  click('Compact');before=renders()
+  assert(w.Title.values.value:find('350ms',1,true),'collapsing lost the real sample')
+  receipt(base,base+3000)
+  assert(w.Title.values.value:find('350ms',1,true),'duplicate heartbeat inflated the delay')
+  now=nil;ticks(1)
+  assert(w.Title.values.value:find('350ms',1,true),'one unavailable clock reading erased a still-fresh sample')
+  now=base+5000;ticks(4)
+  receipt(now,base+5730)
+  assert(w.Title.values.value:find('730ms',1,true),'compact delay failed to update while idle')
+  assert(renders()==before,'an idle echo repainted the whole compact reader')
+  receipt(base+5000,base+5900,{rows={{id='missing-time',orig='',zh='41',capturedAtMs=0}}})
+  assert(w.Title.values.value:find('730ms',1,true),'a row without a timestamp erased the live sample')
+  now=base+10000;ticks(5)
+  receipt(now,base+15750)
+  assert(w.Title.values.value:find('5750ms',1,true),'a real delay over five seconds was dropped')
+  now=base+10000;ticks(1);now=base+16000;ticks(1)
+  assert(not w.Title.values.value:find('5750ms',1,true),'a clock rollback revived an old sample')
+  now=base+17000;ticks(3);receipt(now,base+17500)
+  assert(w.Title.values.value:find('500ms',1,true),'a clock rollback blocked the next valid probe')
+  now=base+32000;ticks(16)
+  assert(not w.Title.values.value:find('500ms',1,true),'expired helper retained a live-looking latency')
+  receipt(base+10000,base+32500)
+  assert(not w.Title.values.value:find('22500ms',1,true),'late replay created a stale measurement')
+  publisher=string.rep('b',32)
+  receipt(base+32000,base+33000)
+  assert(not w.Title.values.value:find('1000ms',1,true),'replacement helper inherited an old probe')
+  receipt(base+33000,base+33900)
+  assert(w.Title.values.value:find('900ms',1,true),'helper replacement did not request and receive a fresh echo')
+  receipt(0,base+34500,{capture=false,assistantConnected=false,gameClockConfirmed=false,gamePublishedAtMs=0})
+  assert(not w.Title.values.value:find('900ms',1,true),'pause retained a previous live sample')
+  receipt(0,base+35000,{assistantConnected=false,gameClockConfirmed=false,gamePublishedAtMs=0})
+  receipt(base+35000,base+35500)
+  assert(w.Title.values.value:find('500ms',1,true),'resume waited for a chat instead of the next live echo')
+  click('Compact')
+  assert(w.BrandSubtitle.values.value:find('500 ms',1,true),'expanded and compact delay disagree')
+  local function fits(name,ms)
+    local widget=w[name];local caption=widget.values.value;local box=widget.placement
+    assert(widget.visible and caption:find(ms..' *ms'),name..' lost the measured value at width '..mainForm.placement.sizeX)
+    local lines=0
+    for line in caption:gmatch('[^\n]+') do
+      lines=lines+1
+      assert(textUnits(line)*fontSize(name)<=box.sizeX+1,name..' crops the delay at width '..mainForm.placement.sizeX)
+    end
+    assert(lines*fontSize(name)<=box.sizeY,name..' wraps outside its height')
+    within(name)
+  end
+  for _,size in ipairs({{420,'obsidian'},{530,'gilded'},{480,'rail'},{420,'hud'}}) do
+    saved.windowWidth=size[1];saved.windowHeight=470;saved.skin=size[2];CBReturnData.rows={}
+    reload();w=mainForm.children
+    receipt(now,now+5750);fits('BrandSubtitle',5750)
+    click('ReaderTools');click('ReaderLock');click('ReaderClose')
+    fits('BrandSubtitle',5750)
+    assert(w.BrandSubtitle.values.value:find(__LOCKED__,1,true),'latency replaced the lock hint')
+    click('ReaderTools');click('ReaderLock');click('ReaderClose')
+    click('Compact');before=renders()
+    now=now+5000;ticks(5);receipt(now,now+12345)
+    fits('Title',12345);separate('Title','Compact')
+    assert(renders()==before,'a longer latency sample triggered a full render')
+    -- A committed message can arrive without a local preview. Count a split
+    -- source only once, even if its translation is updated on a later tick.
+    local arrivals={}
+    for index=1,100 do
+      local id='new-'..size[2]..index
+      local source=id:gsub('.',function(c) return string.format('%02X',c:byte()) end)
+      arrivals[index]={id=id,sourceId=source,channel=77,orig='',zh='41'}
+    end
+    arrivals[101]={id='split',sourceId=arrivals[1].sourceId,channel=77,orig='',zh='42'}
+    receipt(now-12345,now+100,{serviceState='warning',serviceMessageGbk=__SERVICE_ERROR_HEX__,rows=arrivals})
+    assert(w.Title.values.value:find(__NEW_MESSAGES__..'100',1,true),'compact warning lost its three-digit unread count')
+    local translated=deep(arrivals);translated[1].zh='43';receipt(now-12445,now+100,{rows=translated})
+    assert(w.Title.values.value:find(__NEW_MESSAGES__..'100',1,true),'translation recounted a published source')
+    fits('Title',12345);separate('Title','Compact');click('Compact')
+    CBReturnData.serviceState=nil;CBReturnData.serviceMessageGbk=nil
+  end
+  common.GetLocalDateTimeMs=oldClock
+end
+-- Legacy snapshots keep the latest valid delay sample through idle publications,
 -- refreshes it for a new chat row, and hides it when the game clock is unknown.
 do
   fresh(1920,1080,1)
@@ -1189,6 +1298,23 @@ for _,realScale in ipairs({1,1.5,2}) do
   end
 end
 
+-- At the smallest reading height a wrapped sender can occupy the entire
+-- page. A new-message jump must reach the first body, not just the prefix.
+do
+  local function hex(value) return (value:gsub('.',function(c) return string.format('%02X',c:byte()) end)) end
+  fresh(1920,1080,1);resize(420,170)
+  saved.fontSize=30;saved.showOriginal=false;saved.showNickname=true;saved.showChannel=true
+  local rows={};for i=1,40 do rows[i]={id='prefix-'..i,channel=77,who='',orig='',zh=hex('history')} end
+  CBReturnData.rows=rows;CBReturnData.rowOrder='oldest-first';avatarSections={};reload();click('ScrollTop')
+  rows[41]={id='new-long',sourceId=hex('new-long'),channel=77,who=hex(string.rep('PlayerName',5)),orig='',zh=hex('BODY')}
+  rows[42]={id='new-next',sourceId=hex('new-next'),channel=77,who='',orig='',zh=hex('NEXT')}
+  reload();click('ReaderUnread')
+  local visible=''
+  for i=1,32 do local line=mainForm.children['Line'..i];if line:IsVisibleEx() then visible=visible..displayed(line) end end
+  assert(visible:find('BODY',1,true) and not visible:find('NEXT',1,true),'narrow unread jump only showed a wrapped prefix or skipped the first body: '..visible)
+  assert(mainForm.children.ReaderUnread.values.button_label==__NEW_MESSAGES__..'1','narrow unread jump acknowledged an offscreen body')
+  assertReadingBounds()
+end
 
 -- Count width is reserved for all three digits, so a larger published
 -- backlog cannot relayout the header or push adjacent actions out of bounds.
@@ -1443,6 +1569,7 @@ def main():
             '__SCREENSHOT_PREFIX__': fixture.lua_bytes(('[世界] ' + screenshot_nickname + ': ').encode('gbk')),
             '__SCREENSHOT_NICK_HEX__': fixture.literal(screenshot_nickname.encode('gbk').hex().upper()),
             '__NEW_MESSAGES__': fixture.lua_bytes('新消息：'.encode('gbk')),
+            '__LOCKED__': fixture.lua_bytes('已锁定'.encode('gbk')),
             '__ADDON_VERSION__': fixture.literal(build_package.VERSION),
             '__SERVICE_HINT__': fixture.lua_bytes('服务提醒'.encode('gbk')),
             '__SERVICE_ERROR__': fixture.lua_bytes('API Key 无效，请在助手中检查并更新 Key 后重试。'.encode('gbk')),

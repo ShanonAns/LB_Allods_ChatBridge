@@ -1444,6 +1444,30 @@ events.EVENT_CHAT_SENT_TO_ALT{}
 assert(#records()==1,'invalid alternate recipient emitted a misleading notification')
 -- Native template MONEY values use exactly the same denomination formatting.
 -- Plain integer fields (including large or signed integers) remain integers.
+do
+  -- The live client's global lookup increments errorCounter even when the
+  -- missing optional constant returns nil inside a protected callback.
+  local previousMeta=getmetatable(_G)
+  local lookups={}
+  CLIENT_DATA_PARAM_MONEY=8824;CLIENT_DATA_DRESS_SLOT=8825;DRESS_SLOT_ARMOR=48
+  CLIENT_DATA_MONEY=nil
+  setmetatable(_G,{__index=function(_,key)
+    if key:match('^CLIENT_DATA_') or key:match('^DRESS_SLOT_') then lookups[#lookups+1]=key end
+  end})
+  clear()
+  events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',sysChatChannel='system_message',
+    text='Count <r name="count"/>, <r name="name"/>, <r name="amount"/>, <r name="slot"/>',values={
+      {name='count',int=3},{name='name',text='Player'},
+      {name='amount',int=10000,viewType=CLIENT_DATA_PARAM_MONEY},
+      {name='slot',int=DRESS_SLOT_ARMOR,viewType=CLIENT_DATA_DRESS_SLOT}}}
+  setmetatable(_G,previousMeta)
+  assert(#lookups==0,'strict client logged undeclared enum reads: '..table.concat(lookups,','))
+  local rows=records()
+  assert(#rows==1 and rows[1].body:find(hex('Count 3, Player, 1 '..moneyWords.gold),1,true)==1
+    and not rows[1].body:find(hex('#48'),1,true) and count('CAPTURE_ERROR')==0,
+    'an absent optional enum broke ordinary, money or dress-slot formatting')
+  DRESS_SLOT_ARMOR=nil
+end
 CLIENT_DATA_PARAM_MONEY=8824;CLIENT_DATA_DRESS_SLOT=8825;DRESS_SLOT_HELM=47;CLIENT_DATA_MONEY=8826
 clear();events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',text='Paid <r name="amount"/>',values={[0]={name='amount',int=321,viewType=CLIENT_DATA_PARAM_MONEY}}}
 events.EVENT_CLIENT_MESSAGE{sysId='ENUM_CHAT_MESSAGE',text='Slot <r name="slot"/>',values={[0]={name='slot',int=DRESS_SLOT_HELM,viewType=CLIENT_DATA_DRESS_SLOT}}}

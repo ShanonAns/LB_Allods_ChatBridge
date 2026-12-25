@@ -131,6 +131,9 @@ local function reportSession()
     return false
   end
 end
+-- The reader calls this only after a complete snapshot has committed. Use
+-- the capture VM's identity so a restarted helper can bind it immediately.
+Global("CBReturnReportSession",reportSession)
 -- The official common time APIs return Unix milliseconds. The relative
 -- timer below is only for pair expiry and must never become a chat timestamp.
 local function captureTime()
@@ -1149,19 +1152,21 @@ local function readableClientMessage(p)
       or not part.name:match("^[%w_%-]+$") or bound[part.name] then return false end
     count=count+1;if count>64 then return false end
     local value
-    local moneyView=(_G.CLIENT_DATA_PARAM_MONEY~=nil and part.viewType==_G.CLIENT_DATA_PARAM_MONEY)
-      or (_G.CLIENT_DATA_MONEY~=nil and part.viewType==_G.CLIENT_DATA_MONEY)
-    local slotView=_G.CLIENT_DATA_DRESS_SLOT~=nil and part.viewType==_G.CLIENT_DATA_DRESS_SLOT
-    if moneyView then
+    -- Optional aliases vary by client. Its strict __index records an engine
+    -- error even if pcall catches the lookup or the lookup just returns nil.
+    local view=part.viewType
+    if view~=nil and (view==rawget(_G,"CLIENT_DATA_PARAM_MONEY") or view==rawget(_G,"CLIENT_DATA_MONEY")) then
       value=moneyAmount(part.int)
       if not value then return false end
-    elseif slotView then
+    elseif view~=nil and view==rawget(_G,"CLIENT_DATA_DRESS_SLOT") then
       if not exactInteger(part.int,0) then return false end
       local slots={"HELM","ARMOR","PANTS","BOOTS","MANTLE","GLOVES","BRACERS","BELT","RING1","RING2",
         "EARRING1","EARRING2","NECKLACE","CLOAK","SHIRT","MAINHAND","OFFHAND","RANGED","AMMO","TABARD","TRINKET","BAG"}
-      for _,slot in ipairs(slots) do if _G["DRESS_SLOT_"..slot]~=nil and part.int==_G["DRESS_SLOT_"..slot] then value=L[slot];break end end
+      for _,slot in ipairs(slots) do
+        if part.int==rawget(_G,"DRESS_SLOT_"..slot) then value=L[slot];break end
+      end
       value=value or (L.slot..string.format("%.0f",part.int))
-    elseif part.viewType~=nil and (_G.CLIENT_DATA_PLAYER_NAME==nil or part.viewType~=_G.CLIENT_DATA_PLAYER_NAME) then return false
+    elseif view~=nil and view~=rawget(_G,"CLIENT_DATA_PLAYER_NAME") then return false
     elseif part.text~=nil then value=part.text
     elseif type(part.int)=="number" and exactInteger(math.abs(part.int),0) then value=string.format("%.0f",part.int)
     elseif part.resourceObject~=nil then
@@ -1261,15 +1266,16 @@ local function clientMessage(p,capturedAtMs)
   end
   originalEvent(channel,who,body,capturedAtMs,spans,mob and "client-mob" or "client",nil,nativeStyleKey)
 end
+local function dispatch(handler,p)
+  local capturedAtMs=captureTime()
+  eventGameSession=currentGameSession()
+  handler(p,capturedAtMs)
+end
 local function register(name,handler)
   local ok=pcall(function()
     advEvent.RegisterEventHandler(false,function(p)
       local previousSession=eventGameSession
-      local accepted=pcall(function()
-        local capturedAtMs=captureTime()
-        eventGameSession=currentGameSession()
-        handler(p,capturedAtMs)
-      end)
+      local accepted=pcall(dispatch,handler,p)
       eventGameSession=previousSession
       if not accepted then pcall(failure,name) end
     end,name)

@@ -44,6 +44,8 @@ public static class TranslationServices {
             if(provider==DeepSeekProvider&&failure.Status==401)return "DeepSeek 密钥无效。请在助手服务设置中检查密钥，或更换服务商后开始翻译。";
             if(provider==DeepSeekProvider&&failure.Status==402)return "DeepSeek 余额不足。请检查账户，或更换服务商后开始翻译。";
             if(failure.Status==429)return name+" 请求频率受限或服务繁忙，请稍后重试，或在游戏设置或助手服务设置中更换服务商。";
+            if(failure.HttpStatus>=400&&failure.HttpStatus<500)return name+" 未接受翻译请求（HTTP "+failure.HttpStatus+"），请在助手中测试服务或更换服务商。";
+            if(failure.HttpStatus>=500&&failure.HttpStatus<600)return name+" 服务暂时不可用（HTTP "+failure.HttpStatus+"），请稍后重试。";
             return name+" 翻译服务暂时无法访问，请检查网络或稍后重试；可在助手中测试翻译服务。";
         }
         return name+" 翻译未完成，请稍后重试，或在助手中测试翻译服务。";
@@ -195,7 +197,7 @@ public static class TranslationServices {
             try {
                 if(body!=null) {req.ContentType="application/json";byte[] payload=Encoding.UTF8.GetBytes(body);using(var stream=await req.GetRequestStreamAsync())await stream.WriteAsync(payload,0,payload.Length);}
                 using(var response=(HttpWebResponse)await req.GetResponseAsync()) {
-                    if(response.StatusCode!=HttpStatusCode.OK)throw new IOException(DisplayName(provider)+" 没有返回可用响应。");
+                    if(response.StatusCode!=HttpStatusCode.OK)throw HttpFailure((int)response.StatusCode,provider);
                     using(var stream=response.GetResponseStream())using(var memory=new MemoryStream()) {
                         byte[] chunk=new byte[4096];int count;while((count=await stream.ReadAsync(chunk,0,chunk.Length))>0) {cancellation.ThrowIfCancellationRequested();memory.Write(chunk,0,count);if(memory.Length>131072)throw new IOException("翻译响应过长，未发布本次结果。");}
                         cancellation.ThrowIfCancellationRequested();return Encoding.UTF8.GetString(memory.ToArray());
@@ -210,7 +212,7 @@ public static class TranslationServices {
     static DeepSeekException HttpFailure(int status,string provider) {
         // A forbidden/rate-limited response alone does not prove daily quota.
         bool limited=status==402||status==403||status==429;
-        return new DeepSeekException(limited?429:0,DisplayName(provider)+(limited?" 免费额度、访问权限或请求频率受限，请稍后重试或手动换服务。":" 暂未连接"+(status>0?"（HTTP "+status+"）":"（连接或超时）")+"，请稍后重试或手动换服务。")+"不会自动使用收费服务。",limited?TranslationFailureKind.QuotaOrRateLimited:TranslationFailureKind.Unknown);
+        return new DeepSeekException(limited?429:0,DisplayName(provider)+(limited?" 免费额度、访问权限或请求频率受限，请稍后重试或手动换服务。":" 暂未连接"+(status>0?"（HTTP "+status+"）":"（连接或超时）")+"，请稍后重试或手动换服务。")+"不会自动使用收费服务。",limited?TranslationFailureKind.QuotaOrRateLimited:TranslationFailureKind.Unknown,status);
     }
     static string ValidChinese(string value) {string result=(value??"").Trim();if(result.Length==0||result.Length>2500||!Regex.IsMatch(result,@"[㐀-鿿]")||result.IndexOf('\0')>=0)throw new IOException("服务没有返回可用的中文，未发布本次结果。");return result.Replace("\r"," ").Replace("\n"," ");}
     static string ParseResponse(string raw) {
@@ -407,8 +409,13 @@ public static class TranslationServices {
             string generic=ComposeFailureMessage(new IOException(privateError),provider);
             if(generic.Contains("连接状态")||!generic.Contains("翻译服务"))throw new Exception("A provider failure was described as a game/helper disconnection");
             string busy=ComposeFailureMessage(new DeepSeekException(429,privateError),provider);
-            string unavailable=ComposeFailureMessage(new DeepSeekException(500,privateError),provider);
+            string unavailable=ComposeFailureMessage(new DeepSeekException(0,privateError),provider);
             if(!busy.Contains("更换服务商")||busy.Contains("连接状态")||!unavailable.Contains("网络")||unavailable.Contains("额度")||unavailable.Contains("更换服务商"))throw new Exception("Provider limit/network guidance lost the appropriate next action");
+            foreach(int code in new[]{400,500,503}) {
+                var error=HttpFailure(code,provider);string cause=ComposeFailureMessage(error,provider);
+                if(error.HttpStatus!=code||!cause.Contains("HTTP "+code)||cause.Contains("网络")||cause.Contains("额度"))throw new Exception("Server response was mistaken for a network or quota failure");
+            }
+            if(HttpFailure(403,provider).HttpStatus!=403||HttpFailure(403,provider).Status!=429||MyMemoryLimit(true).HttpStatus!=0)throw new Exception("Normalized retry code confused with an actual HTTP status");
             string fill=ComposeFailureMessage(new IOException(privateError),provider,true);
             if(generic.Contains("PRIVATE")||fill.Contains("PRIVATE")||!fill.Contains("译文已就绪")||!fill.Contains("复制译文")||!fill.Contains("未能填入"))throw new Exception("Unknown/fill failure leaked details or lost completed translation");
         }

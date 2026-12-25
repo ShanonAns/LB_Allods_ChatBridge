@@ -316,14 +316,17 @@ public sealed class ChatBuffer {
     public void Trim() {while(pending.Count>Capacity) {Row row=pending.Last.Value;pending.RemoveLast();Dropped++;MarkTranslationState(row,"dropped");}}
 }
 public sealed class LogTail {
+    const int MaximumReadBytes=512*1024,MaximumLineBytes=128*1024;
+    readonly byte[] block=new byte[64*1024];
     string path; long offset; string checkpoint; string pending=""; DateTime created;
+    bool discardingLine;
     static string Anchor(FileStream stream,long at) {
         int count=(int)Math.Min(64,at);byte[] bytes=new byte[count];stream.Seek(at-count,SeekOrigin.Begin);
         int read=0,n;while(read<count&&(n=stream.Read(bytes,read,count-read))>0)read+=n;
         return Convert.ToBase64String(bytes,0,read);
     }
     public void Attach(string file) {
-        path=file;offset=0;checkpoint=null;pending="";created=DateTime.MinValue;
+        path=file;offset=0;checkpoint=null;pending="";discardingLine=false;created=DateTime.MinValue;
         if(File.Exists(file))using(var stream=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)) {
             offset=stream.Length;checkpoint=Anchor(stream,offset);created=File.GetCreationTimeUtc(file);
         }
@@ -332,12 +335,33 @@ public sealed class LogTail {
         var lines=new List<string>();if(path==null||!File.Exists(path))return lines;
         using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)) {
             DateTime creation=File.GetCreationTimeUtc(path);
-            if(stream.Length<offset || (checkpoint!=null && Anchor(stream,offset)!=checkpoint) || (created!=DateTime.MinValue&&created!=creation)) {offset=0;pending="";}
-            created=creation;stream.Seek(offset,SeekOrigin.Begin);
-            byte[] bytes=new byte[65536];int n=stream.Read(bytes,0,bytes.Length);offset+=n;pending+=Encoding.ASCII.GetString(bytes,0,n);
-            checkpoint=Anchor(stream,offset);
-            int end;while((end=pending.IndexOf('\n'))>=0) {lines.Add(pending.Substring(0,end).TrimEnd('\r'));pending=pending.Substring(end+1);}
-            if(pending.Length>131072) throw new IOException("日志存在超长未结束行；已暂停读取，请检查日志。");
+            long length=stream.Length;
+            bool replaced=length<offset || (checkpoint!=null && Anchor(stream,offset)!=checkpoint) || (created!=DateTime.MinValue&&created!=creation);
+            long position=replaced?0:offset;
+            string fragment=replaced?"":pending;
+            bool discard=!replaced&&discardingLine;
+            stream.Seek(position,SeekOrigin.Begin);
+            // Drain bursts from the shared log without chasing an active writer
+            // indefinitely on the UI thread. Scan each block once.
+            int remaining=(int)Math.Min(MaximumReadBytes,length-position);
+            while(remaining>0) {
+                int count=stream.Read(block,0,Math.Min(block.Length,remaining));
+                if(count==0)break;
+                position+=count;remaining-=count;
+                string data=fragment+Encoding.ASCII.GetString(block,0,count);
+                int start=0,end;
+                while((end=data.IndexOf('\n',start))>=0) {
+                    if(!discard&&end-start<=MaximumLineBytes)lines.Add(data.Substring(start,end-start).TrimEnd('\r'));
+                    discard=false;start=end+1;
+                }
+                // No supported record exceeds the limit. Ignore only that line,
+                // including its suffix if the newline arrives on a later tick.
+                if(data.Length-start>MaximumLineBytes)discard=true;
+                fragment=discard?"":data.Substring(start);
+            }
+            // If a read or checkpoint fails, the next tick retries the whole batch.
+            checkpoint=Anchor(stream,position);
+            offset=position;created=creation;pending=fragment;discardingLine=discard;
         }return lines;
     }
 }
@@ -599,6 +623,30 @@ public static class TransportTests {
             File.AppendAllText(file,"ial\r\nnext\n",Encoding.ASCII);var lines=tail.Read();
             Check(lines.Count==2&&lines[0]=="partial"&&lines[1]=="next","partial/CRLF lines damaged");
             Check(tail.Read().Count==0,"lines read twice");
+            // A second of other addons' diagnostics can exceed 200 KiB.
+            string heartbeat="CBRETURN|HEARTBEAT|current|1|1797984070493";
+            var burst=new StringBuilder();
+            for(int i=0;i<535;i++)burst.Append('x',419).Append("\r\n");
+            File.AppendAllText(file,burst.Append(heartbeat).Append("\npartial").ToString(),Encoding.ASCII);
+            lines=tail.Read();
+            Check(lines.Count==536&&lines[535]==heartbeat,"A one-second log burst delayed a current heartbeat");
+            File.AppendAllText(file,"-end\r\n",Encoding.ASCII);
+            lines=tail.Read();Check(lines.Count==1&&lines[0]=="partial-end","Burst read lost or repeated a partial line");
+            // Force the receipt to straddle the per-tick budget, then append
+            // another line while the first batch is still being consumed.
+            var backlog=new StringBuilder();
+            for(int i=0;i<512;i++)backlog.Append('x',1023).Append('\n');
+            backlog.Length-=8;backlog.Append('\n').Append(heartbeat).Append('\n');
+            File.AppendAllText(file,backlog.ToString(),Encoding.ASCII);
+            lines=tail.Read();Check(lines.Count==512&&lines[511].Length==1016,"Log read crossed its per-tick budget or lost a complete line");
+            File.AppendAllText(file,"appended\n",Encoding.ASCII);
+            lines=tail.Read();Check(lines.Count==2&&lines[0]==heartbeat&&lines[1]=="appended"&&tail.Read().Count==0,"Receipt split across ticks was not delivered exactly once");
+            File.AppendAllText(file,heartbeat+"\n"+new String('x',150000),Encoding.ASCII);
+            lines=tail.Read();Check(lines.Count==1&&lines[0]==heartbeat,"Oversized pending line lost an earlier heartbeat");
+            File.AppendAllText(file,"ignored suffix\n"+heartbeat+"\n",Encoding.ASCII);
+            lines=tail.Read();Check(lines.Count==1&&lines[0]==heartbeat,"Oversized line leaked its suffix or blocked recovery");
+            File.AppendAllText(file,new string('z',150000),Encoding.ASCII);Check(tail.Read().Count==0,"oversized fragment emitted");
+            File.WriteAllText(file,"rotated\n",Encoding.ASCII);lines=tail.Read();Check(lines.Count==1&&lines[0]=="rotated","Log rotation retained discard state from a prior file");
             File.AppendAllText(file,"stale-half",Encoding.ASCII);Check(tail.Read().Count==0,"pending fragment emitted");
             File.WriteAllText(file,"new\n",Encoding.ASCII);lines=tail.Read();Check(lines.Count==1&&lines[0]=="new","truncation lost message or kept stale half-line");
             string replacement=Path.Combine(directory,"replacement.txt");File.WriteAllText(replacement,"two\n",Encoding.ASCII);File.Delete(file);File.Move(replacement,file);

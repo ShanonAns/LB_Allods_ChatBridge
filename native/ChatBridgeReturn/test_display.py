@@ -1242,7 +1242,7 @@ end
 local function waitFor(seconds) expect(__STATUS_OLDEST__..seconds..__STATUS_SECONDS__) end
 local function processingFor(seconds) expect(__STATUS_USED__..seconds..__STATUS_SECONDS__) end
 fresh();active();waitFor(17);processingFor(5)
-expect('Alt');expect(__STATUS_TITLE__);expect(__STATUS_RESIZE__)
+expect(__STATUS_TITLE__);expect(__STATUS_RESIZE__);absent('Alt')
 absent(__STATUS_ETA__);absent(__STATUS_REMAINING__)
 tick();active();waitFor(18);processingFor(6)
 tick(3);waitFor(21);processingFor(9)
@@ -1394,8 +1394,9 @@ do
   tick(100,1000)
   assert(#attempted>2 and #attempted<=8 and reloads==reloadsBefore+#attempted,
     'silent feed failure stopped recovery or exceeded its bounded retry rate')
-  for index=2,#attempted do
-    assert(attempted[index]-attempted[index-1]>=12000,'stalled feed retry bypassed its watchdog/cooldown')
+  assert(attempted[2]-attempted[1]==5000,'first missed transaction did not recover within the connection lease')
+  for index=3,#attempted do
+    assert(attempted[index]-attempted[index-1]>=20000,'repeated outages bypassed the watchdog and cooldown')
   end
   local stalled=reloads;tick(30,1000)
   assert(reloads>stalled and reloads<=stalled+2,'cooldown did not resume bounded automatic recovery')
@@ -2613,7 +2614,7 @@ def main():
             '__STATUS_PAUSED_SERVICE__': '翻译已暂停 · 查看服务提醒', '__STATUS_QUEUE_PAUSED__': '队列:已暂停',
             '__STATUS_QUEUE_STALE__': '队列:状态待刷新', '__STATUS_QUEUE_IDLE__': '队列:空闲',
             '__STATUS_OLDEST__': '最久', '__STATUS_USED__': '已用', '__STATUS_SECONDS__': '秒',
-            '__STATUS_TITLE__': '标题', '__STATUS_RESIZE__': '右下角拉伸',
+            '__STATUS_TITLE__': '左键拖动标题', '__STATUS_RESIZE__': '右下角拉伸',
             '__STATUS_COMPACT_ONLINE__': '在线', '__STATUS_COMPACT_UNCONFIRMED__': '未确认',
             '__STATUS_ETA__': '预计', '__STATUS_REMAINING__': '剩余',
         }

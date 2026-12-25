@@ -292,7 +292,7 @@ public static class Bridge {
         lua.Append("}");
     }
     public static long UnixMilliseconds(DateTime value) {return (long)(value.ToUniversalTime()-new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc)).TotalMilliseconds;}
-    public static string Publish(string root, IList<Row> rows, bool capture, bool auto, int refreshSeconds=3, int gameFontSize=22, long settingsRevision=0, GameDraft draft=null,ComposeStatus compose=null,ServiceStatus service=null,IList<int> observedChannels=null,IList<int> hiddenChannels=null,long channelRevision=0,long highlightRevision=0,bool highlightEnabled=false,string highlightKeywords="",string highlightColor="gold",int queueCount=0,int queueCapacity=200,int oldestWaitSeconds=0,string queueState=null,bool showTimestamp=false,bool showChannel=true,bool showNickname=true,bool assistantConnected=false,long processingStartedAtMs=0,IList<Row> retainedRows=null,bool gameClockConfirmed=false,long gamePublishedAtMs=0,int historyLimit=MaximumHistoryRows,ReaderOptions notifications=null,string provider=TranslationServices.DefaultProvider,string providerAckRevision=null,ReaderClipboardStatus clipboard=null,string providerAckRequestId=null) {
+    public static string Publish(string root, IList<Row> rows, bool capture, bool auto, int refreshSeconds=3, int gameFontSize=22, long settingsRevision=0, GameDraft draft=null,ComposeStatus compose=null,ServiceStatus service=null,IList<int> observedChannels=null,IList<int> hiddenChannels=null,long channelRevision=0,long highlightRevision=0,bool highlightEnabled=false,string highlightKeywords="",string highlightColor="gold",int queueCount=0,int queueCapacity=200,int oldestWaitSeconds=0,string queueState=null,bool showTimestamp=false,bool showChannel=true,bool showNickname=true,bool assistantConnected=false,long processingStartedAtMs=0,IList<Row> retainedRows=null,bool gameClockConfirmed=false,long gamePublishedAtMs=0,int historyLimit=MaximumHistoryRows,ReaderOptions notifications=null,string provider=TranslationServices.DefaultProvider,string providerAckRevision=null,ReaderClipboardStatus clipboard=null,string providerAckRequestId=null,long gameHeartbeatAtMs=0) {
         string target=Addon(root);Plain(target);
         if(!OwnedMarker(target)) throw new IOException("请先安装 LB_Allods_ChatBridge。");
         DateTime publishedUtc=DateTime.UtcNow;long publishedAtMs=UnixMilliseconds(publishedUtc);
@@ -302,6 +302,7 @@ public static class Bridge {
         queueState=queueState??(capture?"idle":"paused");if(!Regex.IsMatch(queueState,@"\A(idle|waiting|processing|paused)\z"))throw new IOException("翻译队列状态无效。");
         if(processingStartedAtMs<0||processingStartedAtMs>publishedAtMs)throw new IOException("翻译处理时间无效。");
         if(gamePublishedAtMs<0||gamePublishedAtMs>ChatObjects.MaximumSafeInteger||gameClockConfirmed&&(!capture||!assistantConnected||gamePublishedAtMs==0)||!gameClockConfirmed&&gamePublishedAtMs!=0)throw new IOException("游戏时钟状态无效。");
+        if(gameHeartbeatAtMs<0||gameHeartbeatAtMs>gamePublishedAtMs)throw new IOException("游戏心跳时间无效。");
         if(!capture) {queueState="paused";queueCount=0;oldestWaitSeconds=0;assistantConnected=false;}
         if(queueState!="processing")processingStartedAtMs=0;
         var highlightColors=new HashSet<string>(StringComparer.Ordinal){"gold","cyan","pink","green"};if(!highlightColors.Contains(highlightColor))throw new IOException("重点词颜色无效。");
@@ -330,7 +331,8 @@ public static class Bridge {
            .Append(",assistantConnected=").Append(capture&&assistantConnected?"true":"false")
            .Append(",processingStartedAtMs=").Append(processingStartedAtMs.ToString(CultureInfo.InvariantCulture))
            .Append(",gameClockConfirmed=").Append(gameClockConfirmed?"true":"false")
-           .Append(",gamePublishedAtMs=").Append(gamePublishedAtMs.ToString(CultureInfo.InvariantCulture));
+           .Append(",gamePublishedAtMs=").Append(gamePublishedAtMs.ToString(CultureInfo.InvariantCulture))
+           .Append(",gameHeartbeatAtMs=").Append(gameHeartbeatAtMs.ToString(CultureInfo.InvariantCulture));
         historyLimit=NormalizeHistoryLimit(historyLimit);notifications=notifications??new ReaderOptions();
         lua.Append(",historyLimit=").Append(historyLimit).Append(",notifications={social=").Append(notifications.social?"true":"false").Append(",progress=").Append(notifications.progress?"true":"false").Append(",partyLoot=").Append(notifications.partyLoot?"true":"false").Append("}");
         AppendChannels(lua,"observedChannels",observedChannels);AppendChannels(lua,"hiddenChannels",null);
@@ -412,7 +414,7 @@ public static class Bridge {
             try {
                 using(var stream=await req.GetRequestStreamAsync()) await stream.WriteAsync(payload,0,payload.Length);
                 using(var response=(HttpWebResponse)await req.GetResponseAsync()) {
-                    if(response.StatusCode!=HttpStatusCode.OK) throw new IOException("AI HTTP "+(int)response.StatusCode);
+                    if(response.StatusCode!=HttpStatusCode.OK) throw new DeepSeekException((int)response.StatusCode,"AI HTTP "+(int)response.StatusCode);
                     string raw;using(var stream=response.GetResponseStream())using(var memory=new MemoryStream()) {
                         byte[] chunk=new byte[4096];int count;
                         while((count=await stream.ReadAsync(chunk,0,chunk.Length))>0) {cancellation.ThrowIfCancellationRequested();memory.Write(chunk,0,count);if(memory.Length>131072) throw new IOException("AI 响应过长。");}
@@ -448,7 +450,7 @@ public static class Bridge {
             try {
                 using(var stream=await req.GetRequestStreamAsync())await stream.WriteAsync(payload,0,payload.Length);
                 using(var response=(HttpWebResponse)await req.GetResponseAsync()) {
-                    if(response.StatusCode!=HttpStatusCode.OK)throw new IOException("DeepSeek 没有返回可用的"+TranslationServices.GameLanguageName(targetLanguage)+"草稿。");
+                    if(response.StatusCode!=HttpStatusCode.OK)throw new DeepSeekException((int)response.StatusCode,"DeepSeek 没有返回可用的"+TranslationServices.GameLanguageName(targetLanguage)+"草稿。");
                     using(var stream=response.GetResponseStream())using(var memory=new MemoryStream()) {
                         byte[] chunk=new byte[4096];int count;
                         while((count=await stream.ReadAsync(chunk,0,chunk.Length))>0) {cancellation.ThrowIfCancellationRequested();memory.Write(chunk,0,count);if(memory.Length>131072)throw new IOException("AI 响应过长。");}
@@ -588,10 +590,17 @@ public static class HistoryTests {
     }
     static void ClockSerializationFixture(string root,string file) {
         Bridge.Publish(root,new Row[0],true,true);string payload=File.ReadAllText(file);
-        Check(payload.Contains("gameClockConfirmed=false,gamePublishedAtMs=0"),"legacy/default publication invented game-clock confirmation");
+        Check(payload.Contains("gameClockConfirmed=false,gamePublishedAtMs=0,gameHeartbeatAtMs=0"),"legacy/default publication invented game-clock confirmation");
         long ahead=Bridge.UnixMilliseconds(DateTime.UtcNow.AddHours(8));
-        Bridge.Publish(root,new Row[0],true,true,assistantConnected:true,gameClockConfirmed:true,gamePublishedAtMs:ahead);payload=File.ReadAllText(file);
+        Bridge.Publish(root,new Row[0],true,true,assistantConnected:true,gameClockConfirmed:true,gamePublishedAtMs:ahead,gameHeartbeatAtMs:ahead-500);payload=File.ReadAllText(file);
         Check(payload.Contains("gameClockConfirmed=true,gamePublishedAtMs="+ahead.ToString(CultureInfo.InvariantCulture)),"same-game clock with an eight-hour offset was treated as invalid UTC");
+        Check(payload.Contains("gameHeartbeatAtMs="+(ahead-500).ToString(CultureInfo.InvariantCulture)),"heartbeat echo changed the original timestamp");
+        foreach(long bad in new[]{-1L,ahead+1,1L}) {
+            bool confirmed=bad!=1;bool rejected=false;
+            try {Bridge.Publish(root,new Row[0],true,true,assistantConnected:true,gameClockConfirmed:confirmed,gamePublishedAtMs:confirmed?ahead:0,gameHeartbeatAtMs:bad);}
+            catch(IOException) {rejected=true;}
+            Check(rejected&&File.ReadAllText(file)==payload,"negative, future or unconfirmed heartbeat replaced a valid publication");
+        }
         Bridge.Publish(root,new Row[0],true,true,assistantConnected:true,gameClockConfirmed:true,gamePublishedAtMs:ChatObjects.MaximumSafeInteger);payload=File.ReadAllText(file);
         Check(payload.Contains("gameClockConfirmed=true,gamePublishedAtMs="+ChatObjects.MaximumSafeInteger.ToString(CultureInfo.InvariantCulture)),"maximum safe game-clock integer was altered");
         foreach(long bad in new[]{-1L,0L,ChatObjects.MaximumSafeInteger+1}) {

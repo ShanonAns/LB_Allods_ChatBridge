@@ -258,6 +258,29 @@ do
   assert(unreadCount()==2,'mixed latest-category fixture lost unread source')
   click('ReaderUnread')
   assert(text():find('translated-31',1,true) and avatarConfigs.LB_Allods_ChatBridgeDisplay.view=='combat' and unreadCount()==1,'new-message button did not route to the first unread category or preserve later unread')
+  -- A click alone is not a read receipt. A hidden or failed body widget
+  -- must leave the target available for a second attempt.
+  local tail={};for i=1,40 do tail[i]=row(i) end
+  fresh(tail,{showInput=false});click('ScrollTop');tail[41]=row(41);load()
+  local visible={}
+  for i=1,32 do
+    local line=w['Line'..i];visible[i]=line.IsVisibleEx
+    line.IsVisibleEx=function() return false end
+  end
+  click('ReaderUnread')
+  assert(unreadCount()==1 and badge()==__NEW_MESSAGES__..'1','unread navigation acknowledged a hidden body')
+  for i=1,32 do w['Line'..i].IsVisibleEx=visible[i] end
+  click('ReaderUnread')
+  assert(unreadCount()==0 and text():find('translated-41',1,true),'retry did not reveal and acknowledge the unread body')
+  local function lineCount()
+    local count=0;for i=1,32 do if w['Line'..i]:IsVisibleEx() then count=count+1 end end;return count
+  end
+  local normal=lineCount()
+  assert(normal>2 and text():find('translated-40',1,true),'a short unread tail left the rest of the reader empty')
+  avatarConfigs.LB_Allods_ChatBridgeDisplay.windowHeight=830;load()
+  assert(lineCount()>normal and text():find('translated-41',1,true),'growing the window after an unread jump lost the target or left an empty tail')
+  reactions.reader_wheel_up()
+  assert(not text():find('translated-41',1,true) and text():find('translated-40',1,true),'wheel did not scroll from the displayed tail')
   -- Split rows share one source; navigation targets its first visible row.
   local history={};for i=1,30 do history[#history+1]=row(i) end
   local split=row(35);split.sourceId=hex('capture:1');table.insert(history,2,split)
@@ -914,7 +937,7 @@ def main():
         assert edit.findtext('canPaste') == 'true'
         assert edit.findtext('maxSymbolsCount') == '8000'
         assert edit.find('selectionLayer').get('href') == 'ComposeSelection.(WidgetLayerSimpleTexture).xdb'
-        for i in range(1, 13):
+        for i in range(1, 33):
             assert (addon / f'ReaderRow{i}.(WidgetButton).xdb').is_file()
         print('PASS: generated reader resources, separate native editline reactions, selection/copy resources and per-message actions.')
         import test_reader_handoff

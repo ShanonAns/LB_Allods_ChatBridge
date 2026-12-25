@@ -386,14 +386,19 @@ __receive=function(name,value)
   assert(name=='SCRIPT_LB_CHATBRIDGE_DATA' and events[name],'wrong cross-addon dispatch')
   return events[name](value)
 end
-__advanceSecond=function()
-  nowMs=nowMs+1000;worldMs=worldMs+1000;playMs=playMs+1000
-  events.EVENT_SECOND_TIMER()
+__advanceSecond=function(elapsed)
+  elapsed=elapsed or 1000
+  nowMs=nowMs+elapsed;worldMs=worldMs+elapsed;playMs=playMs+elapsed
+  events.EVENT_SECOND_TIMER{elapsedMs=elapsed,timeMs=nowMs}
 end
 __drain=frames
 __identity=function() return CBReturnData==originalData and mainForm==originalMain end
 __setFeedState=function(value) feedState=value end
 __now=function() return nowMs end
+__latencyLabel=function()
+  if w.Title.visible then return w.Title.values.value end
+  if w.BrandSubtitle.visible then return w.BrandSubtitle.values.value end
+end
 __rendered=function() return renderedLine(w.Line1) end
 __visibleChat=function()
   local lines={}
@@ -461,6 +466,10 @@ end
 __readerView=function()
   return {record=((avatarSections[avatarKey] or {}).LB_Allods_ChatBridgeReader or {}),
     input=w.ReaderInput:GetText(),hint=w.ReaderHint.values.value}
+end
+__focusDetail=function(focus)
+  function w.ReaderInput:IsFocused() return self.focus==true end
+  w.ReaderInput:SetFocus(focus)
 end
 __openMessage=function()
   for index=1,32 do
@@ -795,6 +804,34 @@ def verify_control_receipts(addon):
     assert host.call('__logCount', b'CBRETURN|PROVIDER|') == 4
     print('PASS: full provider cycle and exact-revision acknowledgements unlock settings in the same primary VM, including DeepSeek-to-first-provider wraparound')
 
+    # Explicit actions cannot wait for a 60-second history refresh. In
+    # particular, the clipboard acknowledgement has a 20-second deadline.
+    host = TwoAddonHost(addon)
+    payload = host.snapshot()
+    payload.update({b'refreshSeconds': 60, b'rows': sample()[b'rows'], b'clipboardSession': b'b' * 32,
+                    b'clipboardGamePublishedAtMs': host.call('__now')})
+    host.commit(payload, b'longInterval')
+    host.call('__click', b'Settings')
+    host.call('__click', b'ProviderNext')
+    request = host.view('__providerView')[b'record']
+    host.published = host.snapshot()
+    host.published.update({b'revision': b'newProvider', b'provider': b'google', b'providerAckRevision': b'longInterval',
+                           b'providerAckRequestId': request[b'providerRequestId']})
+    for _ in range(3):
+        host.call('__advanceSecond')
+    assert host.feed_reloads == 1 and b'providerRequested' not in host.view('__providerView')[b'record'], 'slow history polling blocked service switch'
+    host.call('__openMessage')
+    host.call('__click', b'ReaderCopyOriginal')
+    request = host.view('__readerView')[b'record'][b'clipboard']
+    host.published.update({b'revision': b'copied', b'clipboardRequestId': request[b'id'], b'clipboardState': b'copied'})
+    for _ in range(3):
+        host.call('__advanceSecond')
+    assert host.feed_reloads == 2 and host.view('__readerView')[b'record'][b'clipboard'][b'state'] == b'copied'
+    for _ in range(20):
+        host.call('__advanceSecond')
+    assert host.feed_reloads == 2, 'control requests permanently overrode normal polling'
+    assert host.call('__logCount', b'CBRETURN|PROVIDER|') == 1 and host.call('__logCount', b'CBRETURN|CLIPBOARD|') == 1
+
     host = TwoAddonHost(addon)
     payload = host.snapshot()
     payload.update({b'capture': False, b'auto': False, b'assistantConnected': False,
@@ -966,6 +1003,241 @@ def verify_independent_polling(addon):
     print('PASS: successful feed reloads with no new helper publication still expire after the real receipt lease and remain red')
 
 
+def verify_receipts(addon):
+    # A slow transaction still has to acknowledge its publication before the
+    # periodic five-second log pulse, and must not add its runtime to every poll.
+    host = TwoAddonHost(addon)
+    payload = host.snapshot()
+    payload.update({b'refreshSeconds': 7, b'publicationSession': b'c' * 32,
+                    b'publicationSequence': 1, b'gameHeartbeatAtMs': 0})
+    host.published = host.commit(payload, b'handshake')
+    host.published.update({b'revision': b'slowArrival', b'publicationSequence': 2})
+    receive = host.deliver
+    host.deliver = None
+    for _ in range(7):
+        host.call('__advanceSecond')
+    assert host.feed_reloads == 1
+    host.deliver = receive
+    transaction = host.feed.messages
+    for event in transaction[:-1]:
+        receive(event)
+    for _ in range(2):
+        host.call('__advanceSecond')
+    receipt = b'CBRETURN|SESSION|slowArrival|'
+    assert host.call('__logCount', receipt) == 0, 'a partial Feed transaction was acknowledged'
+    receive(transaction[-1])
+    assert host.call('__logCount', receipt) == 1, 'complete idle snapshot waited for another timer to acknowledge delivery'
+    for event in transaction:
+        receive(event)
+    assert host.call('__logCount', receipt) == 1, 'duplicate publication produced a second immediate acknowledgement'
+    for _ in range(5):
+        host.call('__advanceSecond')
+    assert host.feed_reloads == 2, 'time spent receiving a slow batch drifted into the next polling interval'
+
+    # The first enabled snapshot after a helper restart may request a long
+    # interval. Collect its first echo promptly, then respect that interval.
+    host = TwoAddonHost(addon)
+    payload = host.snapshot()
+    payload.update({b'refreshSeconds': 60, b'publicationSession': b'd' * 32,
+                    b'publicationSequence': 1, b'gameHeartbeatAtMs': 0,
+                    b'assistantConnected': False, b'gameClockConfirmed': False, b'gamePublishedAtMs': 0})
+    host.published = host.commit(payload, b'restarting')
+    now = host.call('__now')
+    host.published.update({b'revision': b'restarted', b'publicationSequence': 2,
+                           b'gameHeartbeatAtMs': now, b'assistantConnected': True,
+                           b'gameClockConfirmed': True, b'gamePublishedAtMs': now + 1000})
+    for _ in range(3):
+        host.call('__advanceSecond')
+    assert host.feed_reloads == 1 and b'3000 ms' in host.call('__latencyLabel'), 'first echo delayed by the long refresh setting'
+    host.call('__click', b'ReaderStatus')
+    original = host.view('__readerView')
+    assert b'3000 ms' in original[b'hint'], 'connection detail omitted the measured round trip'
+    host.call('__advanceSecond')
+    assert '1 秒前测得'.encode('gbk') in host.view('__readerView')[b'hint'], 'sample age froze while reading connection detail'
+    for _ in range(58):
+        host.call('__advanceSecond')
+    assert host.feed_reloads == 1, 'connection handshake shortened the selected steady-state refresh interval'
+    host.call('__advanceSecond')
+    assert host.feed_reloads == 2
+    host.call('__focusDetail', True)
+    for _ in range(11):
+        host.call('__advanceSecond')
+    expired = host.view('__readerView')
+    assert '连接未确认'.encode('gbk') in expired[b'hint'] and b'3000 ms' not in expired[b'hint'], 'open detail retained a stale connection'
+    assert expired[b'input'] == original[b'input'], 'status updates interrupted a focused copy field'
+    host.call('__focusDetail', False)
+    host.call('__advanceSecond')
+    assert '连接未确认'.encode('gbk') in host.view('__readerView')[b'input'], 'copyable status stayed stale after focus left'
+    sent = host.call('__now')
+    host.call('__advanceSecond')
+    host.published.update({b'publicationSequence': 3, b'gameHeartbeatAtMs': sent,
+                           b'gamePublishedAtMs': sent, b'publishedAtMs': sent})
+    host.commit(host.published, b'again')
+    recovered = host.view('__readerView')
+    assert b'1000 ms' in recovered[b'hint'] and '连接未确认'.encode('gbk') not in recovered[b'input'], 'open detail missed a fresh recovery'
+    host.call('__click', b'ReaderClose')
+    print('PASS: immediate complete-only receipts, slow transfers, prompt restart echo, live detail aging and recovery with copy focus preserved')
+
+
+def verify_slow_sync(addon):
+    # A first part, a lost transaction and the retry can span the normal
+    # publication lifetime. Only a complete commit can acknowledge new data.
+    for recover in (True, False):
+        host = TwoAddonHost(addon)
+        base = host.call('__now')
+        calls = []
+        host.main.globals()[b'__reloadFeed'] = lambda *_: calls.append(host.call('__now') - base)
+        current = host.snapshot()
+        current.update({b'publicationSession': b'a' * 32, b'publicationSequence': 1,
+                        b'gameHeartbeatAtMs': 0, b'refreshSeconds': 7})
+        host.commit(current, b'initial')
+
+        def advance(second):
+            while host.call('__now') < base + second * 1000:
+                host.call('__advanceSecond')
+
+        def transaction(seq, sent, written):
+            current.update({b'revision': ('slow%d' % seq).encode(), b'publicationSequence': seq,
+                            b'gameHeartbeatAtMs': base + sent * 1000,
+                            b'gamePublishedAtMs': base + written * 1000, b'publishedAtMs': base + written * 1000})
+            return packets(addon, current)
+
+        advance(7)
+        first = transaction(2, 5, 5)
+        host.deliver(first[0])
+        advance(10)
+        for event in first[1:]:
+            host.deliver(event)
+        assert b'5000 ms' in host.call('__latencyLabel')
+        advance(19)
+        assert calls == [7000, 14000, 19000], 'the lost poll was not retried once'
+        second = transaction(3, 15, 18)
+        host.deliver(second[0])
+        advance(23)
+        assert host.snapshot()[b'revision'] == b'slow2' and not host.call('__logCount', b'CBRETURN|SESSION|slow3|')
+        assert '同步中'.encode('gbk') in host.view('__statusView')[b'text'], 'slow retry was shown as a disconnect'
+        assert b'5000 ms' in host.call('__latencyLabel'), 'in-progress retry cleared the last measured sample'
+        host.call('__click', b'ReaderStatus')
+        hint = host.view('__readerView')[b'hint']
+        assert '上次'.encode('gbk') in hint and '13 秒前测得'.encode('gbk') in hint, 'old sample not explicitly dated'
+        host.call('__click', b'ReaderClose')
+        host.call('__click', b'Compact')
+        assert b'5000ms' in host.call('__latencyLabel') and '上次'.encode('gbk') in host.call('__latencyLabel')
+        host.deliver(second[1])
+        if recover:
+            host.deliver(second[-1])
+            assert b'8000ms' in host.call('__latencyLabel') and '上次'.encode('gbk') not in host.call('__latencyLabel')
+            assert host.call('__logCount', b'CBRETURN|SESSION|slow3|') == 1
+        else:
+            advance(28)
+            assert b'5000ms' not in host.call('__latencyLabel'), 'partial data renewed an expired lease'
+            host.call('__click', b'Compact')
+            assert '未确认'.encode('gbk') in host.view('__statusView')[b'text']
+            assert host.snapshot()[b'revision'] == b'slow2'
+    print('PASS: delayed retries show a dated sample until commit, without acknowledging partial data or hiding an outage')
+
+
+def verify_recovery(addon):
+    # A loaded client can coalesce several seconds into one event. Counting
+    # callbacks would send a pulse every twenty seconds and expire the sample.
+    host = TwoAddonHost(addon)
+    start = host.call('__logCount', b'CBRETURN|HEARTBEAT|')
+    for _ in range(6):
+        host.call('__advanceSecond', 4000)
+    assert host.call('__logCount', b'CBRETURN|HEARTBEAT|') == start + 3, 'slow timer callbacks starved heartbeat sampling'
+
+    # A real begin packet is progress, even if it arrives near the timeout.
+    host = TwoAddonHost(addon)
+    receive = host.deliver
+    host.deliver = None
+    host.published[b'revision'] = b'lateBegin'
+    for _ in range(7):
+        host.call('__advanceSecond')
+    host.deliver = receive
+    packets = host.feed.messages
+    receive(packets[0])
+    host.call('__advanceSecond')
+    for event in packets[1:]:
+        receive(event)
+    assert host.feed_reloads == 1 and host.snapshot()[b'revision'] == b'lateBegin', 'late begin packet was discarded while still making progress'
+
+    # A managed reload returning success does not guarantee that its events
+    # reached this VM. Losing even one transaction must not cost another poll
+    # interval, especially with the slowest user-selectable refresh.
+    for period in (2, 3, 60):
+        host = TwoAddonHost(addon)
+        payload = host.snapshot()
+        payload[b'refreshSeconds'] = period
+        host.commit(payload, b'before-loss')
+        host.call('__click', b'Compose')
+        draft = '保留未发送的草稿'.encode('gbk')
+        host.call('__composeInput', draft)
+        host.published = host.snapshot()
+        host.published[b'revision'] = b'interrupted'
+        receive = host.deliver
+        host.deliver = None
+        for _ in range(period):
+            host.call('__advanceSecond')
+        host.deliver = receive
+        assert host.feed_reloads == 1
+        if period == 3:
+            # Simulate a transaction cut off after the first packet.
+            host.deliver(host.feed.messages[0])
+        assert host.snapshot()[b'revision'] == b'before-loss'
+        host.published.update({b'revision': b'recovered', b'gamePublishedAtMs': host.call('__now'),
+                               b'publishedAtMs': host.call('__now')})
+        for _ in range(5):
+            host.call('__advanceSecond')
+        assert host.feed_reloads == 2, f'no timely recovery after missing Feed commit (period {period})'
+        host.finish_feed()
+        assert host.snapshot()[b'revision'] == b'recovered' and host.call('__identity')
+        assert host.view('__composeView')[b'input'] == draft and host.call('__logCount', b'CBRETURN|COMPOSE|') == 0
+        assert b'0xFF79D9AE' in host.view('__statusView')[b'format']
+        for _ in range(period - 1):
+            host.call('__advanceSecond')
+        assert host.feed_reloads == 2, 'recovered feed ignored the configured interval'
+        host.call('__advanceSecond')
+        assert host.feed_reloads == 3
+
+    host = TwoAddonHost(addon)
+    receive = host.deliver
+    host.deliver = None
+    for _ in range(3):
+        host.call('__advanceSecond')
+    host.deliver = receive
+    before = host.call('__logCount', b'CBRETURN|HEARTBEAT|')
+    host.call('__advanceSecond', 42000)
+    assert host.feed_reloads == 2 and host.call('__logCount', b'CBRETURN|HEARTBEAT|') == before + 1, \
+        'returning from a long loading screen did not request a fresh probe and recover the stalled feed'
+    host.finish_feed()
+    assert '未确认'.encode('gbk') in host.view('__statusView')[b'text'], 'late old data reopened a stale connection'
+
+    # The installer briefly exposes an inert placeholder before the first
+    # helper snapshot. Loading both game modules then must self-bootstrap.
+    host = TwoAddonHost(addon)
+    active = host.snapshot()
+    host.commit({b'capture': False, b'auto': False, b'rows': {}}, b'empty')
+    host.published = active
+    for _ in range(3):
+        host.call('__advanceSecond')
+    assert host.feed_reloads == 1, 'empty installer snapshot stranded the game with automatic refresh off'
+    host.finish_feed()
+    assert host.snapshot()[b'capture'] and host.call('__identity')
+    host.commit({b'capture': False, b'auto': False, b'rows': {}}, b'manual')
+    for _ in range(15):
+        host.call('__advanceSecond')
+    assert host.feed_reloads == 1, 'bootstrap changed intentional manual refresh behavior'
+    host = TwoAddonHost(addon)
+    payload = host.snapshot()
+    payload.update({b'refreshSeconds': 60, b'capture': False, b'assistantConnected': False,
+                    b'gameClockConfirmed': False, b'gamePublishedAtMs': 0, b'gameHeartbeatAtMs': 0})
+    host.commit(payload, b'paused')
+    for _ in range(6):
+        host.call('__advanceSecond')
+    assert host.feed_reloads == 1 and host.snapshot()[b'capture'], 'paused helper waited a full minute to look for resume'
+    print('PASS: lost/partial transaction, delayed timer, 42s suspension, paused resume and installer startup order recover without touching the draft or rebuilding the primary VM')
+
+
 def verify_forbidden_frame_regression(addon, folder):
     mutant = Path(folder) / 'ForbiddenFrameMutant'
     shutil.copytree(addon, mutant)
@@ -1023,6 +1295,9 @@ def main():
         verify_publication_order(addon)
         verify_control_receipts(addon)
         verify_independent_polling(addon)
+        verify_receipts(addon)
+        verify_slow_sync(addon)
+        verify_recovery(addon)
         verify_destructive_reload_regression(addon, folder)
         verify_forbidden_frame_regression(addon, folder)
     print('PASS: separate Lua5.1 VM lifecycle contracts only; game raster/engine reload observations remain an explicit live-game validation step.')
